@@ -102,7 +102,9 @@ static struct { char p[4]; LONG vol; } g_charaVol[CHARVOL_MAX];
 static int  g_charaVolN;
 static char g_chanPrefix[4];        /* 引擎最近一次播的语音前缀 */
 static volatile LONG g_chanTick;
-static char g_pzOrigId[16];         /* 我们这次补的那句原本的语音 ID */
+static char g_pzOrigId[16];
+static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
+static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
 
 
 typedef USHORT (WINAPI *PFN_BT2)(ULONG, ULONG, PVOID *, PULONG);
@@ -412,6 +414,9 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
         g_chanPrefix[0] = idv[0]; g_chanPrefix[1] = idv[1]; g_chanPrefix[2] = 0;
         g_chanTick = (LONG)GetTickCount();
     }
+    /* 关键：引擎开始播"别人的"语音时，必须马上放弃我们那个缓冲标记 ——
+       否则同一个地址被它复用后，我们会去改原版语音的音量（曾把淡出中的原版语音强拉回 0dB）。 */
+    if (!(idv[0] == 'p' && idv[1] == 'z')) g_ourBuf = NULL;
 
     if ((idv[0] == '!' || idv[0] == 0) && NextSeq(repl)) {
         QLog("SUBST-PC", ch, repl);
@@ -1269,7 +1274,6 @@ static int   g_voiceBufN;
 static volatile LONG g_lastVoiceVol;
 static int   g_lastVoiceVolOk;
 static volatile LONG g_pzWanted;      /* NativePlay 打过的时间戳 */
-static void *g_ourBuf;
 static LONG  g_ourVol;
 static LONG  g_pzVolIni;
 
@@ -2375,6 +2379,7 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
+    if (g_ourBuf && (GetTickCount() - (DWORD)g_ourTick) > 4000) g_ourBuf = NULL;
     if (g_ourBuf && self == g_ourBuf) {
         LONG want = DesiredPzVol();
         if (v != want) {
@@ -2529,6 +2534,7 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
                 wsprintfA(m2, "set hr=%X readback=%d buf=%p", (unsigned)hr2, (int)back, *buf);
                 QLog("PZVOLCHK", (int)back, m2);
                 g_ourBuf = *buf;      /* 记住：等引擎填完数据后（Lock）再设一次 */
+                g_ourTick = (LONG)GetTickCount();
             }
             g_pzWanted = 0;
         }
