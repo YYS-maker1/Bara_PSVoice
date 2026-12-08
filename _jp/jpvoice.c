@@ -140,6 +140,9 @@ static volatile LONG g_seedTick;
 static char g_seedIds[CHARA_MAX][9];
 static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
+static void *g_prevBuf;             /* 上一条我们播过的缓冲（换句时要停掉） */
+typedef HRESULT (__stdcall *PFN_STOP_FWD)(void *);
+static void *OrigOf(void *self, int slot);
 static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
 
 
@@ -1386,6 +1389,21 @@ static int IsVoiceBuf(void *self)
 /* Native playback: hand the ID to the engine exactly like the script voice
    command does, so the engine loads cdvaw\pz.vpk, owns the DirectSound buffer,
    and the volume/mixer settings apply.  Returns 1 when the engine took it. */
+/* 换句时必须把上一句的语音停掉：引擎自己那条 PlayChannel 只管通道上的缓冲，
+   而早期播的那条如果还在跑，用户就会听到"上一句的后半截接着响"。 */
+static void StopPrevVoice(void)
+{
+    void *b = g_prevBuf;
+    PFN_STOP_FWD st;
+    if (!b) return;
+    st = (PFN_STOP_FWD)OrigOf(b, 18);
+    if (st) {
+        st(b);
+        QLog("PVOICE-STOP", 0, "");
+    }
+    g_prevBuf = NULL;
+}
+
 static int NativePlay(int entry)
 {
     void *obj = GameObj();
@@ -1449,6 +1467,7 @@ static void PumpPlay(void)
     g_pendDone = seq;
     if (entry >= 0) {
         SafeCopy(g_pzOrigId, id, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
+        if (g_native) StopPrevVoice();
         if (g_native && NativePlay((int)entry)) return;
         if (!PlayPakEntry((int)entry)) QLog("AV-NOFILE", (int)entry, id);
     } else if (!PlayFile(path)) {
@@ -1966,6 +1985,7 @@ static void Replay(const char *id, int viaChannel)
         }
         if (ch >= CHAN_MAX) ch = CHAN_MAX - 1;
         slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
+        StopPrevVoice();
         lstrcpynA(slot, copy, CHANID_STRIDE);
         QLog("NATIVE-PC", ch, copy);
         SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
@@ -2724,6 +2744,7 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
                 wsprintfA(m2, "set hr=%X readback=%d buf=%p", (unsigned)hr2, (int)back, *buf);
                 QLog("PZVOLCHK", (int)back, m2);
                 g_ourBuf = *buf;      /* 记住：等引擎填完数据后（Lock）再设一次 */
+                g_prevBuf = *buf;
                 g_ourTick = (LONG)GetTickCount();
             }
             g_pzWanted = 0;
