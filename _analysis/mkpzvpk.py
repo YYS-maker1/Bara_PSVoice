@@ -42,6 +42,9 @@ QUALITY = 0.1   # libsndfile VORBIS 压缩等级（0=最高质量）：22050 单
 # 统一增益：同一批录音在 PC 包里比 PS2 源低约 5.3dB（44 对匹配样本中位差 -5.30dB，均值 -4.49），
 # 所以打包时对每条都乘同一个系数，保持彼此之间的相对音量不变。
 GAIN_DB = -5.3
+# 每条语音尾部补一小段静音：引擎复用缓冲/多解一个块时，多出来的那点会落在静音里，
+# 不会再听见"上一句的尾巴"或杂音。
+TAIL_MS = 200
 
 
 def read_wav(path):
@@ -151,6 +154,9 @@ def _encode_one(job):
     if len(x) == 0:
         return None
     y = resample_fft(x, rin, rate) if rin != rate else x
+    if TAIL_MS > 0:
+        pad = np.zeros(int(rate * TAIL_MS / 1000.0), dtype=y.dtype)
+        y = np.concatenate([y, pad])
     if GAIN_DB:
         g = 10.0 ** (GAIN_DB / 20.0)
         y = np.clip(np.rint(y.astype(np.float64) * g), -32768, 32767).astype(np.int16)
@@ -289,6 +295,9 @@ def main():
             outdir = args[i + 1]; i += 2
         elif args[i] == "--procs":
             procs = int(args[i + 1]); i += 2
+        elif args[i] == "--tail-ms":
+            global TAIL_MS
+            TAIL_MS = int(args[i + 1]); i += 2
         elif args[i] == "--gain-db":
             global GAIN_DB
             GAIN_DB = float(args[i + 1]); i += 2

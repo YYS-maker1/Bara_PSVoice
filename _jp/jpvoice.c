@@ -370,6 +370,90 @@ __declspec(naked) void JV_HookLP(void)
     }
 }
 
+/* ---- 观察钩子：引擎"每句台词"的正规入口 (RVA 0x2FAD0) ------------------
+   只记录参数、不改行为：pushad 保存现场 → 打日志 → 直接跳进 trampoline 执行原码。
+   目的：搞清楚它的 this / 两个栈参数到底是什么，才好让我们也走这条正规流程。 */
+static void *g_tgVC, *g_trVC;
+static const BYTE sigVC[12] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x30, 0x53, 0x56, 0x57, 0x8B, 0x7D, 0x0C };
+#define RVA_VOICECMD 0x2FAD0
+
+static void __cdecl JV_OnVoiceCmd(void *self, void *a1, void *a2)
+{
+    char m[160];
+    DWORD *p;
+    wsprintfA(m, "self=%p a1=%p a2=%p", self, a1, a2);
+    QLog("VCMD", 0, m);
+    p = (DWORD *)a1;
+    if (p) {
+        wsprintfA(m, "a1[0]=%X a1[1]=%X a1[2]=%X", p[0], p[1], p[2]);
+        QLog("VCMD-A1", 0, m);
+    }
+    p = (DWORD *)a2;
+    if (p) {
+        wsprintfA(m, "a2[0]=%X a2[1]=%X", p[0], p[1]);
+        QLog("VCMD-A2", 0, m);
+    }
+}
+
+static void *g_tgVC2, *g_trVC2;
+static const BYTE sigVC2[12] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x60, 0x01, 0x00, 0x00, 0xA1, 0x04, 0x40 };
+#define RVA_VOICECMD2 0x30200
+
+static void __cdecl JV_OnVoiceCmd2(void *self, void *a1, void *a2)
+{
+    char m[160];
+    wsprintfA(m, "self=%p a1=%p a2=%p", self, a1, a2);
+    QLog("VCMD2", 0, m);
+    if (a1) {
+        DWORD *p = (DWORD *)a1;
+        wsprintfA(m, "a1[0]=%X a1[1]=%X a1[2]=%X", p[0], p[1], p[2]);
+        QLog("VCMD2-A1", 0, m);
+    }
+    if (a2) {
+        DWORD *p = (DWORD *)a2;
+        wsprintfA(m, "a2[0]=%X a2[1]=%X", p[0], p[1]);
+        QLog("VCMD2-A2", 0, m);
+    }
+}
+
+__declspec(naked) void JV_HookVC2(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  eax, dword ptr [esp+24]
+        mov  edx, dword ptr [esp+40]
+        mov  ebx, dword ptr [esp+44]
+        push ebx
+        push edx
+        push eax
+        call JV_OnVoiceCmd2
+        add  esp, 12
+        popad
+        popfd
+        jmp  dword ptr [g_trVC2]
+    }
+}
+
+__declspec(naked) void JV_HookVC(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  eax, dword ptr [esp+24]
+        mov  edx, dword ptr [esp+40]
+        mov  ebx, dword ptr [esp+44]
+        push ebx
+        push edx
+        push eax
+        call JV_OnVoiceCmd
+        add  esp, 12
+        popad
+        popfd
+        jmp  dword ptr [g_trVC]
+    }
+}
+
 __declspec(naked) void JV_HookPC(void)
 {
     __asm {
@@ -438,7 +522,6 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
     char *buf;
 
     g_gameObj = (LONG)(LONG_PTR)obj;
-    g_lastCh = ch;
 
     if (ch < 0 || ch >= CHAN_MAX) {
         if (g_verbose) QLog("PC-OOR", ch, "");
@@ -449,6 +532,7 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
     SafeCopy(idv, buf, (int)sizeof(idv), (int)sizeof(idv));
 
     if (g_verbose) QLog(idv[0] == '!' || idv[0] == 0 ? "PC-EMPTY" : "PC", ch, idv);
+    if (idv[0] && idv[0] != '!') g_lastCh = ch;   /* 只认"真的在播语音"的通道 */
     if (idv[0] && idv[1]) {
         g_chanPrefix[0] = idv[0]; g_chanPrefix[1] = idv[1]; g_chanPrefix[2] = 0;
         lstrcpynA(g_chanId, idv, 9);
@@ -1411,7 +1495,15 @@ static int NativePlay(int entry)
     char *slot;
     int ch;
 
-    if (!obj) return 0;
+    if (!obj) {
+        char dbg[96];
+        void *cg = g_exe ? *(void **)((BYTE *)g_exe + 0x1AE554) : NULL;
+        wsprintfA(dbg, "exe=%p cg=%p vt=%p want=%p", (void *)g_exe,
+                  cg, cg ? *(void **)cg : NULL,
+                  (void *)((BYTE *)g_exe + 0x168CF0));
+        QLog("NATIVE-NOTHIS", 2, dbg);
+        return 0;
+    }
     wsprintfA(pz, "pz%06d", entry);
     ch = (g_lastCh >= 0 && g_lastCh < CHAN_MAX) ? g_lastCh : 0;
     slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
@@ -1439,7 +1531,9 @@ static void PlayMapped(const char *id, int file, int rec)
     /* the caller runs on the game's drawing thread: hand the disk read and the
        waveOut call to the worker so a line never stalls a frame */
     EnterCriticalSection(&g_cs);
-    if (g_pakN) {
+    /* 原生通道也要把"条目号"传给 worker —— 以前这里看 g_pakN，
+       没有 voices.pak 时就走文件分支、条目号丢了，worker 就没法走引擎播放。 */
+    if (g_pakN || g_native) {
         g_pendPath[0] = 0;
         InterlockedExchange(&g_pendEntry, (LONG)k);
     } else {
@@ -2632,6 +2726,40 @@ static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWO
     ProbeStack("DSLOCK", (int)n);
     if (!f) return (HRESULT)0x80004005L;
     hr = f(self, o, n, p1, l1, p2, l2, fl);
+    if (self == g_ourBuf && p1 && *p1 && l1 && *l1) {
+        /* 诊断：看引擎填完之后，缓冲里"我们数据之后"还有没有残留音频 */
+        BYTE *b = (BYTE *)*p1;
+        DWORD ln = *l1, i, k = 0;
+        double acc = 0;
+        DWORD start = ln > 4096 ? ln - 4096 : 0;
+        for (i = start; i + 1 < ln; i += 2) {
+            short v = (short)(b[i] | (b[i + 1] << 8));
+            acc += (double)v * v;
+            k++;
+        }
+        if (k) {
+            char m6[128];
+            int rms = (int)sqrt(acc / k);
+            int rms2 = -1;
+            /* 二次缓冲（p2/l2）也量一下：DirectSound 常在回绕时锁两段，
+               只量第一段会漏掉真正在末尾播放的那部分 */
+            if (p2 && *p2 && l2 && *l2) {
+                BYTE *b2 = (BYTE *)*p2;
+                DWORD ln2 = *l2, j, k2 = 0;
+                double acc2 = 0;
+                DWORD st2 = ln2 > 4096 ? ln2 - 4096 : 0;
+                for (j = st2; j + 1 < ln2; j += 2) {
+                    short v = (short)(b2[j] | (b2[j + 1] << 8));
+                    acc2 += (double)v * v;
+                    k2++;
+                }
+                if (k2) rms2 = (int)sqrt(acc2 / k2);
+            }
+            wsprintfA(m6, "locked=%u(+%u) tailrms=%d tailrms2=%d", (unsigned)ln,
+                      (unsigned)((l2 && *l2) ? *l2 : 0), rms, rms2);
+            QLog("PZTAIL", rms, m6);
+        }
+    }
     if (self == g_ourBuf) {
         /* 引擎填完数据后再设一次：它内部缓存了 SetVolume 指针，
            建缓冲时设的值可能被它随后的调用盖掉 */
@@ -2869,6 +2997,24 @@ static void InstallHooks(void)
     if (g_tgPC) {
         g_trPC = MakeTramp(g_tgPC, PATCH_LEN);
         if (g_trPC && PatchEntry(g_tgPC, (void *)JV_HookPC, sigPC, 12)) mask |= 4;
+    }
+    if (RVA_VOICECMD2 + 16 < img) {
+        g_tgVC2 = base + RVA_VOICECMD2;
+        if (SameBytes(g_tgVC2, sigVC2, 12)) {
+            g_trVC2 = MakeTramp(g_tgVC2, PATCH_LEN);
+            if (g_trVC2 && PatchEntry(g_tgVC2, (void *)JV_HookVC2, sigVC2, 12)) mask |= 16;
+        } else {
+            QLog("MISMATCH", RVA_VOICECMD2, "VoiceCmd2");
+        }
+    }
+    if (RVA_VOICECMD + 16 < img) {
+        g_tgVC = base + RVA_VOICECMD;
+        if (SameBytes(g_tgVC, sigVC, 12)) {
+            g_trVC = MakeTramp(g_tgVC, PATCH_LEN);
+            if (g_trVC && PatchEntry(g_tgVC, (void *)JV_HookVC, sigVC, 12)) mask |= 8;
+        } else {
+            QLog("MISMATCH", RVA_VOICECMD, "VoiceCmd");
+        }
     }
 
     g_installed = mask;
