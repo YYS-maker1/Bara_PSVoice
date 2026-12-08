@@ -168,12 +168,18 @@ static int    g_regN;
 static DWORD  g_bufSeq;
 static int    g_mixDump;            /* ini: mixdump=1 → 整段 dump 混音流 */
 static DWORD  g_mixDumpBytes;       /* 已 dump 字节数，别把盘写满 */
+static int    g_pzDump;             /* ini: pzdump=1 → 整段 dump 引擎填给我们的缓冲 */
+static DWORD  g_pzDumpBytes;
 #define MIXDUMP_LIMIT (256u * 1024u * 1024u)
 #define MIX_WATCH_MS  6000          /* 我们开播之后观察多久 */
 static volatile LONG g_watchTick;   /* 观察窗口起点（我们开播的时刻） */
+static int   g_snapN;               /* 已经取过几个延时快照 */
+static const DWORD g_snapAt[3] = { 300, 1000, 2000 };
 typedef HRESULT (__stdcall *PFN_STOP_FWD)(void *);
 static void *OrigOf(void *self, int slot);
 static BUFREG *RegFind(void *buf);          /* 见混音流观察一节 */
+static void PzDump(const void *p, DWORD len);
+static void SnapshotOurBuffer(const char *suffix);
 static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
 
 
@@ -1542,6 +1548,7 @@ static int NativePlay(int entry)
     QLog("NATIVE-PLAY", ch, pz);
     g_pzWanted = (LONG)GetTickCount();
     g_watchTick = (LONG)GetTickCount();
+    g_snapN = 0;
     CallPC(obj, ch);
     return 1;
 }
@@ -2189,6 +2196,15 @@ static DWORD WINAPI Worker(LPVOID param)
         if (now2 && !was2) Replay(g_cfgId, g_f8mode);
         if (now3 && !was3) { StopWave(); QLog("STOP", 0, ""); }
         PumpPlay();
+        if (g_ourBuf && g_pzDump && g_snapN < 3) {
+            DWORD el = GetTickCount() - (DWORD)g_ourTick;
+            if (el >= g_snapAt[g_snapN]) {
+                char sfx[16];
+                wsprintfA(sfx, "_t%lu", (unsigned long)g_snapAt[g_snapN]);
+                SnapshotOurBuffer(sfx);
+                g_snapN++;
+            }
+        }
         was1 = now1;
         was2 = now2;
         was3 = now3;
@@ -2344,6 +2360,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "f8mode"))     g_f8mode = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "pzvol"))      g_pzVolIni = (LONG)strtol(val, NULL, 0);
             else if (TrimCmp(key, "mixdump"))    g_mixDump = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "pzdump"))     g_pzDump = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "chara"))      SafeCopy(g_charaPath, val, MAX_PATH, MAX_PATH);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
@@ -2495,6 +2512,7 @@ typedef HRESULT (__stdcall *PFN_STOP)(void *);
 typedef HRESULT (__stdcall *PFN_SETPOS)(void *, DWORD);
 typedef HRESULT (__stdcall *PFN_SETLONG)(void *, LONG);
 typedef HRESULT (__stdcall *PFN_LOCK)(void *, DWORD, DWORD, void **, DWORD *, void **, DWORD *, DWORD);
+typedef HRESULT (__stdcall *PFN_UNLOCK)(void *, void *, DWORD, void *, DWORD);
 
 static PFN_DSC8 g_realDSC8;
 static PFN_CSB  g_realCSB;
@@ -2542,18 +2560,36 @@ static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
 {
     PFN_PLAY f = (PFN_PLAY)OrigOf(self, 12);
     ProbeStack("DSPLAY", (int)a);
+    /* 关键：引擎是 Lock 返回之后才把 PCM 写进缓冲的，所以在 Lock 里读到的永远是空。
+       真正的内容只能在 Play 的这一刻拿 —— 这时引擎已经填完了。
+       自己 Lock 一次读出来再 Unlock，静态缓冲上这么做是安全的。 */
+    if (self == g_ourBuf && g_pzDump) {
+        PFN_LOCK lk = (PFN_LOCK)OrigOf(self, 11);
+        void **bvt = *(void ***)self;
+        PFN_UNLOCK ul = (bvt && bvt[19]) ? (PFN_UNLOCK)bvt[19] : NULL;
+        BUFREG *r = RegFind(self);
+        DWORD bytes = (r && r->bytes) ? r->bytes : 0;
+        void *p1 = NULL, *p2 = NULL;
+        DWORD l1 = 0, l2 = 0;
+        if (lk && bytes) {
+            if (SUCCEEDED(lk(self, 0, bytes, &p1, &l1, &p2, &l2, 0))) {
+                if (p1 && l1) PzDump(p1, l1);
+                if (p2 && l2) PzDump(p2, l2);
+                if (ul) ul(self, p1, l1, p2, l2);
+            }
+        }
+    }
     /* 观察窗口里"谁被 Play 了"：混音流里找不到尾音时，就看还有哪条静态缓冲在响 */
     if (g_watchTick && (GetTickCount() - (DWORD)g_watchTick) < MIX_WATCH_MS) {
         BUFREG *r = RegFind(self);
         char mp[160];
         if (r) {
-            r->born = r->born ? r->born : GetTickCount();
-            wsprintfA(mp, "seq=%lu kind=%d bytes=%lu ch=%u rate=%u flags=%lX pos=%lu",
+            wsprintfA(mp, "seq=%lu kind=%d bytes=%lu ch=%u rate=%u flags=%lX r1=%lu",
                       (unsigned long)r->seq, r->kind, (unsigned long)r->bytes,
                       (unsigned)r->ch, (unsigned)r->rate, (unsigned long)r->flags,
                       (unsigned long)a);
         } else {
-            wsprintfA(mp, "UNREG addr=%p pos=%lu", self, (unsigned long)a);
+            wsprintfA(mp, "UNREG addr=%p r1=%lu", self, (unsigned long)a);
         }
         QLog("DSPLAYREG", (int)(GetTickCount() - (DWORD)g_watchTick), mp);
     }
@@ -2578,6 +2614,28 @@ static HRESULT __stdcall ProbeStop(void *self)
     }
     if (!f) return (HRESULT)0x80004005L;
     return f(self);
+}
+
+/* Unlock 时缓冲里才是引擎真正写好的 PCM（Lock 里读到的是还没填的空缓冲）。
+   把 Lock 返回的指针记下来，Unlock 时如果对得上就把整段落盘。 */
+static void *g_pzLockP1;
+static DWORD g_pzLockL1;
+static const char *g_pzSuffix = "";        /* 延时快照用：文件名后缀 */
+
+static HRESULT __stdcall ProbeUnlock(void *self, void *p1, DWORD l1, void *p2, DWORD l2)
+{
+    PFN_UNLOCK f = (PFN_UNLOCK)OrigOf(self, 19);
+    HRESULT hr;
+
+    if (!f) return (HRESULT)0x80004005L;
+    hr = f(self, p1, l1, p2, l2);
+    if (self == g_ourBuf && g_pzDump && p1 && l1 && p1 == g_pzLockP1) {
+        PzDump(p1, l1);
+        if (p2 && l2) PzDump(p2, l2);
+        g_pzLockP1 = NULL;
+        g_pzLockL1 = 0;
+    }
+    return hr;
 }
 
 static HRESULT __stdcall ProbeSetPos(void *self, DWORD p)
@@ -2891,6 +2949,58 @@ static void MixDump(DWORD seq, DWORD off, const void *p, DWORD len)
     CloseHandle(h);
 }
 
+/* 引擎填给我们的那块缓冲，整段落盘：%TEMP%\JPVoice.mix\pz_<ms>_n<len>.raw
+   （s16le，采样率见日志里的 DSREG rate=）。跟包里那条录音逐字节比对，
+   就能判断"多出来的声音"是不是引擎填进我们缓冲里的残留。 */
+static void PzDump(const void *p, DWORD len)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    HANDLE h;
+    DWORD w = 0, n;
+
+    if (!g_pzDump || !p || len == 0) return;
+    if (g_pzDumpBytes >= MIXDUMP_LIMIT) return;
+    if (len > MIXDUMP_LIMIT - g_pzDumpBytes) len = MIXDUMP_LIMIT - g_pzDumpBytes;
+
+    lstrcpynA(dir, g_logPath, MAX_PATH);
+    n = (DWORD)lstrlenA(dir);
+    while (n > 0 && dir[n - 1] != '\\' && dir[n - 1] != '/') n--;
+    dir[n] = 0;
+    lstrcatA(dir, "JPVoice.mix");
+    CreateDirectoryA(dir, NULL);
+
+    wsprintfA(path, "%s\\pz_%lu%s_n%lu.raw", dir,
+              (unsigned long)(GetTickCount() - g_t0), g_pzSuffix, (unsigned long)len);
+    h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (WriteFile(h, p, len, &w, NULL)) g_pzDumpBytes += w;
+    CloseHandle(h);
+    QLog("PZDUMP", (int)len, path);
+}
+
+/* 播放后再过一会儿重新读一次这块缓冲：如果引擎是"先写一段、后面用缓存指针接着写"，
+   延时快照就能看到尾巴上最终是什么；如果一直是上一条的残留，那就是真的没写。 */
+static void SnapshotOurBuffer(const char *suffix)
+{
+    PFN_LOCK lk = (PFN_LOCK)OrigOf(g_ourBuf, 11);
+    void **bvt = g_ourBuf ? *(void ***)g_ourBuf : NULL;
+    PFN_UNLOCK ul = (bvt && bvt[19]) ? (PFN_UNLOCK)bvt[19] : NULL;
+    BUFREG *r = RegFind(g_ourBuf);
+    DWORD bytes = (r && r->bytes) ? r->bytes : 0;
+    void *p1 = NULL, *p2 = NULL;
+    DWORD l1 = 0, l2 = 0;
+
+    if (!g_pzDump || !g_ourBuf || !lk || !bytes) return;
+    if (SUCCEEDED(lk(g_ourBuf, 0, bytes, &p1, &l1, &p2, &l2, 0))) {
+        g_pzSuffix = suffix;
+        if (p1 && l1) PzDump(p1, l1);
+        if (p2 && l2) PzDump(p2, l2);
+        g_pzSuffix = "";
+        if (ul) ul(g_ourBuf, p1, l1, p2, l2);
+    }
+}
+
 static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWORD *l1,
                                     void **p2, DWORD *l2, DWORD fl)
 {
@@ -2925,7 +3035,31 @@ static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWO
             }
         }
     }
+    {
+        /* 盲区排查：除了我们自己的缓冲和 44.1k 混音流，还有没有别的东西在持续 Lock？
+           引擎要是自己把声音软件混进某条缓冲，Play 钩子看不到它，只有 Lock 能看见。
+           每 500ms 最多记一条。 */
+        static DWORD lastTick;
+        DWORD nowt = GetTickCount();
+        BUFREG *r2 = RegFind(self);
+        if (self != g_ourBuf && (!r2 || r2->kind != BUFK_MIX) &&
+            (nowt - lastTick) > 500 && p1 && *p1 && l1 && *l1) {
+            char mz[176];
+            lastTick = nowt;
+            wsprintfA(mz, "seq=%lu kind=%d bytes=%lu ch=%u rate=%u n=%lu rms=%d",
+                      r2 ? (unsigned long)r2->seq : 0UL,
+                      r2 ? r2->kind : -1,
+                      r2 ? (unsigned long)r2->bytes : 0UL,
+                      r2 ? (unsigned)r2->ch : 0,
+                      r2 ? (unsigned)r2->rate : 0,
+                      (unsigned long)*l1, PcmRms(*p1, *l1));
+            QLog("DSLOCKREG", (int)(nowt - g_t0), mz);
+        }
+    }
     if (self == g_ourBuf && p1 && *p1 && l1 && *l1) {
+        /* 记下引擎拿到的那块内存：Unlock 时再读一次才是真正填好的 PCM */
+        g_pzLockP1 = *p1;
+        g_pzLockL1 = *l1;
         /* 诊断：看引擎填完之后，缓冲里"我们数据之后"还有没有残留音频 */
         BYTE *b = (BYTE *)*p1;
         DWORD ln = *l1, i, k = 0;
@@ -2979,8 +3113,8 @@ static void PatchBufferVtable(void *buf)
     void **vt;
     DWORD old;
     int i, k;
-    static const int slots[5] = { 11, 12, 13, 15, 18 };
-    void *repl[5];
+    static const int slots[6] = { 11, 12, 13, 15, 18, 19 };
+    void *repl[6];
     char msg[96];
 
     if (!buf) return;
@@ -2995,17 +3129,18 @@ static void PatchBufferVtable(void *buf)
     repl[2] = (void *)ProbeSetPos;
     repl[3] = (void *)ProbeSetVol;
     repl[4] = (void *)ProbeStop;
+    repl[5] = (void *)ProbeUnlock;
 
     if (!VirtualProtect(vt, 32 * sizeof(void *), PAGE_READWRITE, &old)) return;
     g_vt[g_vtN] = (void *)vt;
-    for (k = 0; k < 5; k++) {
+    for (k = 0; k < 6; k++) {
         g_orig[g_vtN][slots[k]] = vt[slots[k]];
         vt[slots[k]] = repl[k];
     }
     VirtualProtect(vt, 32 * sizeof(void *), old, &old);
     g_vtN++;
 
-    wsprintfA(msg, "vtable %p slots Lock/Play/SetPos/SetVol/Stop", (void *)vt);
+    wsprintfA(msg, "vtable %p slots Lock/Play/SetPos/SetVol/Stop/Unlock", (void *)vt);
     QLog("PROBE", 2, msg);
 }
 
@@ -3086,6 +3221,25 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
                 g_ourBuf = *buf;      /* 记住：等引擎填完数据后（Lock）再设一次 */
                 g_prevBuf = *buf;
                 g_ourTick = (LONG)GetTickCount();
+
+                /* ---- 尾音修复 ----------------------------------------------------
+                   引擎只把它解码出来的样本写进缓冲，写不满的部分就留着这块内存
+                   上一任主人的 PCM（实测：尾巴上逐样本等于上一条语音的同一段，
+                   听起来就是"另一个角色的声音"）。缓冲此刻刚建好、还没播放，
+                   先整块清零，残留就变成静音了。 */
+                {
+                    PFN_LOCK lk0 = (PFN_LOCK)OrigOf(*buf, 11);
+                    void **bvt0 = *(void ***)*buf;
+                    PFN_UNLOCK ul0 = (bvt0 && bvt0[19]) ? (PFN_UNLOCK)bvt0[19] : NULL;
+                    void *q1 = NULL, *q2 = NULL;
+                    DWORD m1 = 0, m2b = 0;
+                    if (lk0 && ul0 && SUCCEEDED(lk0(*buf, 0, d[2], &q1, &m1, &q2, &m2b, 0))) {
+                        if (q1 && m1) ZeroMemory(q1, m1);
+                        if (q2 && m2b) ZeroMemory(q2, m2b);
+                        ul0(*buf, q1, m1, q2, m2b);
+                        QLog("PZZERO", (int)d[2], "wiped stale tail");
+                    }
+                }
             }
             g_pzWanted = 0;
         }
@@ -3267,9 +3421,9 @@ static void InitOnce(void)
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
     {
         char b[300];
-        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d mixdump=%d",
+        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d mixdump=%d pzdump=%d",
                   g_cfgId, g_cfgWav[0] ? g_cfgWav : "(embedded)",
-                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN, g_native, g_mixDump);
+                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN, g_native, g_mixDump, g_pzDump);
         QLog("CFG", 0, b);
     }
     FlushLog();

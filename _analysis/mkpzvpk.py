@@ -113,10 +113,37 @@ def encode_ogg(x, rate):
     return buf.getvalue()
 
 
+def last_noneos_granule(ogg):
+    """最后一个非 EOS 页的 granule（= 引擎真正会写进播放缓冲的样本数）。
+
+    引擎（实测 native 通道）把一条语音解码到最后一个非 EOS 页就停，但播放缓冲按
+    头部 `data` 声明的长度整块走；声明比它长的部分不会清空，而是留着那块堆内存
+    上一任主人的 PCM —— 听起来就是"句子后面多了另一个角色的声音"。所以 `data`
+    必须写成这个 granule，缓冲才刚好吃满。代价是丢掉 G 之后的尾部（录音自带的
+    静音段；少数条目会切掉几十毫秒字尾衰减）。
+    """
+    i = 0
+    last = -1
+    while True:
+        i = ogg.find(b"OggS", i)
+        if i < 0 or i + 27 > len(ogg):
+            break
+        htype = ogg[i + 5]
+        gran = struct.unpack_from("<q", ogg, i + 6)[0]
+        nseg = ogg[i + 26]
+        body = sum(ogg[i + 27:i + 27 + nseg])
+        if not (htype & 4) and gran >= 0:
+            last = gran
+        i += 27 + nseg + body
+    return last
+
+
 def entry_bytes(x, rate):
-    """44 字节 WAV 头（PCM 单声道 16bit，data 长度=解码后字节数）+ OggS 流。"""
+    """44 字节 WAV 头（PCM 单声道 16bit，data 长度=引擎实际会写的字节数）+ OggS 流。"""
     ogg = encode_ogg(x, rate)
-    data = len(x) * 2
+    g = last_noneos_granule(ogg)
+    samples = len(x) if g < 0 else min(len(x), g)
+    data = (samples & ~1) * 2
     hdr = b"RIFF" + struct.pack("<I", 36 + data) + b"WAVE"
     hdr += b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
     hdr += b"data" + struct.pack("<I", data)
@@ -268,10 +295,13 @@ def verify(vpk, vtb, entries):
         dsz = struct.unpack_from("<I", ent, 40)[0]
         fmt = struct.unpack_from("<HHIIHH", ent, 20)
         y, r = sf.read(io.BytesIO(ent[44:]), dtype="int16")
-        print("  %s entry=%d B  RIFF=%d data=%d rate=%d ch=%d -> ogg %d 帧 %.3fs" % (
-            rid, len(ent), riff, dsz, fmt[2], fmt[1], len(y), len(y) / float(r)))
-        assert dsz == len(y) * 2, "data 长度与实际解码不一致: %d vs %d" % (dsz, len(y) * 2)
-    print("  data 长度自洽 ✓")
+        print("  %s entry=%d B  RIFF=%d data=%d(%.2fs) rate=%d ch=%d -> ogg %d 帧 %.3fs" % (
+            rid, len(ent), riff, dsz, dsz / 2.0 / r, fmt[2], fmt[1], len(y), len(y) / float(r)))
+        # data 是"引擎会写的长度"，比解码长度短（尾部静音被削掉）才是对的
+        g = last_noneos_granule(ent[44:])
+        assert dsz == (g & ~1) * 2 if g > 0 else dsz == len(y) * 2, \
+            "data 长度不是最后一个非 EOS 页的 granule: data=%d G=%d 解码=%d" % (dsz, g, len(y) * 2)
+    print("  data 长度自洽（= 引擎实际写入长度）✓")
 
 
 def main():
