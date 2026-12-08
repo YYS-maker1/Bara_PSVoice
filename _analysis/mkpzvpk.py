@@ -1,0 +1,236 @@
+"""mkpzvpk.py — 把 PS2 语音打成引擎原生通道用的 `cdvaw\\pz.vpk` + `pz.vtb`。
+
+为什么不用 voices.pak：那条路是 DLL 自己用 waveOut 播（back log 没 ♪、音量不联动）。
+引擎自己认的格式是 `cdvaw\\<前缀两位>.vpk/.vtb`，条目 = 44 字节 WAV 头 + OggS 流，
+前缀没有白名单（`LoadVoicePack` 只取 ID 前两位去拼文件名），所以 `pz` 前缀可以自造。
+
+格式（已从 `cdvaw\\mi.vpk` 实测确认）:
+    .vpk = 64 字节固定 marker + 一条接一条的条目
+    .vtb = 每条 12 字节: char id[8] + u32 offset（offset 相对 0x40）
+    条目 = "RIFF" u32(size=36+data) "WAVE" "fmt " 16 | PCM 1ch u32 rate u32 rate*2 u16 2 u16 16
+           | "data" u32(解码后 PCM 字节数) | OggS...
+    注意 data 里写的是**解码后**的长度，不是存储长度（存储长度只由下一条 offset 决定）。
+
+ID 约定：`pz` + 六位 AFS 条目号（例如条目 10411 → `pz010411`），
+运行时 DLL 走 `语音ID -> JPVoice.idx -> AFS 条目号 -> pz 号`，不用额外映射表。
+
+用法:
+    python mkpzvpk.py test 10411 [--rate 48000]      # 试听包：_dist\\pztest，ID 固定 pz000001
+    python mkpzvpk.py build [--rate 48000] [--limit N]  # 全量：_dist\\pzpack
+    python mkpzvpk.py verify <vpk> <vtb> [entry ...]    # 解回来核对时长
+"""
+import io
+import os
+import struct
+import sys
+
+import numpy as np
+import soundfile as sf
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+ROOT = r"D:\Cyc Rose\Bara_re"
+A = os.path.join(ROOT, "_analysis")
+VOICES = os.path.join(A, "ps2_voices")
+DIST = os.path.join(ROOT, "_dist")
+MARKER = (b"IF PACKTYPE==2  CUT THIS 64 BYTE"
+          b"THEN REMAKE OGG PACKTYPE=2      ")
+assert len(MARKER) == 64
+QUALITY = 0.1   # libsndfile VORBIS 压缩等级（0=最高质量）：22050 单声道下 q0.1 ≈ 85kbps
+
+
+def read_wav(path):
+    """ps2_voices/*.ogg 其实是 PCM WAV：返回 (samples int16, rate)。"""
+    info = sf.info(path)
+    x, rate = sf.read(path, dtype="int16", always_2d=False)
+    if x.ndim > 1:
+        x = x[:, 0]
+    return x, rate
+
+
+def resample_fft(x, rate_in, rate_out):
+    """FFT 重采样（任意有理比，语音上足够；rates 相同则原样返回）。"""
+    if rate_in == rate_out:
+        return x
+    n_in = len(x)
+    n_out = int(round(n_in * rate_out / float(rate_in)))
+    spec = np.fft.rfft(x.astype(np.float64))
+    keep = n_out // 2 + 1
+    if keep <= len(spec):
+        spec = spec[:keep]
+    else:
+        spec = np.concatenate([spec, np.zeros(keep - len(spec), dtype=spec.dtype)])
+    y = np.fft.irfft(spec, n=n_out)
+    return np.clip(np.rint(y), -32768, 32767).astype(np.int16)
+
+
+def encode_ogg(x, rate):
+    """单声道 int16 -> Ogg Vorbis 字节流。"""
+    buf = io.BytesIO()
+    sf.write(buf, x, rate, format="OGG", subtype="VORBIS", compression_level=QUALITY)
+    return buf.getvalue()
+
+
+def entry_bytes(x, rate):
+    """44 字节 WAV 头（PCM 单声道 16bit，data 长度=解码后字节数）+ OggS 流。"""
+    ogg = encode_ogg(x, rate)
+    data = len(x) * 2
+    hdr = b"RIFF" + struct.pack("<I", 36 + data) + b"WAVE"
+    hdr += b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+    hdr += b"data" + struct.pack("<I", data)
+    assert len(hdr) == 44
+    return hdr + ogg
+
+
+def needed_entries():
+    """JPVoice.map(play=1) ∩ JPVoice.idx 的 AFS 条目号。"""
+    ids = set()
+    for line in open(os.path.join(ROOT, "JPVoice.map"), encoding="utf-8"):
+        p = line.rstrip("\n").split("\t")
+        if len(p) >= 3 and p[2] == "1" and p[1]:
+            ids.add(p[1])
+    idx = {}
+    for line in open(os.path.join(ROOT, "JPVoice.idx"), encoding="utf-8"):
+        p = line.rstrip("\n").split("\t")
+        if len(p) >= 2 and p[0]:
+            idx[p[0]] = int(p[1])
+    entries = sorted({idx[i] for i in ids if i in idx})
+    return entries
+
+
+def _encode_one(job):
+    """worker：读一个 AFS 条目 -> 重采样 -> Ogg 条目字节。"""
+    vid, e, rate = job
+    src = os.path.join(VOICES, "%05d.ogg" % e)
+    if not os.path.exists(src):
+        return None
+    x, rin = read_wav(src)
+    if len(x) == 0:
+        return None
+    y = resample_fft(x, rin, rate) if rin != rate else x
+    return vid, entry_bytes(y, rate), len(x) * 2, len(x) / float(rin)
+
+
+def build_pack(jobs, outdir, rate, procs=6):
+    """jobs = [(entry_id:str, afs_entry:int)]；写 vpk+vtb，返回统计。"""
+    os.makedirs(outdir, exist_ok=True)
+    vpk_path = os.path.join(outdir, "pz.vpk")
+    vtb_path = os.path.join(outdir, "pz.vtb")
+    print("编码 %d 条 @ %d Hz，用 %d 进程" % (len(jobs), rate, procs), flush=True)
+    recs, total_src, worst = [], 0, []
+    work = [(vid, e, rate) for vid, e in jobs]
+
+    def put(vid, blob):
+        nonlocal total_src
+        f.write(blob)
+        recs.append((vid, f.tell() - 0x40 - len(blob)))
+
+    with open(vpk_path, "wb") as f:
+        f.write(MARKER)
+        if procs > 1 and len(work) > 20:
+            import multiprocessing as mp
+            with mp.Pool(procs) as pool:
+                for n, r in enumerate(pool.imap(_encode_one, work, chunksize=8)):
+                    if r is None:
+                        continue
+                    vid, blob, src_b, dur = r
+                    put(vid, blob)
+                    total_src += src_b
+                    worst.append((len(blob), vid, dur))
+                    if n % 400 == 0:
+                        print("  %d/%d  %.1f MB" % (n, len(work), f.tell() / 1e6), flush=True)
+        else:
+            for n, w in enumerate(work):
+                r = _encode_one(w)
+                if r is None:
+                    continue
+                vid, blob, src_b, dur = r
+                put(vid, blob)
+                total_src += src_b
+                worst.append((len(blob), vid, dur))
+                if n % 200 == 0:
+                    print("  %d/%d  %.1f MB" % (n, len(work), f.tell() / 1e6), flush=True)
+
+    with open(vtb_path, "wb") as f:
+        for vid, off in recs:
+            f.write(vid.encode("ascii")[:8].ljust(8, b"\0") + struct.pack("<I", off))
+
+    size = os.path.getsize(vpk_path)
+    print("\n%s: %d 条 / %.1f MB  (%d Hz 单声道 Ogg)" % (outdir, len(recs), size / 1e6, rate))
+    print("  原始 PCM %.2f GB -> 压缩比 %.1f 倍" % (total_src / 1e9, total_src / max(size, 1)))
+    if worst:
+        worst.sort()
+        big = worst[-1]
+        print("  最大条目 %s (%.1fs) -> %d KB" % (big[1], big[2], big[0] // 1024))
+    return recs
+
+
+
+def verify(vpk, vtb, entries):
+    vp = open(vpk, "rb").read()
+    vt = open(vtb, "rb").read()
+    recs = {}
+    for k in range(len(vt) // 12):
+        rid = vt[k * 12:k * 12 + 8].rstrip(b"\0").decode("ascii")
+        recs[rid] = struct.unpack_from("<I", vt, k * 12 + 8)[0]
+    print("vpk %.1f MB, vtb %d 条" % (len(vp) / 1e6, len(recs)))
+    picks = entries or list(sorted(recs))[:3]
+    for rid in picks:
+        if rid not in recs:
+            print("  %s 不在包里" % rid)
+            continue
+        off = 0x40 + recs[rid]
+        nxt = [0x40 + v for k, v in recs.items() if v > recs[rid]]
+        end = min(nxt) if nxt else len(vp)
+        ent = vp[off:end]
+        riff = struct.unpack_from("<I", ent, 4)[0]
+        dsz = struct.unpack_from("<I", ent, 40)[0]
+        fmt = struct.unpack_from("<HHIIHH", ent, 20)
+        y, r = sf.read(io.BytesIO(ent[44:]), dtype="int16")
+        print("  %s entry=%d B  RIFF=%d data=%d rate=%d ch=%d -> ogg %d 帧 %.3fs" % (
+            rid, len(ent), riff, dsz, fmt[2], fmt[1], len(y), len(y) / float(r)))
+        assert dsz == len(y) * 2, "data 长度与实际解码不一致: %d vs %d" % (dsz, len(y) * 2)
+    print("  data 长度自洽 ✓")
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return
+    mode = sys.argv[1]
+    args = sys.argv[2:]
+    rate = 48000
+    limit = None
+    rest = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--rate":
+            rate = int(args[i + 1]); i += 2
+        elif args[i] == "--limit":
+            limit = int(args[i + 1]); i += 2
+        else:
+            rest.append(args[i]); i += 1
+
+    if mode == "test":
+        e = int(rest[0])
+        jobs = [("pz000001", e)]
+        build_pack(jobs, os.path.join(DIST, "pztest"), rate)
+        return
+
+    if mode == "build":
+        entries = needed_entries()
+        print("PC 缺口 AFS 条目 %d 个（map ∩ idx）" % len(entries))
+        if limit:
+            entries = entries[:limit]
+        jobs = [("pz%06d" % e, e) for e in entries]
+        build_pack(jobs, os.path.join(DIST, "pzpack"), rate)
+        return
+
+    if mode == "verify":
+        verify(rest[0], rest[1], rest[2:])
+        return
+
+
+if __name__ == "__main__":
+    main()

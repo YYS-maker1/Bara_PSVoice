@@ -34,6 +34,27 @@
 下一轮改用引擎自己的开关让游戏自己跑：`init2\game.fxf` 里加 `autoDebugMode 1` +
 `autoDebugWait 1000`，或用 `startMessageFlag 1` + `startMessage` 直接跳进正文。
 
+## 2026-12-08 实测结果：通道通了，♪ 还差一环
+
+`Bara_re-native` + `hooks=1 probe=1`，引擎自己续在「夜歩く壱」，人手按 F8：
+
+```
+NATIVE-PC  0  pz000001
+LOAD  625489656  pz000001
+DSBUF   800673544  bytes=113932 flags=180C8 tag=1 ch=1 rate=22050 bits=16
+DSLOCK  113932  30D91
+```
+
+通道 0（`g_lastCh`）→ 引擎按前缀 `pz` 懒加载我们的包 → 自己建 DS 缓冲、填数据，**出声、不崩**。
+`pz000001` = 从 `mi.vpk` 搬的 `mi020001`，2.58s，听感是幹彦。
+
+**但 ♪ 回放走的是另一条路**：点 ♪ 的日志是 `PV 617566296 ka070001`（`PlayVoice(self, id)`，
+栈 `298BF …`），不是通道槽里的 `pz000001`。即 back log 记录**自己存了一份 ID**（脚本 voice 命令写的）。
+缺口行脚本里没有 voice 命令 → 记录里 ID 空 → 没有 ♪。
+
+→ 最后一环：hook「台词入 back log 时写 ID」的那个函数，ID 为空时改写为 `pzNNNNNN`。
+
+
 ## 机制验证通过后
 
 - 写 `_analysis/mkpzvpk.py`：把 `voices.pak` 的 9,455 条按 `cdvaw` 格式转成

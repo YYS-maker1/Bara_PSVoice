@@ -100,6 +100,8 @@
   - `W` = 上下文窗口，`O` = 单次请求输出上限（默认 256,000），`B` = 余量 65,536。
   - 1M → 约 800,000 触发压缩。
   - 2M → 约 1,600,000 触发压缩，**已超过标称真实上限**：真正把历史堆到 1M 以上时，请求可能被上游拒绝。
+  - 5M → 约 4,000,000 触发压缩（`min(5M×0.8, 5M−256,000−65,536)` = 4,000,000），
+    离真实上限更远；同理，历史一旦超过约 1M，上游就可能拒绝，靠溢出恢复压一次再重试。
 - 压缩后逐字保留的近期历史预算 = `(W − O) × 16%`。
 - 请求超过真实上限时，DSH 会走溢出恢复（`maxOverflowRetries`，默认 1）：压缩后重试一次。
 - 想要"大窗口但不撞溢出"：保留较大的 `contextWindow`，同时提前压缩，例如：
@@ -108,6 +110,9 @@
   - id: compaction-basic
     config:
       thresholdRatio: 0.45   # 2M × 0.45 ≈ 900K 开始压缩
+      # 5M 想压在同一位置就写 0.18（5M × 0.18 = 900K）；
+      # 再把保留预算显式压小，否则默认 (W−O)×16% ≈ 759K 会紧贴阈值：
+      # retainTokens: 200000
   ```
 
 ## 5. 回滚与排错
@@ -124,3 +129,16 @@
 - 需求：把本对话的窗口从 1,000,000 提到 2,000,000。
 - 改动文件：`C:\Users\Cecil\.dsh\profiles\desktop\cordis.patch.yml`（改前备份为 `cordis.patch.yml.bak-2026-12-08`）。
 - 验证结果：会话事件出现 `"contextWindow": 2000000` 的 `request/context`；投影 `contextPressure.contextWindow` 同步为 `2000000`，无需重启。
+
+### 记录二（当前状态）：1,000,000 → 5,000,000
+
+- 补丁文件里 `llm-deepseek` 一行的两个模型（`deepseek-flash` / `deepseek-v4-pro`）都写成
+  `contextWindow: 5000000`；这里没有叠加 `defaultContextWindow`，逐模型显式给值。
+- 验证（本机，无需重启）：
+  1. 会话事件 `request/context` → `{"provider":"deepseek-official","model":"deepseek-flash","contextWindow":5000000}`
+     （解压 `%USERPROFILE%\.dsh\sessions\<workspace>\session-<id>\session.v4.jsonl.zstd` 后按 §3 的脚本找）；
+  2. 投影 `session_projcache\sessions\session-<id>.json` 里 `contextPressure.contextWindow` = `5000000`。
+- 已知副作用：默认压缩触发点随之抬到 4,000,000（见 §4），而真实上限仍是 1,000,000 级别。
+  想让"5M 记账 + 900K 就压"同时成立，加 §4 那段 `compaction-basic` 覆盖（`thresholdRatio: 0.18`）。
+- 回滚：把两个 `5000000` 改回 `1000000`（或删掉整个 `llm-deepseek` 行，回落适配器默认 1,000,000），下一次请求生效。
+

@@ -90,6 +90,7 @@ static int  g_hot2 = VK_F8;                 /* try the game's own engine */
 static int  g_hot3 = VK_F7;                 /* stop */
 static int  g_verbose = 1;
 static int  g_subst = 0;
+static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通道） */
 static char g_seq[64][ID_MAX];
 static int  g_seqN = 0;
 static int  g_seqI = 0;
@@ -1232,6 +1233,29 @@ static char g_pendId[9];
 static volatile LONG g_pendSeq, g_pendDone;
 static volatile LONG g_pendEntry = -1;   /* >=0: play from voices.pak */
 
+static void *GameObj(void);              /* defined next to Replay() below */
+static DWORD ImageSize(HMODULE m);       /* defined in the probe section below */
+
+/* Native playback: hand the ID to the engine exactly like the script voice
+   command does, so the engine loads cdvaw\pz.vpk, owns the DirectSound buffer,
+   and the volume/mixer settings apply.  Returns 1 when the engine took it. */
+static int NativePlay(int entry)
+{
+    void *obj = GameObj();
+    char pz[16];
+    char *slot;
+    int ch;
+
+    if (!obj) return 0;
+    wsprintfA(pz, "pz%06d", entry);
+    ch = (g_lastCh >= 0 && g_lastCh < CHAN_MAX) ? g_lastCh : 0;
+    slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
+    lstrcpynA(slot, pz, CHANID_STRIDE);
+    QLog("NATIVE-PLAY", ch, pz);
+    CallPC(obj, ch);
+    return 1;
+}
+
 static void PlayMapped(const char *id, int file, int rec)
 {
     char path[MAX_PATH];
@@ -1276,6 +1300,7 @@ static void PumpPlay(void)
     LeaveCriticalSection(&g_cs);
     g_pendDone = seq;
     if (entry >= 0) {
+        if (g_native && NativePlay((int)entry)) return;
         if (!PlayPakEntry((int)entry)) QLog("AV-NOFILE", (int)entry, id);
     } else if (!PlayFile(path)) {
         QLog("AV-NOFILE", 0, id);
@@ -1716,6 +1741,39 @@ static void RegisterTextSink(void)
 
 /* mode 0: play the patched PCM ourselves (always works)
    mode 1: ask the game's own engine to play it (needs a captured object) */
+
+/* The engine keeps its CGame instance in a global: file VA 0x5AE554
+   (RVA 0x1AE554), written right next to the vtable store in the constructor
+   (`mov [0x5AE554], eax ; mov [eax], 0x568cf0`).  Reading it makes the
+   native path work even in chapters where no line ever calls PlayChannel --
+   e.g. 0109 / "夜歩く・弐", where the hook never fires and g_gameObj stays 0. */
+static void *GameObj(void)
+{
+    void *obj = (void *)(INT_PTR)g_gameObj;
+    void **slot;
+    BYTE *base = (BYTE *)g_exe;
+    DWORD img = ImageSize(g_exe);
+
+    if (obj || !g_exe) return obj;
+    if (img <= 0x1AE554 + 4) return NULL;
+
+    slot = (void **)(base + 0x1AE554);
+    __try {
+        obj = *slot;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return NULL;
+    }
+    if (!obj) return NULL;
+    __try {
+        /* sanity: the first dword of a live CGame is its vtable (RVA 0x168CF0) */
+        if (*(void **)obj != (void *)(base + 0x168CF0)) return NULL;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return NULL;
+    }
+    g_gameObj = (LONG)(LONG_PTR)obj;
+    return obj;
+}
+
 static void Replay(const char *id, int viaChannel)
 {
     char copy[ID_MAX];
@@ -1725,7 +1783,7 @@ static void Replay(const char *id, int viaChannel)
         /* the engine's own channel path: put the id into the channel slot and
            let PlayChannel pick it up, so the game registers "this line has a
            voice" (back log note button included) */
-        void *obj = (void *)(INT_PTR)g_gameObj;
+        void *obj = GameObj();
         char *slot;
         int ch = (g_lastCh >= 0 && g_lastCh < CHAN_MAX) ? g_lastCh : 0;
 
@@ -1937,6 +1995,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "hotkey"))     g_hot1 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "verbose"))    g_verbose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "native"))     g_native = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
             line = next;
@@ -2384,9 +2443,9 @@ static void InitOnce(void)
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
     {
         char b[300];
-        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d",
+        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d",
                   g_cfgId, g_cfgWav[0] ? g_cfgWav : "(embedded)",
-                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN);
+                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN, g_native);
         QLog("CFG", 0, b);
     }
     FlushLog();

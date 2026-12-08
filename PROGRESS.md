@@ -56,6 +56,77 @@ NATIVE-PC 0 pz000001
 LOAD …     pz000001
 ```
 
+### 2026-12-08 15:4x 实测：通道打通了（♪ 还差最后一环）
+
+`hooks=1` 起 `Bara_re-native`，引擎自己续在「夜歩く壱」，按了 5 次 F8，日志每次都一样：
+
+```
+30454  NATIVE-PC  0  pz000001          ← 写槽 + CallPC，用的是引擎真实通道 0（g_lastCh 修对了）
+30469  LOAD  625489656  pz000001       ← 引擎按前缀 pz 懒加载了 cdvaw\pz.vtb/.vpk
+30469  DSSTOP  0  1075F0 30D91
+30469  DSBUF   800673544  bytes=113932 flags=180C8 tag=1 ch=1 rate=22050 bits=16
+30469  DSLOCK  113932  30D91           ← 引擎自己建 DirectSound 缓冲、自己填数据（213ms 后出声）
+```
+
+113,932 B = 2.58s @22050 单声道 = `pz000001` 那条（`mi020001`）。**手动听到的是幹彦的声音，进程没崩。**
+
+**但 back log 的 ♪ 回放不是原生通道**：点 ♪ 时日志是
+
+```
+175735  DSBUF bytes=3888 ...        ← ♪ 按钮音
+176938  PV    617566296  ka070001   ← PlayVoice(self, id)，栈 298BF 3B603 …（在 0x29810 内部）
+176938  LOAD  625489656  ka070001
+176938  DSBUF bytes=94500 ...       ← 2.14s，要的原始录音
+```
+
+结论：**back log 记录里自己存了一份语音 ID（脚本 voice 命令写进去的 ka070001）**，
+回放走 `PlayVoice(self, storedId)`，跟通道槽无关（我们 30454 把槽改成 `pz000001` 也没影响回放）。
+缺口行在脚本里根本没有 voice 命令 → 记录里 ID 为空 → 不会有 ♪，F8 只能"替它出声"。
+
+→ 真正的最后一环是**在"每句台词入 back log 时写 ID"的地方动手**（ID 为空就换成 `pzNNNNNN`），
+成功则 ♪ 出现、点 ♪ = `PlayVoice(pzNNNNNN)` = 引擎自己放我们的录音。
+线索：exe 里 `backLogDisableCheckFlag` / `quickBacklogButtonCreateFlag` / `Load : PlayVoice` 这几条字符串。
+
+对照实验（同一晚）：进「夜歩く弐」（PC 一句配音都没有）按 F8 —— **出声了（幹彦），但 back log 里这行没有 ♪**。
+即缺口行"引擎帮我们播了"也不会进记录 → 必须在记录层动手，F8/通道注入补不出 ♪。
+
+RE 进度：exe 带完整 RTTI，已定位
+`CCommonBackLog` vftable `0x589460`、`CCommonPrintMessage` vftable `0x588540`
+（工具 `_analysis\re\_rtti_vt.py` / `_vt_imports.py` / `_xref_vt.py` / `_dis1.py`），
+下一步在两者里找"追加一行 + 8 字节语音 ID"的那个函数。
+
+### ✅ 2026-12-08 16:xx：原生通道全线打通（`native=1` 已在副本跑通）
+
+**CGame 全局指针（关键发现）**：`PlayChannel` 钩子只在"这句本来有配音"时才被调用，
+纯缺口场景（夜歩く・弐 / 0109 整章）里它一次都不响 → `g_gameObj` 恒为 0 → F8 只会 `NATIVE-NOTHIS`。
+从构造函数里挖到了全局：
+
+```
+00406026  mov dword ptr [0x5AE554], eax     ; CGame* 存进全局（RVA 0x1AE554）
+0040602B  mov dword ptr [eax], 0x568cf0     ; 紧跟写 vtable（RVA 0x168CF0）
+```
+
+活进程校验：`[base+0x1AE554] = 0x24024768`，`*该指针 = base+0x168CF0` ✓。
+DLL 的 `GameObj()` 现在：`g_gameObj` 为 0 时读全局 + 校验首 4 字节是 CGame vtable + SEH 兜底。
+
+**全量原生包**：`_analysis\mkpzvpk.py`
+- `ps2_voices\<AFS条目号>.ogg`（48k PCM）→ FFT 重采样 22050 → Ogg Vorbis（libsndfile，q0.1 ≈ 85kbps）
+- 条目 = 44 字节 RIFF/WAVE（`data` 长度写解码后 PCM 字节数）+ OggS，格式逐字段对齐 `cdvaw\mi.vpk`
+- ID = `pz%06d`（六位 = AFS 条目号）→ 运行时 `语音ID → JPVoice.idx → 条目 → pz 号`，不用额外表
+- 产物：`_dist\pzpack\pz.vpk` **350.5 MB / 9,292 条**，`pz.vtb` 111,504 字节（9,292×12）
+
+**DLL**：新增 `native=1`
+- `PumpPlay()` 里：`k = LookupIdx(id)` → `NativePlay(k)`：`pz%06d` 写进 `obj+0x6ED8+ch*64` → `CallPC(obj, ch)`
+- 拿不到对象/条目 → 自动回退 `voices.pak` + waveOut（原路径不变）
+- 日志：`NATIVE-PLAY <ch> <pzID>`；同时保留 `AV-PLAY <条目> <语音ID>`
+
+**实测（夜歩く・弐，全程不按键）**：7 条 `NATIVE-PLAY`（`pz006985 pz000432 pz006986 pz000433 pz000563 pz000434 pz000564`），
+每条都对应真实台词、由引擎自己创建 DS 缓冲播放，无回退、无崩溃、无重叠。
+
+**还没做**：back log 的 ♪（见上一节：记录层 hook）。
+
+
+
 通了之后的收尾（按顺序）：
 
 1. 写 `_analysis/mkpzvpk.py`：把 `voices.pak` 9,455 条转成 `cdvaw\pz.vpk` + `pz.vtb`
