@@ -67,3 +67,5 @@ desktop.ini
 /_analysis/ps2shot/
 /_analysis/*.bak*
 /_analysis/*.zip
+
+_dist/packtest/
