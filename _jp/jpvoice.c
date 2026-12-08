@@ -1388,6 +1388,28 @@ static void AutoLine(const char *line)
         break;
     }
 
+    /* 2b) the same line without its speaker-name prefix: the map keys the body
+           as 「…」 and the name is drawn in its own box, so 「学生「何か用？」」
+           must also reach the key 「何か用？」 */
+    {
+        const char *q = strstr(n, "「");
+        if (q && q > n && (q - n) <= 18) {
+            int ql = nl - (int)(q - n);
+            if (ql >= g_minLen) {
+                for (ahead = 8; ahead <= g_window; ahead *= 10) {
+                    int d = 0;
+                    if (ScanCand(q, ql, 1, ahead, 1, 0, &entry, &d) && d == 1) {
+                        AcceptMap(entry);
+                        return;
+                    }
+                    if (!ScanCand(q, ql, 1, ahead, 0, 0, &entry, &distinct)) continue;
+                    if (distinct == 1) { AcceptMap(entry); return; }
+                    break;
+                }
+            }
+        }
+    }
+
     /* 3) nothing nearby.  When the chapter is known, stay inside it and accept
           only a short backstep - a long jump backwards lands in another scene
           (that is how 「なるほど」 pulled rec 1033 into a scene at rec 3235).
