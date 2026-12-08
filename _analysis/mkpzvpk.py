@@ -23,6 +23,7 @@ import io
 import os
 import struct
 import sys
+import time
 
 import numpy as np
 import soundfile as sf
@@ -65,10 +66,44 @@ def resample_fft(x, rate_in, rate_out):
     return np.clip(np.rint(y), -32768, 32767).astype(np.int16)
 
 
+def _write_ogg(x, rate, out):
+    with sf.SoundFile(out, "w", samplerate=rate, channels=1,
+                      format="OGG", subtype="VORBIS", compression_level=QUALITY) as f:
+        step = 32768
+        for i in range(0, len(x), step):
+            f.write(x[i:i + step])
+
+
 def encode_ogg(x, rate):
-    """单声道 int16 -> Ogg Vorbis 字节流。"""
+    """单声道 int16 -> Ogg Vorbis 字节流。
+
+    放在 64MB 栈的线程里跑：libsndfile 的 Vorbis 编码器在长语音上会把
+    Python 默认 1MB 栈打爆（0xC00000FD），分块写入并加大栈即可。
+    """
+    import threading
     buf = io.BytesIO()
-    sf.write(buf, x, rate, format="OGG", subtype="VORBIS", compression_level=QUALITY)
+    err = []
+
+    def run():
+        try:
+            _write_ogg(x, rate, buf)
+        except BaseException as e:      # noqa: BLE001 - 交给主线程抛
+            err.append(e)
+
+    old_size = threading.stack_size()
+    try:
+        threading.stack_size(64 * 1024 * 1024)
+    except (ValueError, RuntimeError):
+        pass
+    t = threading.Thread(target=run)
+    t.start()
+    t.join()
+    try:
+        threading.stack_size(old_size)
+    except (ValueError, RuntimeError):
+        pass
+    if err:
+        raise err[0]
     return buf.getvalue()
 
 
@@ -100,8 +135,12 @@ def needed_entries():
 
 
 def _encode_one(job):
-    """worker：读一个 AFS 条目 -> 重采样 -> Ogg 条目字节。"""
-    vid, e, rate = job
+    """worker：读一个 AFS 条目 -> 重采样 -> 把 Ogg 条目写进临时文件。
+
+    只把文件名/大小回给父进程：直接回传几 MB 的 bytes 会让 Pool 的管道死锁
+    （48kHz 全量包踩过：6 个 worker 全 idle、父进程卡在 recv）。
+    """
+    idx, vid, e, rate, tmpdir = job
     src = os.path.join(VOICES, "%05d.ogg" % e)
     if not os.path.exists(src):
         return None
@@ -109,7 +148,11 @@ def _encode_one(job):
     if len(x) == 0:
         return None
     y = resample_fft(x, rin, rate) if rin != rate else x
-    return vid, entry_bytes(y, rate), len(x) * 2, len(x) / float(rin)
+    blob = entry_bytes(y, rate)
+    path = os.path.join(tmpdir, "%05d.bin" % idx)
+    with open(path, "wb") as f:
+        f.write(blob)
+    return idx, vid, path, len(blob), len(x) * 2, len(x) / float(rin)
 
 
 def build_pack(jobs, outdir, rate, procs=6):
@@ -130,27 +173,52 @@ def build_pack(jobs, outdir, rate, procs=6):
         f.write(MARKER)
         if procs > 1 and len(work) > 20:
             import multiprocessing as mp
+            import shutil
+            logf = open(os.path.join(outdir, "build.log"), "a", encoding="utf-8")
+            tmpdir = os.path.join(outdir, "_tmp")
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            os.makedirs(tmpdir, exist_ok=True)
+            jobs = [(i, vid, e, rate, tmpdir) for i, (vid, e) in enumerate(jobs)]
             with mp.Pool(procs) as pool:
-                for n, r in enumerate(pool.imap(_encode_one, work, chunksize=8)):
+                for n, r in enumerate(pool.imap(_encode_one, jobs, chunksize=4)):
                     if r is None:
                         continue
-                    vid, blob, src_b, dur = r
+                    idx, vid, path, size, src_b, dur = r
+                    with open(path, "rb") as g:
+                        blob = g.read()
+                    os.remove(path)
                     put(vid, blob)
                     total_src += src_b
-                    worst.append((len(blob), vid, dur))
-                    if n % 400 == 0:
-                        print("  %d/%d  %.1f MB" % (n, len(work), f.tell() / 1e6), flush=True)
+                    worst.append((size, vid, dur))
+                    if n % 200 == 0:
+                        f.flush()
+                        logf.write("  %d/%d  %.1f MB  %s\n" % (n, len(jobs), f.tell() / 1e6, time.strftime("%X")))
+                        logf.flush()
+            logf.close()
+            shutil.rmtree(tmpdir, ignore_errors=True)
         else:
-            for n, w in enumerate(work):
-                r = _encode_one(w)
+            import shutil
+            tmpdir = os.path.join(outdir, "_tmp")
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            os.makedirs(tmpdir, exist_ok=True)
+            logf = open(os.path.join(outdir, "build.log"), "a", encoding="utf-8")
+            for n, (vid, e) in enumerate(jobs):
+                r = _encode_one((n, vid, e, rate, tmpdir))
                 if r is None:
                     continue
-                vid, blob, src_b, dur = r
-                put(vid, blob)
+                idx, vid2, path, size, src_b, dur = r
+                with open(path, "rb") as g:
+                    blob = g.read()
+                os.remove(path)
+                put(vid2, blob)
                 total_src += src_b
-                worst.append((len(blob), vid, dur))
-                if n % 200 == 0:
-                    print("  %d/%d  %.1f MB" % (n, len(work), f.tell() / 1e6), flush=True)
+                worst.append((size, vid2, dur))
+                if n % 100 == 0:
+                    f.flush()
+                    logf.write("  %d/%d  %.1f MB  %s\n" % (n, len(jobs), f.tell() / 1e6, time.strftime("%X")))
+                    logf.flush()
+            logf.close()
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
     with open(vtb_path, "wb") as f:
         for vid, off in recs:
@@ -202,6 +270,8 @@ def main():
     args = sys.argv[2:]
     rate = 48000
     limit = None
+    outdir = None
+    procs = 6
     rest = []
     i = 0
     while i < len(args):
@@ -209,6 +279,10 @@ def main():
             rate = int(args[i + 1]); i += 2
         elif args[i] == "--limit":
             limit = int(args[i + 1]); i += 2
+        elif args[i] == "--out":
+            outdir = args[i + 1]; i += 2
+        elif args[i] == "--procs":
+            procs = int(args[i + 1]); i += 2
         else:
             rest.append(args[i]); i += 1
 
@@ -224,7 +298,59 @@ def main():
         if limit:
             entries = entries[:limit]
         jobs = [("pz%06d" % e, e) for e in entries]
-        build_pack(jobs, os.path.join(DIST, "pzpack"), rate)
+        build_pack(jobs, outdir or os.path.join(DIST, "pzpack"), rate, procs)
+        return
+
+    if mode == "encode":
+        # 单进程把每条语音编码成 _tmp/<idx>.bin；已存在就跳过（可反复重跑续做）
+        entries = needed_entries()
+        base = outdir or os.path.join(DIST, "pzpack")
+        tmpdir = os.path.join(base, "_tmp")
+        os.makedirs(tmpdir, exist_ok=True)
+        logf = open(os.path.join(base, "build.log"), "a", encoding="utf-8")
+        done = skipped = 0
+        for i, e in enumerate(entries):
+            path = os.path.join(tmpdir, "%05d.bin" % i)
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                skipped += 1
+                continue
+            r = _encode_one((i, "pz%06d" % e, e, rate, tmpdir))
+            if r is None:
+                logf.write("  [skip] 条目 %d 无源文件\n" % e)
+                logf.flush()
+                continue
+            done += 1
+            if done % 50 == 0:
+                logf.write("  encoded %d (skipped %d) / %d  %s\n"
+                           % (done, skipped, len(entries), time.strftime("%X")))
+                logf.flush()
+        logf.write("  encode done: new=%d skipped=%d %s\n"
+                   % (done, skipped, time.strftime("%X")))
+        logf.close()
+        print("encode finished: new=%d skipped=%d" % (done, skipped))
+        return
+
+    if mode == "stitch":
+        entries = needed_entries()
+        base = outdir or os.path.join(DIST, "pzpack")
+        tmpdir = os.path.join(base, "_tmp")
+        vpk_path = os.path.join(base, "pz.vpk")
+        vtb_path = os.path.join(base, "pz.vtb")
+        recs = []
+        with open(vpk_path, "wb") as f:
+            f.write(MARKER)
+            for i, e in enumerate(entries):
+                path = os.path.join(tmpdir, "%05d.bin" % i)
+                if not os.path.exists(path):
+                    continue
+                blob = open(path, "rb").read()
+                off = f.tell() - 0x40
+                f.write(blob)
+                recs.append(("pz%06d" % e, off))
+        with open(vtb_path, "wb") as f:
+            for vid, off in recs:
+                f.write(vid.encode("ascii")[:8].ljust(8, b"\0") + struct.pack("<I", off))
+        print("stitched: %d 条 / %.1f MB" % (len(recs), os.path.getsize(vpk_path) / 1e6))
         return
 
     if mode == "verify":

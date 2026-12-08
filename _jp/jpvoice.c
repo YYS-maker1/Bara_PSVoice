@@ -95,6 +95,8 @@ static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎�
 static int  g_btraceN = 0;
 typedef USHORT (WINAPI *PFN_BT2)(ULONG, ULONG, PVOID *, PULONG);
 static PFN_BT2 g_btFn;
+typedef ULONG_PTR (WINAPI *PFN_TXC)(void);
+static PFN_TXC g_txc;
 static char g_seq[64][ID_MAX];
 static int  g_seqN = 0;
 static int  g_seqI = 0;
@@ -1664,6 +1666,10 @@ static void __cdecl JV_OnText(void *bmp, void *font, int color,
             k++;
         }
         QLog("BT", k, buf);
+        if (g_txc) {
+            DWORD_PTR rva = (DWORD_PTR)g_txc() - (DWORD_PTR)g_exe;
+            QLog("TXC", (int)rva, "");
+        }
     }
 
     EnterCriticalSection(&g_textCs);
@@ -2498,7 +2504,9 @@ static void InitOnce(void)
     g_exe = GetModuleHandleW(NULL);
     {
         HMODULE nt = GetModuleHandleA("ntdll.dll");
+        HMODULE sh = GetModuleHandleW(L"JPShim.dll");
         if (nt) g_btFn = (PFN_BT2)GetProcAddress(nt, "RtlCaptureStackBackTrace");
+        if (sh) g_txc = (PFN_TXC)GetProcAddress(sh, "JpShim_TextCaller");
     }
     if (!g_exe) {
         QLog("ERR", 0, "no main module");

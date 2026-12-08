@@ -1,4 +1,4 @@
-﻿/* JPShim.dll - per-process Japanese (CP932) locale emulation for 32-bit games.
+/* JPShim.dll - per-process Japanese (CP932) locale emulation for 32-bit games.
  *
  * Injected into the game process before its main thread runs. It patches the
  * main module's import table so that:
@@ -12,6 +12,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #include <malloc.h>
 #include <string.h>
 #include <wchar.h>
@@ -399,6 +400,14 @@ typedef void (__cdecl *JP_TEXTSINK)(void* bmp, void* font, int color, int x, int
 static JP_TEXTSINK g_textSink = NULL;
 
 /* exported for JPVoice.dll: JpShim_SetTextSink(fn) */
+static volatile ULONG_PTR g_textCaller;   /* return address of the engine's TextOutA call */
+
+/* exported for JPVoice.dll: where the engine called TextOutA from (RVA hunting) */
+__declspec(dllexport) ULONG_PTR JpShim_TextCaller(void)
+{
+    return g_textCaller;
+}
+
 __declspec(dllexport) void JpShim_SetTextSink(void* fn)
 {
     g_textSink = (JP_TEXTSINK)fn;
@@ -487,6 +496,7 @@ static HWND WINAPI h_CreateWindowExA(DWORD exStyle, LPCSTR cls, LPCSTR name,
 static BOOL WINAPI h_TextOutA(HDC dc, int x, int y, LPCSTR text, int cb)
 {
     if (!text) return FALSE;
+    g_textCaller = (ULONG_PTR)_ReturnAddress();
     int n = (cb < 0) ? (int)strlen(text) : cb;
     if (n > 0 && g_textSink) g_textSink((void*)GetCurrentObject(dc, OBJ_BITMAP),
                                  (void*)GetCurrentObject(dc, OBJ_FONT),
