@@ -121,6 +121,8 @@ static int GroupOfPrefix(const char *p)
 #define CHARVOL_MAX 24
 static struct { int grp; LONG vol; } g_charaVol[CHARVOL_MAX];
 static int  g_charaVolN;
+static char g_chanId[9];              /* 引擎最近一次播的完整语音 ID */
+static char g_charaPath[MAX_PATH];     /* JPVoice.chara 路径 */
 static char g_chanPrefix[4];        /* 引擎最近一次播的语音前缀 */
 static volatile LONG g_chanTick;
 static char g_pzOrigId[16];
@@ -433,6 +435,7 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
     if (g_verbose) QLog(idv[0] == '!' || idv[0] == 0 ? "PC-EMPTY" : "PC", ch, idv);
     if (idv[0] && idv[1]) {
         g_chanPrefix[0] = idv[0]; g_chanPrefix[1] = idv[1]; g_chanPrefix[2] = 0;
+        lstrcpynA(g_chanId, idv, 9);
         g_chanTick = (LONG)GetTickCount();
     }
     /* 关键：引擎开始播"别人的"语音时，必须马上放弃我们那个缓冲标记 ——
@@ -2158,6 +2161,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "btrace"))     g_btrace = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "f8mode"))     g_f8mode = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "pzvol"))      g_pzVolIni = (LONG)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "chara"))      SafeCopy(g_charaPath, val, MAX_PATH, MAX_PATH);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
             line = next;
@@ -2375,6 +2379,64 @@ static HRESULT __stdcall ProbeSetPos(void *self, DWORD p)
     return f(self, p);
 }
 
+/* 离线表 JPVoice.chara（语音ID -> 角色分组），由 _analysis/gen_chara.py 从剧本生成 */
+static struct { char id[9]; int grp; } *g_charaTab;
+static int   g_charaCount;
+
+static void LoadCharaTable(void)
+{
+    char path[MAX_PATH];
+    FILE *f;
+    int cap = 0;
+    char line[128];
+
+    if (g_charaPath[0] == '\\' || (g_charaPath[0] && g_charaPath[1] == ':'))
+        lstrcpynA(path, g_charaPath, MAX_PATH);
+    else
+        wsprintfA(path, "%s\\%s", g_dllDir, g_charaPath[0] ? g_charaPath : "JPVoice.chara");
+    f = fopen(path, "rb");
+    if (!f) { QLog("CHARA-NOFILE", 0, path); return; }
+    while (fgets(line, sizeof(line), f)) {
+        char *tab, *end;
+        int grp;
+        if (line[0] == '#' || line[0] == '\r' || line[0] == '\n') continue;
+        tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = 0;
+        if (lstrlenA(line) < 4) continue;
+        grp = (int)strtol(tab + 1, &end, 10);
+        if (g_charaCount >= cap) {
+            int ncap = cap ? cap * 2 : 8192;
+            void *nb = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)ncap * sizeof(*g_charaTab));
+            if (!nb) break;
+            if (g_charaTab) {
+                memcpy(nb, g_charaTab, (SIZE_T)g_charaCount * sizeof(*g_charaTab));
+                HeapFree(GetProcessHeap(), 0, g_charaTab);
+            }
+            g_charaTab = nb;
+            cap = ncap;
+        }
+        lstrcpynA(g_charaTab[g_charaCount].id, line, 9);
+        g_charaTab[g_charaCount].grp = grp;
+        g_charaCount++;
+    }
+    fclose(f);
+    QLog("CHARA-OK", g_charaCount, path);
+}
+
+static int GroupOfId(const char *id)
+{
+    int lo = 0, hi = g_charaCount - 1;
+    if (!id || !id[0]) return -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        int c = lstrcmpA(id, g_charaTab[mid].id);
+        if (c == 0) return g_charaTab[mid].grp;
+        if (c < 0) hi = mid - 1; else lo = mid + 1;
+    }
+    return GroupOfPrefix(id);
+}
+
 static LONG DesiredPzVol(void)
 {
     int pct, i;
@@ -2382,7 +2444,7 @@ static LONG DesiredPzVol(void)
     if (ReadVoiceMuted()) return -10000;
     /* 1) 「登場人物別音声」：这句原本的语音 ID 前缀 = 角色，引擎刚给它设过的音量直接复用 */
     {
-        int grp = GroupOfPrefix(g_pzOrigId);
+        int grp = GroupOfId(g_pzOrigId);
         if (grp >= 0) {
             for (i = 0; i < g_charaVolN; i++)
                 if (g_charaVol[i].grp == grp) {
@@ -2416,7 +2478,7 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     if (IsVoiceBuf(self)) {
         g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
         if (g_chanPrefix[0] && (GetTickCount() - (DWORD)g_chanTick) < 400) {
-            int grp = GroupOfPrefix(g_chanPrefix), i, found = 0;
+            int grp = g_chanId[0] ? GroupOfId(g_chanId) : GroupOfPrefix(g_chanPrefix), i, found = 0;
             if (grp >= 0) {
                 for (i = 0; i < g_charaVolN; i++)
                     if (g_charaVol[i].grp == grp) { g_charaVol[i].vol = v; found = 1; break; }
@@ -2747,6 +2809,7 @@ static void InitOnce(void)
         }
     }
 
+    LoadCharaTable();
     g_exe = GetModuleHandleW(NULL);
     {
         HMODULE nt = GetModuleHandleA("ntdll.dll");
