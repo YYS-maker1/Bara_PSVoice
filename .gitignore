@@ -77,3 +77,5 @@ _dist/packtest/
 
 # 整个 _dist（发版包/构建产物）都不入库
 /_dist/
+/_analysis/psp_voices/
+/_tmp_pc/

@@ -65,7 +65,30 @@ granule 就停，但播放缓冲按 WAV 头声明的 `data` 长度**整块**走�
 
 ### 0.3 工具与数据（本轮新增）
 
-- `_analysis\mkpzvpk.py` —— PS2 语音 → `cdvaw\pz.vpk/.vtb`（`test` / `build` / `encode` / `stitch` / `verify`）
+- **全量语音库（PC 格式）**，2026-12-08 深夜做完：
+  - `_analysis\psp_extract_voices.py` —— PSP `_analysis\psp\afs02.afs` 全量解包。PSP 语音是
+    CRI **AHX = MPEG Layer II / 40kbps / 22.05kHz 单声道**（`enc=0x11`），必须按 `.ahx` 喂
+    仓库自带的 `_analysis\tools\vgm\vgmstream-cli.exe`（当 ADX 解析会失败）。
+    产出 `_analysis\psp_voices\<条目号>.wav` **15,204 条**（0 失败；前 30 条是 BGM）。
+  - `_analysis\encode_all.py ps2|psp` —— 无条件把每条编成 **PC 格式**：
+    44B WAV 头（PCM ch=1 22050Hz，`data`=解码帧数×2）+ Ogg Vorbis q0.1(≈85kbps)，
+    与游戏自带 `cdvaw\ka.vpk` 逐字段同构。产出 `_tmp_pc\{ps2,psp}\<条目>.bin`，
+    两套各 **15,204 条**（合计 30,408 条，1.2GB；可断点续编）。
+  - `_analysis\stitch_pc.py ps2 pa` / `psp pb` —— 拼成引擎能吃的容器（0x40 banner +
+    条目 + 12B/条 vtb）→ **`cdvaw\pa.vpk`（693MB，PS2 全量）**、**`cdvaw\pb.vpk`（628MB，PSP 全量）**，
+    ID `pa%06d` / `pb%06d`。引擎按 ID 前缀懒加载，不引用就完全不占运行时。
+  - 清单：`_dist\pc_manifest.tsv`（30,408 行：pack / id / source / entry / frames / dur_s / bytes / kind）
+  - 数字：每套 **voice 15,174 条（15.25 小时）+ bgm 30 条**；两套一一对应。
+  - ⚠ 这两套是"标准 PC 条目"（`data` = 解码帧数，**不裁尾**）。要装进**游戏里实际播放**的
+    包（如 `pz.vpk`）时必须先过 `pz_trim_tail.py`，否则会重现 §0.2 的"尾音残留"。
+- **PS2 与 PSP 的关系（校对用）**：两版是**同一批录音**——15,204 条一一对应、**时长逐样本相同**；
+  PSP 解码后有固定延迟（约 481 样本 @22.05k，MPEG L2 解码器固有）。音质 PS2 源（48k PCM）
+  明显好于 PSP（40kbps MP2），所以**补缺优先用 PS2**，PSP 用来校对/对照。
+  差异清单：`_analysis\ps2_psp_diff.py` → `_dist\ps2_psp_diff.tsv`（每条自找最佳滞后 +
+  时长差 + same/soft/DIFF/LEN/MISSING 判定）。
+- `_analysis\mkpzvpk.py` —— PS2 语音 → `cdvaw\pz.vpk/.vtb`（`test` / `build` / `encode` / `stitch` / `verify`；
+  注意 `entry_bytes()` 现在写的是"引擎实际会写入的长度"，见 §0.2）
+- `_analysis\pz_trim_tail.py` —— 把已有 vpk 的 `data` 长度原地改成"最后一个非 EOS 页的 granule"（含回滚表）
 - `_analysis\gen_chara.py` —— 语音 ID → 角色（11,715 条，输出 `JPVoice.chara`）
 - `_analysis\gen_seed.py` / `gen_seed2.py` —— 每角色一条预热语音（输出 `JPVoice.seed`，用的是 `spt\voiceflag.tbl`）
 - `_analysis\dump_last.py` —— 把最近播过的语音从包里解成 WAV（人耳验证用）
