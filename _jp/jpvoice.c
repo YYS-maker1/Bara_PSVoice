@@ -1721,6 +1721,26 @@ static void Replay(const char *id, int viaChannel)
     char copy[ID_MAX];
     SafeCopy(copy, id, ID_MAX, ID_MAX);
 
+    if (viaChannel == 2) {
+        /* the engine's own channel path: put the id into the channel slot and
+           let PlayChannel pick it up, so the game registers "this line has a
+           voice" (back log note button included) */
+        void *obj = (void *)(INT_PTR)g_gameObj;
+        char *slot;
+        int ch = 7;
+
+        if (!obj) {
+            QLog("NATIVE-NOTHIS", 2, copy);
+            return;
+        }
+        if (ch >= CHAN_MAX) ch = CHAN_MAX - 1;
+        slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
+        lstrcpynA(slot, copy, CHANID_STRIDE);
+        QLog("NATIVE-PC", ch, copy);
+        CallPC(obj, ch);
+        return;
+    }
+
     if (viaChannel) {
         void *self = (void *)(INT_PTR)g_pvThis;
         if (!self) self = (void *)(INT_PTR)g_gameObj;
@@ -1764,7 +1784,7 @@ static DWORD WINAPI Worker(LPVOID param)
         now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
         now3 = (BYTE)(GetAsyncKeyState(g_hot3) >> 15);
         if (now1 && !was1) Replay(g_cfgId, 0);
-        if (now2 && !was2) Replay(g_cfgId, 1);
+        if (now2 && !was2) Replay(g_cfgId, 2);
         if (now3 && !was3) { StopWave(); QLog("STOP", 0, ""); }
         PumpPlay();
         was1 = now1;
@@ -2062,11 +2082,17 @@ static void InstallProbe(void)
 
 typedef HRESULT (WINAPI *PFN_DSC8)(const GUID *, void **, void *);
 typedef HRESULT (__stdcall *PFN_CSB)(void *, const void *, void **, void *);
-typedef HRESULT (__stdcall *PFN_PLAY)(void *);
+typedef HRESULT (__stdcall *PFN_PLAY)(void *, DWORD, DWORD, DWORD);
+typedef HRESULT (__stdcall *PFN_STOP)(void *);
+typedef HRESULT (__stdcall *PFN_SETPOS)(void *, DWORD);
+typedef HRESULT (__stdcall *PFN_SETLONG)(void *, LONG);
+typedef HRESULT (__stdcall *PFN_LOCK)(void *, DWORD, DWORD, void **, DWORD *, void **, DWORD *, DWORD);
 
 static PFN_DSC8 g_realDSC8;
 static PFN_CSB  g_realCSB;
-static PFN_PLAY g_realPlay;
+static void    *g_vt[8];
+static void    *g_orig[8][32];
+static int      g_vtN;
 
 static void ProbeStack(const char *kind, int arg)
 {
@@ -2090,32 +2116,116 @@ static void ProbeStack(const char *kind, int arg)
     if (k) QLog(kind, arg, buf);
 }
 
-static HRESULT __stdcall ProbePlay(void *self)
+/* the wrappers are shared by every buffer vtable we patched, so the original
+ * entry has to be looked up by the object's own vtable pointer */
+static void *OrigOf(void *self, int slot)
 {
-    ProbeStack("DSPLAY", 0);
-    return g_realPlay(self);
+    void **vt;
+    int i;
+
+    if (!self) return NULL;
+    vt = *(void ***)self;
+    for (i = 0; i < g_vtN && i < 8; i++)
+        if (g_vt[i] == (void *)vt) return g_orig[i][slot];
+    return NULL;
+}
+
+static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
+{
+    PFN_PLAY f = (PFN_PLAY)OrigOf(self, 12);
+    ProbeStack("DSPLAY", (int)a);
+    if (!f) return (HRESULT)0x80004005L;
+    return f(self, a, b, c);
+}
+
+static HRESULT __stdcall ProbeStop(void *self)
+{
+    PFN_STOP f = (PFN_STOP)OrigOf(self, 18);
+    ProbeStack("DSSTOP", 0);
+    if (!f) return (HRESULT)0x80004005L;
+    return f(self);
+}
+
+static HRESULT __stdcall ProbeSetPos(void *self, DWORD p)
+{
+    PFN_SETPOS f = (PFN_SETPOS)OrigOf(self, 13);
+    ProbeStack("DSPOS", (int)p);
+    if (!f) return (HRESULT)0x80004005L;
+    return f(self, p);
+}
+
+static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
+{
+    PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
+    ProbeStack("DSVOL", (int)v);
+    if (!f) return (HRESULT)0x80004005L;
+    return f(self, v);
+}
+
+static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWORD *l1,
+                                    void **p2, DWORD *l2, DWORD fl)
+{
+    PFN_LOCK f = (PFN_LOCK)OrigOf(self, 11);
+    ProbeStack("DSLOCK", (int)n);
+    if (!f) return (HRESULT)0x80004005L;
+    return f(self, o, n, p1, l1, p2, l2, fl);
 }
 
 static void PatchBufferVtable(void *buf)
 {
     void **vt;
     DWORD old;
+    int i, k;
+    static const int slots[5] = { 11, 12, 13, 15, 18 };
+    void *repl[5];
+    char msg[96];
 
     if (!buf) return;
     vt = *(void ***)buf;
     if (!vt || !vt[12]) return;
-    if (vt[12] == (void *)ProbePlay) return;
-    if (!VirtualProtect(&vt[12], sizeof(void *), PAGE_READWRITE, &old)) return;
-    g_realPlay = (PFN_PLAY)vt[12];
-    vt[12] = (void *)ProbePlay;
-    VirtualProtect(&vt[12], sizeof(void *), old, &old);
-    QLog("PROBE", 2, "IDirectSoundBuffer::Play");
+    for (i = 0; i < g_vtN && i < 8; i++)
+        if (g_vt[i] == (void *)vt) return;              /* already patched */
+    if (g_vtN >= 8) return;
+
+    repl[0] = (void *)ProbeLockM;
+    repl[1] = (void *)ProbePlay;
+    repl[2] = (void *)ProbeSetPos;
+    repl[3] = (void *)ProbeSetVol;
+    repl[4] = (void *)ProbeStop;
+
+    if (!VirtualProtect(vt, 32 * sizeof(void *), PAGE_READWRITE, &old)) return;
+    g_vt[g_vtN] = (void *)vt;
+    for (k = 0; k < 5; k++) {
+        g_orig[g_vtN][slots[k]] = vt[slots[k]];
+        vt[slots[k]] = repl[k];
+    }
+    VirtualProtect(vt, 32 * sizeof(void *), old, &old);
+    g_vtN++;
+
+    wsprintfA(msg, "vtable %p slots Lock/Play/SetPos/SetVol/Stop", (void *)vt);
+    QLog("PROBE", 2, msg);
 }
 
 static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void *outer)
 {
-    HRESULT hr = g_realCSB(self, desc, buf, outer);
-    if (SUCCEEDED(hr) && buf && *buf) PatchBufferVtable(*buf);
+    HRESULT hr;
+    PFN_CSB f = g_realCSB;
+
+    if (!f) return (HRESULT)0x80004005L;
+    hr = f(self, desc, buf, outer);
+    if (SUCCEEDED(hr) && buf && *buf) {
+        const DWORD *d = (const DWORD *)desc;           /* dwSize,dwFlags,dwBufferBytes,dwReserved */
+        const WORD *fmt = (const WORD *)*(const void **)((const BYTE *)desc + 16);
+        char msg[128];
+        if (fmt)
+            wsprintfA(msg, "bytes=%u flags=%X tag=%u ch=%u rate=%u bits=%u",
+                      (unsigned)d[2], (unsigned)d[1],
+                      (unsigned)fmt[0], (unsigned)fmt[1], (unsigned)fmt[2], (unsigned)fmt[7]);
+        else
+            wsprintfA(msg, "bytes=%u flags=%X fmt=null", (unsigned)d[2], (unsigned)d[1]);
+        QLog("DSBUF", (int)(INT_PTR)*buf, msg);
+        PatchBufferVtable(*buf);
+    }
     return hr;
 }
 
