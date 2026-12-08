@@ -109,6 +109,9 @@ static const struct { char p[4]; int grp; } g_prefGrp[] = {
     {"mt", 6}, {"mn", 6},
     {"nr", 7}, {"nz", 7}, {"35", 7},
 };
+static void SeedOneChara(void);
+static void LoadSeedTable(void);
+
 static int GroupOfPrefix(const char *p)
 {
     int i;
@@ -126,6 +129,16 @@ static char g_charaPath[MAX_PATH];     /* JPVoice.chara 路径 */
 static char g_chanPrefix[4];        /* 引擎最近一次播的语音前缀 */
 static volatile LONG g_chanTick;
 static char g_pzOrigId[16];
+/* 角色音量"预热"：启动后静默播一遍每个角色的一条原版语音（音量强制 -10000 听不到），
+   从引擎那里读回它给该角色算的音量，记下"角色分量"（已扣掉音声滑条那部分）。 */
+#define CHARA_MAX 16
+static int  g_charaComp[CHARA_MAX];      /* 角色分量（1/100 dB） */
+static int  g_charaCompOk[CHARA_MAX];
+static int  g_seedGrp = -1;
+static void *g_seedBuf;
+static volatile LONG g_seedTick;
+static char g_seedIds[CHARA_MAX][9];
+static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
 static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
 
@@ -2000,6 +2013,28 @@ static DWORD WINAPI Worker(LPVOID param)
         BYTE now1, now2, now3;
         FlushLog();
         FlushIfQuiet();
+        {
+            static DWORD t0;
+            static int started;
+            DWORD nowt = GetTickCount();
+            if (!t0) t0 = nowt;
+            static DWORD tAll;
+            if (!started && nowt - t0 > 4000) { started = 1; t0 = nowt; tAll = nowt; }
+            if (started) {
+                /* 只在"没在放剧本"的时候预热（标题/菜单），不会打断台词语音 */
+                if (g_curFile < 0 && nowt - tAll > 9000) {
+                    int gi;
+                    for (gi = 0; gi < CHARA_MAX; gi++) g_charaCompOk[gi] = 0;
+                    tAll = nowt;
+                    t0 = nowt;
+                }
+                if (g_curFile < 0 && nowt - t0 > 700) {
+                    SeedOneChara();
+                    t0 = nowt;
+                }
+            }
+            if (g_seedGrp >= 0 && nowt - (DWORD)g_seedTick > 1500) { g_seedGrp = -1; g_seedBuf = NULL; }
+        }
         now1 = (BYTE)(GetAsyncKeyState(g_hot1) >> 15);
         now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
         now3 = (BYTE)(GetAsyncKeyState(g_hot3) >> 15);
@@ -2424,6 +2459,29 @@ static void LoadCharaTable(void)
     QLog("CHARA-OK", g_charaCount, path);
 }
 
+static void LoadSeedTable(void)
+{
+    char path[MAX_PATH], line[96];
+    FILE *f;
+    int g;
+    wsprintfA(path, "%s\\JPVoice.seed", g_dllDir);
+    f = fopen(path, "rb");
+    if (!f) { QLog("SEED-NOFILE", 0, path); return; }
+    while (fgets(line, sizeof(line), f)) {
+        char *tab;
+        if (line[0] == '#' || line[0] == '\r' || line[0] == '\n') continue;
+        tab = strchr(line, '\t');
+        if (!tab) continue;
+        g = (int)strtol(line, NULL, 10);
+        if (g < 0 || g >= CHARA_MAX) continue;
+        tab++;
+        while (*tab == ' ' || *tab == '\t') tab++;
+        lstrcpynA(g_seedIds[g], tab, 9);
+    }
+    fclose(f);
+    QLog("SEED-OK", 0, path);
+}
+
 static int GroupOfId(const char *id)
 {
     int lo = 0, hi = g_charaCount - 1;
@@ -2445,7 +2503,20 @@ static LONG DesiredPzVol(void)
     /* 1) 「登場人物別音声」：这句原本的语音 ID 前缀 = 角色，引擎刚给它设过的音量直接复用 */
     {
         int grp = GroupOfId(g_pzOrigId);
+        LONG vol;
+        pct = ReadVoicePct();
+        vol = (pct >= 0) ? PctToDsVol(pct) : (g_lastVoiceVolOk ? g_lastVoiceVol : 0);
         if (grp >= 0) {
+            if (grp < CHARA_MAX && g_charaCompOk[grp]) {
+                vol += g_charaComp[grp];
+                if (vol < -10000) vol = -10000;
+                if (g_verbose) {
+                    char m4[72];
+                    wsprintfA(m4, "id=%.8s grp=%d comp=%d", g_pzOrigId, grp, g_charaComp[grp]);
+                    QLog("PZVOLCHARA", (int)vol, m4);
+                }
+                return vol;
+            }
             for (i = 0; i < g_charaVolN; i++)
                 if (g_charaVol[i].grp == grp) {
                     char m4[64];
@@ -2454,17 +2525,51 @@ static LONG DesiredPzVol(void)
                     return g_charaVol[i].vol;
                 }
         }
+        return vol;
     }
-    pct = ReadVoicePct();
-    if (pct >= 0) return PctToDsVol(pct);
-    if (g_lastVoiceVolOk) return g_lastVoiceVol;
-    return 0;
+}
+
+/* 逐个角色静默"预热"：把该角色一条原版语音写进通道 0 让引擎播，
+   音量在 SetVolume 钩子里被截成 -10000（听不到），同时把引擎算出的角色分量记下来。 */
+static void SeedOneChara(void)
+{
+    int g;
+    void *obj;
+    char *slot;
+
+    for (g = 0; g < CHARA_MAX; g++) {
+        if (!g_seedIds[g][0] || g_charaCompOk[g]) continue;
+        obj = GameObj();
+        if (!obj) return;
+        slot = (char *)obj + OFF_CHANID;          /* 通道 0 */
+        lstrcpynA(slot, g_seedIds[g], CHANID_STRIDE);
+        g_seedBuf = NULL;
+        g_seedGrp = g;
+        g_seedTick = (LONG)GetTickCount();
+        QLog("CHARASEED-START", g, g_seedIds[g]);
+        CallPC(obj, 0);
+        return;
+    }
 }
 
 static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
+    if (g_seedGrp >= 0 && g_seedBuf && self == g_seedBuf) {
+        int pct = ReadVoicePct();
+        int comp = (int)v - (int)PctToDsVol(pct);
+        char m5[80];
+        if (g_seedGrp < CHARA_MAX) {
+            g_charaComp[g_seedGrp] = comp;
+            g_charaCompOk[g_seedGrp] = 1;
+        }
+        wsprintfA(m5, "grp=%d pct=%d asked=%d comp=%d", g_seedGrp, pct, (int)v, comp);
+        QLog("CHARASEED", comp, m5);
+        v = -10000;                 /* 预热语音自己不要出声 */
+        g_seedGrp = -1;
+        g_seedBuf = NULL;
+    }
     if (g_ourBuf && (GetTickCount() - (DWORD)g_ourTick) > 4000) g_ourBuf = NULL;
     if (g_ourBuf && self == g_ourBuf) {
         LONG want = DesiredPzVol();
@@ -2575,6 +2680,7 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
         else
             wsprintfA(msg, "bytes=%u flags=%X fmt=null", (unsigned)d[2], (unsigned)d[1]);
         if (g_probe) QLog("DSBUF", (int)(INT_PTR)*buf, msg);
+        if (g_seedGrp >= 0 && (GetTickCount() - (DWORD)g_seedTick) < 800) g_seedBuf = *buf;
         PatchBufferVtable(*buf);
         if (fmt && fmt[1] == 1 && fmt[2] == 22050 && g_voiceBufN < VOICEBUF_MAX)
             g_voiceBufs[g_voiceBufN++] = *buf;          /* 引擎自己的语音缓冲 */
@@ -2809,8 +2915,9 @@ static void InitOnce(void)
         }
     }
 
-    LoadCharaTable();
     g_exe = GetModuleHandleW(NULL);
+    LoadCharaTable();
+    LoadSeedTable();
     {
         HMODULE nt = GetModuleHandleA("ntdll.dll");
         HMODULE sh = GetModuleHandleW(L"JPShim.dll");
