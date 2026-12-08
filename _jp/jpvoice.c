@@ -1284,6 +1284,28 @@ static int ReadVoicePct(void)
     return pct;
 }
 
+/* 音声静音 checkbox：同一对象 +0x108，1=开 0=静音（实测：点开变 0，取消回 1） */
+#define OFF_VOICEMUTE 0x108
+
+static int ReadVoiceMuted(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    int flag;
+
+    if (!g_exe || ImageSize(g_exe) <= 0x1AE554 + 4) return 0;
+    cg = *(void **)(base + 0x1AE554);
+    if (!cg) return 0;
+    __try {
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) return 0;
+        flag = *(int *)((BYTE *)snd + OFF_VOICEMUTE);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return flag == 0;          /* 0 = 静音 */
+}
+
 /* 百分比 -> DirectSound 音量（1/100 dB）：100% = 0，60% 约 -443（-4.4dB） */
 static LONG PctToDsVol(int pct)
 {
@@ -2389,6 +2411,9 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
             LONG vol;
             if (g_pzVolIni) {
                 vol = g_pzVolIni;
+            } else if (ReadVoiceMuted()) {
+                vol = -10000;                  /* 静音 checkbox 打开 */
+                QLog("PZVOLMUTE", 0, "");
             } else {
                 int pct = ReadVoicePct();
                 vol = PctToDsVol(pct);
