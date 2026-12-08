@@ -1727,7 +1727,7 @@ static void Replay(const char *id, int viaChannel)
            voice" (back log note button included) */
         void *obj = (void *)(INT_PTR)g_gameObj;
         char *slot;
-        int ch = 7;
+        int ch = (g_lastCh >= 0 && g_lastCh < CHAN_MAX) ? g_lastCh : 0;
 
         if (!obj) {
             QLog("NATIVE-NOTHIS", 2, copy);
