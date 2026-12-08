@@ -2,37 +2,44 @@
 
 ## 结论先行
 
-**不用改 `spt` 脚本也能做到——但老钩子选错了，得重找入口。** 依据和细节写在
+**不用改 `spt` 脚本也能做到，入口已经基本确定。** 依据和细节写在
 [引擎语音机制.md](引擎语音机制.md)。
 
-- `LoadVoicePack`（RVA `0xFF880`）只是把 ID 的**前两位**当前缀，去 `sprintf("cdvaw\%s.vtb")`，
-  没有任何白名单 → 理论上我们自己放 `cdvaw\pz.vtb` + `pz.vpk`，`pz000001` 就是合法语音。
-- **但是**（2026-12-08 实测）DLL 里现有的三个钩子（`PlayVoice` 0x29810 / `LoadVoicePack`
-  0xFF880 / `PlayChannel` 0x30AF0）**完全不在每句台词的配音路径上**：
-  实跑 100 多句、其中 71 句 PC 自带配音，三个钩子一次都没响。
-  所以"hook 到 `PlayChannel` 里换 ID"这条路不通。
-- 真正的入口应该是有 log 串 `CScriptVoiceControl::Play %d` 那个类的方法，参数是**整数**
-  （很可能是 spt 字符串池的索引）。release 版把那条 log 删了，所以没有字符串引用。
-- 没配音的台词在数据里用 `!` 当占位符（`nya\scenevoice.xtx` 里大量 `!az000000`），
-  但实测没配音的台词引擎根本不会走配音调用。
+| 事实 | 证据 |
+|---|---|
+| 引擎音频走 **DirectSound**，不碰 waveOut | `Bara_re.exe` 只从 `WINMM` 导入 `mixer*`/`timeGetTime`；`DSOUND` 只导入序号 11（`DirectSoundCreate8`） |
+| 语音包前缀**没有白名单** | `LoadVoicePack`（RVA `0xFF880`）取 ID 前两位，`sprintf("cdvaw\%s.vtb")`；放 `cdvaw\pz.*` 即可 |
+| `PlayChannel`（RVA `0x30AF0`）**在放音路径上** | 实跑抓栈：`rva 30A70: call 0x430AF0`，ID 在 `obj+0x6ED8+ch*64` |
+| `.spt` 操作码就是 `0x3333xxxx / 0x6666xxxx / 0x2222xxxx` | VM 分发器在 `0x6EE00–0x6F300`，`cmp edi,0x33330009` / `push 0x33330008` |
+| `init2\*.fxf` 是 XOR 0xFF 的**明文配置** | `init2\game.fxf` 解出来就是 `name game` / `startMessageFlag 0` / `autoDebugMode` 之类 |
 
-## 下一步（二选一）
+## 现在做到哪一步
 
-**最新进展（见 `引擎语音机制.md` 第 6.6 节）**：引擎音频栈是 **DirectSound**
-（`DSOUND.dll` 序号 11 = `DirectSoundCreate8`，`WINMM.dll` 里连 waveOut 都没有）。
-DLL 里已加 `probe=1`：IAT 钩 `DirectSoundCreate8` + 补 `CreateSoundBuffer` / `Play` 的 vtable，
-Play 时用 `RtlCaptureStackBackTrace` 打 RVA 栈。
-实测 `backtrace-ok`、钩子都装上了，但**引擎一次都没走补过的 `Play` 槽**
-（它大概把 `lpVtbl->Play` 缓存在自己的结构里了）。
+- DLL 里已有 `probe=1`（IAT 钩 `DirectSoundCreate8` + 每个缓冲的
+  `Lock/Play/SetCurrentPosition/SetVolume/Stop` vtable 打桩 + `RtlCaptureStackBackTrace` 栈），
+  实跑抓到三条放音栈（BGM / 按钮音 / 语音），见文档 6.7 节。
+- DLL 里已有 `F8` = **通道模式**：把 ID 写进 `obj+0x6ED8+7*64` 再 `CallPC`，
+  也就是"照引擎自己的办法放音"。
+- `cdvaw\pz.vpk` + `pz.vtb`（2 条测试语音）已经放在副本里。
 
-接下来：
+## 还差最后一步验证
 
-1. 补 `IDirectSoundBuffer::Lock`/`Unlock`（vtable[11]/[19]）——填数据必经之路，
-   栈里能看到"填充语音"的函数；要按缓冲大小/格式过滤，避开频繁调用。
-2. 记 `DSBUFFERDESC`，先认出哪几个缓冲是"语音"，再单独打桩。
-3. 换思路：追"spt 字符串池下标 → ID 字符串 → (包, 槽位)"这个消费者函数。
+带 `probe=1 + hooks=1` 进对话，按 `F8`，看：
 
-拿到入口之后再回到"填 `pzNNNNNN`"的方案（`pz` 包格式已经验证过合法）。
+1. 日志有没有 `NATIVE-PC 7 pz000001`；
+2. 有没有 `LOAD … pz000001`（说明引擎真的去加载了我们的包）；
+3. back log 里那句台词左边有没有 ♪，点 ♪ 能不能回放。
+
+两次实跑都卡在"程序模拟点击进不去对话"（`g_gameObj` 一直是 0，钩子没被调用）。
+下一轮改用引擎自己的开关让游戏自己跑：`init2\game.fxf` 里加 `autoDebugMode 1` +
+`autoDebugWait 1000`，或用 `startMessageFlag 1` + `startMessage` 直接跳进正文。
+
+## 机制验证通过后
+
+- 写 `_analysis/mkpzvpk.py`：把 `voices.pak` 的 9,455 条按 `cdvaw` 格式转成
+  `cdvaw\pz.vpk` + `pz.vtb`（ID `pz%06d`，OggVorbis，22050Hz 单声道，WAV 头照抄现成条目）。
+- DLL 里加 `native=1`：屏幕台词匹配到语音时，把 `pz%06d` 写进空闲通道再 `CallPC`，
+  失败再回退到现在的 waveOut。
 
 ## 之前查过的死路（不要再走）
 
@@ -40,19 +47,10 @@ Play 时用 `RtlCaptureStackBackTrace` 打 RVA 栈。
   没配音的句子根本没有这条命令；而代码区和各种表全是绝对偏移，插不进新指令。
 - 想找"每句台词 → 语音 ID"的数据表：不存在。`voiceflag.tbl` 是语音鉴赏用的，
   `nya\sceneVoice.xtx` 是场景回想用的。
-
-## 下一步
-
-1. 先做实验确认机制（见 `引擎语音机制.md` 第 7 节）：副本里已放好 `pz.vpk`（2 条）和测试 ini。
-2. 机制确认后：
-   - 写 `_analysis/mkpzvpk.py`：把 `voices.pak` 的 9,455 条按 `cdvaw` 格式转成
-     `cdvaw\pz.vpk` + `pz.vtb`（ID `pz%06d`，OggVorbis 编码，22050Hz 单声道）。
-   - DLL 里加 `native=1`：`PlayChannel` 钩子遇到 `!` 占位符时，按当前屏幕台词查到的
-     语音条目号填 `pz%06d` 再交给原函数。
-3. 验证 ♪ 与回放；通过后主目录再切换。
+- 想靠 `!` 占位符替换：实测没配音的台词引擎根本不会走配音调用，没有占位符可换。
 
 ## 试验环境
 
 - 游戏副本：`D:\Cyc Rose\Bara_re-native`（含全部数据 + 当前补丁 + pz 测试包）
-- 主目录 `D:\Cyc Rose\Bara_re` 保持现状（稳定版，waveOut 方案）
+- 主目录 `D:\Cyc Rose\Bara_re` 保持现状（稳定版 DLL 472064 字节，waveOut 方案，未改动）
 - git 分支：`native-channel`
