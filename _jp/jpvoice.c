@@ -29,6 +29,8 @@
  *   verbose=1          ; log every intercepted call
  *   subst=0            ; 1 = replace '!' placeholder lines, in sequence order
  *   sequence=          ; comma separated ids, consumed by subst
+ *   mixdump=0          ; 1 = 把我们语音播放窗口内的 44.1k 混音流整段 dump 到
+ *                      ;     %TEMP%\JPVoice.mix\*.raw（排查"多出来的尾音"）
  *
  * Nothing in the game directory is modified; delete the DLL (and the added
  * cdvaw packs) to uninstall.
@@ -141,12 +143,37 @@ static char g_seedIds[CHARA_MAX][9];
 static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
 static void *g_prevBuf;             /* 上一条我们播过的缓冲（换句时要停掉） */
-#define MIXBUF_MAX 8
-static void *g_mixBuf[MIXBUF_MAX];
-static int   g_mixN;
+/* ---- DirectSound 缓冲登记表（按"创建序号"识别，不能只看指针）---------------
+   引擎会复用缓冲地址：44.1k 立体声混音流的缓冲释放后，我们自己的语音缓冲可能
+   正好落在同一个地址，于是"按指针匹配"会把语音缓冲当成混音流
+   （日志里 `MIX ... 380496: 0 0 0` 就是这么来的，采样还只有前 4096 个样本）。
+   所以每个 CreateSoundBuffer 都记一条快照：创建序号 + 大小 + flags + 格式；
+   同一地址再次创建时**就地覆盖**并拿一个新序号，Lock 时只认"该地址最近一次创建"。 */
+#define BUFREG_MAX   64
+#define BUFK_OTHER   0
+#define BUFK_MIX     1          /* 引擎 44.1kHz 立体声混音流（软件混音的输出） */
+#define BUFK_VOICE   2          /* 引擎自己的 22050 单声道语音缓冲 */
+typedef struct {
+    void  *buf;
+    DWORD  seq;                 /* 创建序号，1 起单调递增 */
+    DWORD  bytes;               /* dwBufferBytes 快照 */
+    DWORD  flags;
+    WORD   tag, ch, rate, bits;
+    DWORD  born;                /* 创建时刻 */
+    DWORD  locks;               /* 被 Lock 的次数 */
+    int    kind;
+} BUFREG;
+static BUFREG g_reg[BUFREG_MAX];
+static int    g_regN;
+static DWORD  g_bufSeq;
+static int    g_mixDump;            /* ini: mixdump=1 → 整段 dump 混音流 */
+static DWORD  g_mixDumpBytes;       /* 已 dump 字节数，别把盘写满 */
+#define MIXDUMP_LIMIT (256u * 1024u * 1024u)
+#define MIX_WATCH_MS  6000          /* 我们开播之后观察多久 */
 static volatile LONG g_watchTick;   /* 观察窗口起点（我们开播的时刻） */
 typedef HRESULT (__stdcall *PFN_STOP_FWD)(void *);
 static void *OrigOf(void *self, int slot);
+static BUFREG *RegFind(void *buf);          /* 见混音流观察一节 */
 static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
 
 
@@ -2316,6 +2343,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "btrace"))     g_btrace = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "f8mode"))     g_f8mode = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "pzvol"))      g_pzVolIni = (LONG)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "mixdump"))    g_mixDump = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "chara"))      SafeCopy(g_charaPath, val, MAX_PATH, MAX_PATH);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
@@ -2514,6 +2542,21 @@ static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
 {
     PFN_PLAY f = (PFN_PLAY)OrigOf(self, 12);
     ProbeStack("DSPLAY", (int)a);
+    /* 观察窗口里"谁被 Play 了"：混音流里找不到尾音时，就看还有哪条静态缓冲在响 */
+    if (g_watchTick && (GetTickCount() - (DWORD)g_watchTick) < MIX_WATCH_MS) {
+        BUFREG *r = RegFind(self);
+        char mp[160];
+        if (r) {
+            r->born = r->born ? r->born : GetTickCount();
+            wsprintfA(mp, "seq=%lu kind=%d bytes=%lu ch=%u rate=%u flags=%lX pos=%lu",
+                      (unsigned long)r->seq, r->kind, (unsigned long)r->bytes,
+                      (unsigned)r->ch, (unsigned)r->rate, (unsigned long)r->flags,
+                      (unsigned long)a);
+        } else {
+            wsprintfA(mp, "UNREG addr=%p pos=%lu", self, (unsigned long)a);
+        }
+        QLog("DSPLAYREG", (int)(GetTickCount() - (DWORD)g_watchTick), mp);
+    }
     if (!f) return (HRESULT)0x80004005L;
     return f(self, a, b, c);
 }
@@ -2522,6 +2565,17 @@ static HRESULT __stdcall ProbeStop(void *self)
 {
     PFN_STOP f = (PFN_STOP)OrigOf(self, 18);
     ProbeStack("DSSTOP", 0);
+    if (g_watchTick && (GetTickCount() - (DWORD)g_watchTick) < MIX_WATCH_MS) {
+        BUFREG *r = RegFind(self);
+        char ms[128];
+        if (r)
+            wsprintfA(ms, "seq=%lu kind=%d bytes=%lu ch=%u rate=%u",
+                      (unsigned long)r->seq, r->kind, (unsigned long)r->bytes,
+                      (unsigned)r->ch, (unsigned)r->rate);
+        else
+            wsprintfA(ms, "UNREG addr=%p", self);
+        QLog("DSTOPREG", (int)(GetTickCount() - (DWORD)g_watchTick), ms);
+    }
     if (!f) return (HRESULT)0x80004005L;
     return f(self);
 }
@@ -2724,6 +2778,119 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     return f(self, v);
 }
 
+/* ---------- 混音流观察的辅助 ---------------------------------------------- */
+
+/* 该地址"最近一次创建"的那条登记（地址被复用后 seq 会变新） */
+static BUFREG *RegFind(void *buf)
+{
+    int i;
+    BUFREG *best = NULL;
+
+    if (!buf) return NULL;
+    for (i = 0; i < g_regN; i++) {
+        if (g_reg[i].buf != buf) continue;
+        if (!best || g_reg[i].seq > best->seq) best = &g_reg[i];
+    }
+    return best;
+}
+
+/* 新建缓冲时登记；同一地址就地改写（= 地址复用），返回新的创建序号 */
+static DWORD RegAdd(void *buf, const DWORD *d, const WORD *fmt)
+{
+    BUFREG *r;
+    int i, slot = -1;
+    DWORD seq;
+
+    if (!buf) return 0;
+    seq = ++g_bufSeq;
+    for (i = 0; i < g_regN; i++)
+        if (g_reg[i].buf == buf) { slot = i; break; }
+    if (slot < 0) {
+        if (g_regN < BUFREG_MAX) slot = g_regN++;
+        else {                                          /* 满了：挤掉最老的一条 */
+            slot = 0;
+            for (i = 1; i < g_regN; i++)
+                if (g_reg[i].seq < g_reg[slot].seq) slot = i;
+        }
+    }
+    r = &g_reg[slot];
+    r->buf   = buf;
+    r->seq   = seq;
+    r->bytes = d ? d[2] : 0;
+    r->flags = d ? d[1] : 0;
+    r->tag   = fmt ? fmt[0] : 0;
+    r->ch    = fmt ? fmt[1] : 0;
+    r->rate  = fmt ? fmt[2] : 0;
+    r->bits  = fmt ? fmt[7] : 0;
+    r->born  = GetTickCount();
+    r->locks = 0;
+    r->kind  = (fmt && fmt[1] == 2 && fmt[2] == 44100) ? BUFK_MIX
+             : (fmt && fmt[1] == 1 && fmt[2] == 22050) ? BUFK_VOICE
+             : BUFK_OTHER;
+    return seq;
+}
+
+/* 整段的 RMS / 峰值（16bit 采样），不是抽几块估的 */
+static int PcmRms(const void *p, DWORD len)
+{
+    const short *s = (const short *)p;
+    DWORD i, k;
+
+    if (!p || len < 2) return -1;
+    k = len / 2;
+    {
+        double acc = 0;
+        for (i = 0; i < k; i++) { double v = (double)s[i]; acc += v * v; }
+        return (int)sqrt(acc / k);
+    }
+}
+
+static int PcmPeak(const void *p, DWORD len)
+{
+    const short *s = (const short *)p;
+    DWORD i, k;
+    int pk = 0;
+
+    if (!p || len < 2) return -1;
+    k = len / 2;
+    for (i = 0; i < k; i++) {
+        int v = s[i];
+        if (v < 0) v = -v;
+        if (v > pk) pk = v;
+    }
+    return pk;
+}
+
+/* 把锁到的这一段原样写文件：%TEMP%\JPVoice.mix\<ms>_s<seq>_o<off>_n<len>.raw
+   文件名自带时刻/序号/偏移，离线脚本按名字排序即可还原时间线。
+   44.1kHz 立体声 16bit（s16le 交织），无文件头。 */
+static void MixDump(DWORD seq, DWORD off, const void *p, DWORD len)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    HANDLE h;
+    DWORD w = 0, n;
+
+    if (!g_mixDump || !p || len == 0) return;
+    if (g_mixDumpBytes >= MIXDUMP_LIMIT) return;
+    if (len > MIXDUMP_LIMIT - g_mixDumpBytes) len = MIXDUMP_LIMIT - g_mixDumpBytes;
+
+    lstrcpynA(dir, g_logPath, MAX_PATH);
+    n = (DWORD)lstrlenA(dir);
+    while (n > 0 && dir[n - 1] != '\\' && dir[n - 1] != '/') n--;
+    dir[n] = 0;
+    lstrcatA(dir, "JPVoice.mix");
+    CreateDirectoryA(dir, NULL);
+
+    wsprintfA(path, "%s\\%lu_s%lu_o%lu_n%lu.raw", dir,
+              (unsigned long)(GetTickCount() - g_t0),
+              (unsigned long)seq, (unsigned long)off, (unsigned long)len);
+    h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (WriteFile(h, p, len, &w, NULL)) g_mixDumpBytes += w;
+    CloseHandle(h);
+}
+
 static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWORD *l1,
                                     void **p2, DWORD *l2, DWORD fl)
 {
@@ -2733,28 +2900,29 @@ static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWO
     if (!f) return (HRESULT)0x80004005L;
     hr = f(self, o, n, p1, l1, p2, l2, fl);
     {
-        int mi, isMix = 0;
-        for (mi = 0; mi < g_mixN; mi++) if (g_mixBuf[mi] == self) { isMix = 1; break; }
-        if (isMix && g_watchTick && (GetTickCount() - (DWORD)g_watchTick) < 4000 &&
-            p1 && *p1 && l1 && *l1) {
-            /* 把锁到的混音流前 4096 个样本切成 16 段，记包络 —— 用来看"多出来的声音"
-               到底有没有进混音流、什么时刻进来的 */
-            short *b = (short *)*p1;
-            int blocks = 16, per = 256, k;
-            char env[192];
-            int off = 0;
-            off += wsprintfA(env + off, "%u:", (unsigned)*l1);
-            for (k = 0; k < blocks; k++) {
-                int j;
-                double acc = 0;
-                for (j = 0; j < per; j++) {
-                    double v = (double)b[k * per + j];
-                    acc += v * v;
-                }
-                off += wsprintfA(env + off, " %d", (int)sqrt(acc / per));
-                if (off > 150) break;
+        /* 混音流按"该地址最近一次创建"的快照识别：地址被复用后 kind 会变成
+           voice/other，就不会再把我们的语音缓冲误判成混音流。 */
+        BUFREG *r = RegFind(self);
+        if (r && r->kind == BUFK_MIX && g_watchTick &&
+            (GetTickCount() - (DWORD)g_watchTick) < MIX_WATCH_MS) {
+            void *q1 = (p1 && *p1) ? *p1 : NULL;
+            void *q2 = (p2 && *p2) ? *p2 : NULL;
+            DWORD n1 = (q1 && l1) ? *l1 : 0;
+            DWORD n2 = (q2 && l2) ? *l2 : 0;
+            if (n1 || n2) {
+                char mm[256];
+                r->locks++;
+                wsprintfA(mm,
+                    "seq=%lu bytes=%lu lock=%lu+%lu off=%lu rms=%d/%d peak=%d/%d locks=%lu dump=%s",
+                    (unsigned long)r->seq, (unsigned long)r->bytes,
+                    (unsigned long)n1, (unsigned long)n2, (unsigned long)o,
+                    PcmRms(q1, n1), PcmRms(q2, n2), PcmPeak(q1, n1), PcmPeak(q2, n2),
+                    (unsigned long)r->locks, g_mixDump ? "on" : "off");
+                QLog("MIX", (int)(GetTickCount() - (DWORD)g_watchTick), mm);
+                /* 整段落盘（不是抽 16 块包络）：一次 Lock 通常就是一整秒 */
+                MixDump(r->seq, o, q1, n1);
+                MixDump(r->seq, o + n1, q2, n2);
             }
-            QLog("MIX", (int)(GetTickCount() - (DWORD)g_watchTick), env);
         }
     }
     if (self == g_ourBuf && p1 && *p1 && l1 && *l1) {
@@ -2861,8 +3029,19 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
         if (g_probe) QLog("DSBUF", (int)(INT_PTR)*buf, msg);
         if (g_seedGrp >= 0 && (GetTickCount() - (DWORD)g_seedTick) < 800) g_seedBuf = *buf;
         PatchBufferVtable(*buf);
-        if (fmt && fmt[1] == 2 && fmt[2] == 44100 && g_mixN < MIXBUF_MAX)
-            g_mixBuf[g_mixN++] = *buf;                 /* 引擎的 44.1k 立体声混音流 */
+        {
+            /* 登记"这一时刻这个地址上是什么缓冲"—— 地址复用后序号会变，
+               Lock 时按最新那条判断就不会误判。 */
+            DWORD seq = RegAdd(*buf, d, fmt);
+            const char *kn = "other";
+            char m8[128];
+            if (fmt && fmt[1] == 2 && fmt[2] == 44100) kn = "mix";
+            else if (fmt && fmt[1] == 1 && fmt[2] == 22050) kn = "voice";
+            wsprintfA(m8, "seq=%lu addr=%p kind=%s bytes=%u ch=%u rate=%u",
+                      (unsigned long)seq, *buf, kn, (unsigned)d[2],
+                      (unsigned)(fmt ? fmt[1] : 0), (unsigned)(fmt ? fmt[2] : 0));
+            if (g_verbose) QLog("DSREG", (int)seq, m8);
+        }
         if (fmt && fmt[1] == 1 && fmt[2] == 22050 && g_voiceBufN < VOICEBUF_MAX)
             g_voiceBufs[g_voiceBufN++] = *buf;          /* 引擎自己的语音缓冲 */
         if (fmt && fmt[1] == 1 && g_pzWanted &&
@@ -3088,9 +3267,9 @@ static void InitOnce(void)
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
     {
         char b[300];
-        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d",
+        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d mixdump=%d",
                   g_cfgId, g_cfgWav[0] ? g_cfgWav : "(embedded)",
-                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN, g_native);
+                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN, g_native, g_mixDump);
         QLog("CFG", 0, b);
     }
     FlushLog();
