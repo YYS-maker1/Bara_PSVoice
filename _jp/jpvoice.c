@@ -1,4 +1,4 @@
-﻿/* JPVoice.dll - inject PS2 (full-voice) audio into the PC build of
+/* JPVoice.dll - inject PS2 (full-voice) audio into the PC build of
  * 薔薇ノ木ニ薔薇ノ花咲ク 復刻版 by calling the game's own voice routines.
  *
  * Rationale: the PC build ships only ~7k of the ~15k recorded lines, but it
@@ -1166,7 +1166,7 @@ static int IdxCmp(const void *a, const void *b)
    a longer line that merely starts with it (that is the "one line late"
    voice: 「なるほど」 picking 「……なるほど、それは土田君の力？……」) */
 static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
-                    int *outEntry, int *outDistinct)
+                    int allowWild, int *outEntry, int *outDistinct)
 {
     int i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
     char ids[12][9];
@@ -1175,22 +1175,29 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
     *outDistinct = 0;
     for (i = 0; i < g_mapN; i++) {
         MAPENT *e = &g_map[i];
+        /* entries from the extra PSP/PS2 scripts (special, syuki, op...) carry
+           file = -1: they belong to no PC chapter, so they may match anywhere
+           and their record numbers take part in no ordering */
+        int wild = (e->file < 0);
+        if (wild && !allowWild) continue;
+
         if (mode == 3) {
             /* loose pass: the key must *end* with the candidate.  The remake
                re-added words at the front (PC 「小使いさん、何か用？」 vs the
                recording's 「何か用？」), so the tail is what still agrees.
                Anchoring to the end keeps this from matching a random fragment. */
-            if (e->file != g_curFile) continue;
-            if (g_curRec >= 0 && g_missStreak < 3 && e->rec < g_curRec - 40) continue;
+            if (!wild && e->file != g_curFile) continue;
+            if (!wild && g_curRec >= 0 && g_missStreak < 3 && e->rec < g_curRec - 40)
+                continue;
             if (e->klen < clen) continue;
             if (memcmp(e->key + e->klen - clen, cand, (size_t)clen) != 0) continue;
         } else {
             if (e->klen < clen || memcmp(e->key, cand, (size_t)clen) != 0) continue;
             if (exact && e->klen != clen) continue;
-            if (mode >= 1) {
+            if (mode >= 1 && !wild) {
                 if (e->file != g_curFile) continue;
             }
-            if (mode == 1) {
+            if (mode == 1 && !wild) {
                 if (e->rec <= g_curRec) continue;
                 if (ahead > 0 && e->rec > g_curRec + ahead) continue;
             }
@@ -1198,7 +1205,8 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
                a far earlier record with the same word is exactly the "voice from
                another scene" symptom (「なるほど」 matching rec 1033 mid-scene).
                A real save-load resets the cursor through the .spt hook. */
-            if (mode == 2 && g_curRec >= 0 && g_missStreak < 3 && e->rec < g_curRec - 40)
+            if (mode == 2 && !wild && g_curRec >= 0 && g_missStreak < 3 &&
+                e->rec < g_curRec - 40)
                 continue;
         }
         if (distinct < 12) {
@@ -1207,7 +1215,11 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
                 if (lstrcmpA(ids[j], e->id) == 0) { dup = 1; break; }
             if (!dup) lstrcpynA(ids[distinct++], e->id, 9);
         }
-        if (chosen < 0 || e->rec < chosenRec) { chosen = i; chosenRec = e->rec; }
+        /* a wildcard entry never wins against a chapter-local one */
+        {
+            int rec = wild ? 0x40000000 : e->rec;
+            if (chosen < 0 || rec < chosenRec) { chosen = i; chosenRec = rec; }
+        }
     }
     *outEntry = chosen;
     *outDistinct = distinct;
@@ -1279,7 +1291,7 @@ static void AcceptMap(int entry)
     QLog("SEL", e->rec, e->key);
     g_missStreak = 0;
     if (e->play) PlayMapped(e->id, e->file, e->rec);
-    else { g_curFile = e->file; g_curRec = e->rec; QLog("AV-PC", 0, e->id); }
+    else { if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; } QLog("AV-PC", 0, e->id); }
 }
 
 /* the engine re-creates its layers per frame, so the same display line can
@@ -1320,13 +1332,13 @@ static void AutoLine(const char *line)
               a short window first, then the whole chapter */
         for (ahead = 8; ahead <= g_window; ahead *= 10) {
             int d = 0;
-            if (ScanCand(cand, clen, 1, ahead, 1, &entry, &d) && d == 1) {
+            if (ScanCand(cand, clen, 1, ahead, 1, 0, &entry, &d) && d == 1) {
                 memcpy(g_dryAcc, cand, (size_t)clen + 1);
                 g_dryAccLen = clen;
                 AcceptMap(entry);
                 return;
             }
-            if (!ScanCand(cand, clen, 1, ahead, 0, &entry, &distinct)) continue;
+            if (!ScanCand(cand, clen, 1, ahead, 0, 0, &entry, &distinct)) continue;
             if (distinct == 1) {
                 memcpy(g_dryAcc, cand, (size_t)clen + 1);
                 g_dryAccLen = clen;
@@ -1348,8 +1360,8 @@ static void AutoLine(const char *line)
 
     for (ahead = 8; ahead <= g_window; ahead *= 10) {
         int d = 0;
-        if (ScanCand(n, nl, 1, ahead, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
-        if (!ScanCand(n, nl, 1, ahead, 0, &entry, &distinct)) continue;
+        if (ScanCand(n, nl, 1, ahead, 1, 0, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+        if (!ScanCand(n, nl, 1, ahead, 0, 0, &entry, &distinct)) continue;
         if (distinct == 1) { AcceptMap(entry); return; }
         break;
     }
@@ -1360,11 +1372,16 @@ static void AutoLine(const char *line)
           The global fallback is only for the case where we have no chapter. */
     if (g_curFile >= 0) {
         int d = 0;
-        if (ScanCand(n, nl, 2, 0, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
-        if (ScanCand(n, nl, 2, 0, 0, &entry, &distinct) && distinct == 1) {
+        if (ScanCand(n, nl, 2, 0, 1, 0, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+        if (ScanCand(n, nl, 2, 0, 0, 0, &entry, &distinct) && distinct == 1) {
             AcceptMap(entry);
             return;
         }
+        /* 3b) the extra PSP/PS2 scripts (special, syuki, op...) belong to no PC
+               chapter, so they only get a say once this chapter has nothing -
+               and only on an exact-length key, otherwise a common line like
+               「…………」 would steal the chapter's own match */
+        if (ScanCand(n, nl, 2, 0, 1, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
         /* 4) the remake put back words the PS2/PSP release had trimmed
               (PC shows 「小使いさん、何か用？」, the recording is 「何か用？」), so
               drop a short leading piece and require the rest to be the *tail*
@@ -1375,7 +1392,7 @@ static void AutoLine(const char *line)
             int pl = nl - d;
 
             if ((((unsigned char)*p) & 0xC0) == 0x80) continue;   /* mid character */
-            if (ScanCand(p, pl, 3, 0, 0, &entry, &distinct) && distinct == 1) {
+            if (ScanCand(p, pl, 3, 0, 0, 0, &entry, &distinct) && distinct == 1) {
                 QLog("LOOSE", d, p);
                 AcceptMap(entry);
                 return;
@@ -1387,30 +1404,9 @@ static void AutoLine(const char *line)
     }
     {
         int d = 0;
-        if (ScanCand(n, nl, 0, 0, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+        if (ScanCand(n, nl, 0, 0, 1, 0, &entry, &d) && d == 1) { AcceptMap(entry); return; }
     }
-    if (ScanCand(n, nl, 0, 0, 0, &entry, &distinct) && distinct == 1) { AcceptMap(entry); return; }
-
-    /* 4) the remake put back words the PS2/PSP release had trimmed
-          (PC shows 「小使いさん、何か用？」, the recording is 「何か用？」), so as a
-          last resort drop a short leading piece and look for a key that
-          *contains* what is left, requiring a unique id.  Only whole utf-8
-          characters are skipped and the remainder must still be >= 4 chars. */
-    {
-        int skip, d = 0;
-
-        for (skip = 3; skip <= 18 && skip + 12 <= nl; skip++) {
-            const char *p = n + skip;
-            int pl = nl - skip;
-
-            if ((((unsigned char)*p) & 0xC0) == 0x80) continue;   /* mid character */
-            if (ScanCand(p, pl, 3, 0, 0, &entry, &d) && d == 1) {
-                QLog("LOOSE", skip, p);
-                AcceptMap(entry);
-                return;
-            }
-        }
-    }
+    if (ScanCand(n, nl, 0, 0, 0, 0, &entry, &distinct) && distinct == 1) { AcceptMap(entry); return; }
 
     /* nothing anywhere: the PC script has lines the PS2 data never had (the
        remake added dialogue), so these have no recording at all */

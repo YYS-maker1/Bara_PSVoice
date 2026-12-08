@@ -1,4 +1,4 @@
-"""gen_map.py：生成运行时文件
+﻿"""gen_map.py：生成运行时文件
   JPVoice.map : UTF-8, 每行 key<TAB>id<TAB>play   (key 已归一化: 去空格/换行/全角空格)
   JPVoice.idx : 每行 id<TAB>AFS条目号            (音频文件 <条目号:05d>.ogg)
 """
@@ -60,6 +60,13 @@ for line in open(A + r"\jpvoice_map.tsv", encoding="utf-8"):
             continue
         seen.add(t)
         rows.append(t)
+
+# 附加剧本（file=-1）的条目只在"这个文本没有任何章本地条目用过"时才保留，
+# 否则像「…………」这种通用句会把该章自己的匹配抢走
+local_keys = {r[0] for r in rows if r[3] >= 0}
+before = len(rows)
+rows = [r for r in rows if r[3] >= 0 or r[0] not in local_keys]
+print(f"附加剧本条目: {before - len(rows)} 条因与章内文本重复被丢弃，剩 {len(rows) - sum(1 for r in rows if r[3] >= 0)} 条")
 
 print(f"map 条目 {len(rows)}  涉及 ID {len({r[1] for r in rows})}")
 # 同 key 多 ID 的情况

@@ -1,4 +1,4 @@
-"""build_map.py：生成正式映射表 jpvoice_map.tsv
+﻿"""build_map.py：生成正式映射表 jpvoice_map.tsv
 列: file  rec  no  voice_id  seconds  pc_has  key(用于运行时文本匹配)  text
 并把 voiceflag.tbl（PC 已配音的 7250 条）读进来做覆盖统计
 """
