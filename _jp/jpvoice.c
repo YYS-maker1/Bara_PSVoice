@@ -1255,6 +1255,8 @@ static int   g_voiceBufN;
 static volatile LONG g_lastVoiceVol;
 static int   g_lastVoiceVolOk;
 static volatile LONG g_pzWanted;      /* NativePlay 打过的时间戳 */
+static void *g_ourBuf;
+static LONG  g_ourVol;
 static LONG  g_pzVolIni;              /* ini pzvol=N：强制用这个值（1/100 dB） */
 
 /* 音声滑条百分比（60..100）。链路来自内存取证：
@@ -2332,10 +2334,30 @@ static HRESULT __stdcall ProbeSetPos(void *self, DWORD p)
     return f(self, p);
 }
 
+static LONG DesiredPzVol(void)
+{
+    int pct;
+    if (g_pzVolIni) return g_pzVolIni;
+    if (ReadVoiceMuted()) return -10000;
+    pct = ReadVoicePct();
+    if (pct >= 0) return PctToDsVol(pct);
+    if (g_lastVoiceVolOk) return g_lastVoiceVol;
+    return 0;
+}
+
 static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
+    if (g_ourBuf && self == g_ourBuf) {
+        LONG want = DesiredPzVol();
+        if (v != want) {
+            char m3[96];
+            wsprintfA(m3, "engine-asked=%d -> forced=%d", (int)v, (int)want);
+            QLog("PZVOLFIX", (int)want, m3);
+            v = want;
+        }
+    }
     if (IsVoiceBuf(self)) {
         g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
         if (g_verbose) {
@@ -2352,9 +2374,23 @@ static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWO
                                     void **p2, DWORD *l2, DWORD fl)
 {
     PFN_LOCK f = (PFN_LOCK)OrigOf(self, 11);
+    HRESULT hr;
     ProbeStack("DSLOCK", (int)n);
     if (!f) return (HRESULT)0x80004005L;
-    return f(self, o, n, p1, l1, p2, l2, fl);
+    hr = f(self, o, n, p1, l1, p2, l2, fl);
+    if (self == g_ourBuf) {
+        /* 引擎填完数据后再设一次：它内部缓存了 SetVolume 指针，
+           建缓冲时设的值可能被它随后的调用盖掉 */
+        PFN_SETLONG sv = (PFN_SETLONG)OrigOf(self, 15);
+        if (sv) {
+            LONG vol = g_pzVolIni ? g_pzVolIni : g_ourVol;
+            char m2[96];
+            sv(self, vol);
+            wsprintfA(m2, "lock-reapply vol=%d", (int)vol);
+            QLog("PZVOLLOCK", (int)vol, m2);
+        }
+    }
+    return hr;
 }
 
 static void PatchBufferVtable(void *buf)
@@ -2440,10 +2476,19 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
             }
             PFN_SETLONG sv = (PFN_SETLONG)OrigOf(*buf, 15);
             if (sv) {
-                char m2[96];
+                char m2[128];
+                HRESULT hr2;
+                LONG back = -12345;
+                void **bvt = *(void ***)*buf;
+                PFN_SETLONG gv = (bvt && bvt[6]) ? (PFN_SETLONG)bvt[6] : NULL;   /* 6=GetVolume */
                 wsprintfA(m2, "bytes=%u vol=%d", (unsigned)d[2], (int)vol);
                 QLog("PZVOL", (int)vol, m2);
-                sv(*buf, vol);
+                g_ourVol = vol;
+                hr2 = sv(*buf, vol);
+                if (gv) gv(*buf, (LONG)(INT_PTR)&back);   /* GetVolume(LPLONG) */
+                wsprintfA(m2, "set hr=%X readback=%d buf=%p", (unsigned)hr2, (int)back, *buf);
+                QLog("PZVOLCHK", (int)back, m2);
+                g_ourBuf = *buf;      /* 记住：等引擎填完数据后（Lock）再设一次 */
             }
             g_pzWanted = 0;
         }
