@@ -91,6 +91,10 @@ static int  g_hot3 = VK_F7;                 /* stop */
 static int  g_verbose = 1;
 static int  g_subst = 0;
 static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通道） */
+static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
+static int  g_btraceN = 0;
+typedef USHORT (WINAPI *PFN_BT2)(ULONG, ULONG, PVOID *, PULONG);
+static PFN_BT2 g_btFn;
 static char g_seq[64][ID_MAX];
 static int  g_seqN = 0;
 static int  g_seqI = 0;
@@ -1642,6 +1646,26 @@ static void __cdecl JV_OnText(void *bmp, void *font, int color,
     if (len <= 0) len = (int)lstrlenA(s);
     if (len <= 0) return;
 
+    /* btrace=N: log N engine call stacks from the text hook, so the RE side can
+       see which function draws a line (= who also decides "this line has a
+       voice" and appends it to the back log). */
+    if (g_btrace && g_btraceN < g_btrace && g_btFn) {
+        void *fr[24];
+        char buf[400];
+        int k = 0, off = 0;
+        USHORT n = g_btFn(1, 24, fr, NULL), i;
+        g_btraceN++;
+        buf[0] = 0;
+        /* absolute addresses + the module base, so the RE side can tell exe
+           frames from shim/ntdll ones no matter how the caller was reached */
+        off = wsprintfA(buf, "b=%X ", (unsigned)(DWORD_PTR)g_exe);
+        for (i = 0; i < n && off < (int)sizeof(buf) - 12; i++) {
+            off += wsprintfA(buf + off, "%X ", (unsigned)(DWORD_PTR)fr[i]);
+            k++;
+        }
+        QLog("BT", k, buf);
+    }
+
     EnterCriticalSection(&g_textCs);
 
     now = GetTickCount();
@@ -1996,6 +2020,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "verbose"))    g_verbose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "native"))     g_native = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "btrace"))     g_btrace = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
             line = next;
@@ -2471,6 +2496,10 @@ static void InitOnce(void)
     }
 
     g_exe = GetModuleHandleW(NULL);
+    {
+        HMODULE nt = GetModuleHandleA("ntdll.dll");
+        if (nt) g_btFn = (PFN_BT2)GetProcAddress(nt, "RtlCaptureStackBackTrace");
+    }
     if (!g_exe) {
         QLog("ERR", 0, "no main module");
         return;
