@@ -1269,18 +1269,18 @@ static int ReadVoicePct(void)
     void *cg, *snd;
     int pct;
 
-    if (!g_exe) return 100;
-    if (ImageSize(g_exe) <= 0x1AE554 + 4) return 100;
+    if (!g_exe) return -1;
+    if (ImageSize(g_exe) <= 0x1AE554 + 4) return -1;
     cg = *(void **)(base + 0x1AE554);
-    if (!cg) return 100;
+    if (!cg) return -1;
     __try {
         snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
-        if (!snd) return 100;
+        if (!snd) return -1;
         pct = *(int *)((BYTE *)snd + OFF_VOICEVOL);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 100;
+        return -1;
     }
-    if (pct < 0 || pct > 100) return 100;
+    if (pct < 0 || pct > 100) return -1;
     return pct;
 }
 
@@ -1306,16 +1306,16 @@ static int ReadVoiceMuted(void)
     return flag == 0;          /* 0 = 静音 */
 }
 
-/* 百分比 -> DirectSound 音量（1/100 dB）：100% = 0，60% 约 -443（-4.4dB） */
+/* 百分比 -> DirectSound 音量（1/100 dB）。实测引擎就是线性 dB：
+   音声 60% 时它给自己的语音缓冲设 -4000（-40dB），即 (pct-100)*100。 */
 static LONG PctToDsVol(int pct)
 {
-    double amp = pct / 100.0;
-    double db;
-    if (amp >= 1.0) return 0;
-    if (amp <= 0.001) return -10000;
-    db = 2000.0 * log10(amp);
-    if (db < -10000.0) db = -10000.0;
-    return (LONG)db;
+    LONG v;
+    if (pct >= 100) return 0;
+    if (pct < 0) return 0;
+    v = (LONG)(pct - 100) * 100;
+    if (v < -10000) v = -10000;
+    return v;
 }
 
 static int IsVoiceBuf(void *self)
@@ -2336,7 +2336,14 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
-    if (IsVoiceBuf(self)) { g_lastVoiceVol = v; g_lastVoiceVolOk = 1; }
+    if (IsVoiceBuf(self)) {
+        g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
+        if (g_verbose) {
+            char mv[64];
+            wsprintfA(mv, "buf=%p pct=%d", self, ReadVoicePct());
+            QLog("VOICEVOL", (int)v, mv);
+        }
+    }
     if (!f) return (HRESULT)0x80004005L;
     return f(self, v);
 }
@@ -2411,16 +2418,24 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
             LONG vol;
             if (g_pzVolIni) {
                 vol = g_pzVolIni;
+                QLog("PZVOLSRC", 3, "ini");
             } else if (ReadVoiceMuted()) {
                 vol = -10000;                  /* 静音 checkbox 打开 */
                 QLog("PZVOLMUTE", 0, "");
             } else {
                 int pct = ReadVoicePct();
-                vol = PctToDsVol(pct);
-                if (pct != 100 && g_verbose) {
-                    char mv[64];
-                    wsprintfA(mv, "pct=%d dsvol=%d", pct, (int)vol);
-                    QLog("PZVOLPCT", pct, mv);
+                if (pct >= 0) {
+                    vol = PctToDsVol(pct);        /* 和引擎完全同一条曲线 */
+                    if (g_verbose) {
+                        char mv[64];
+                        wsprintfA(mv, "pct=%d dsvol=%d", pct, (int)vol);
+                        QLog("PZVOLPCT", pct, mv);
+                    }
+                } else if (g_lastVoiceVolOk) {
+                    vol = g_lastVoiceVol;         /* 读不到滑条时沿用引擎观测值 */
+                    QLog("PZVOLSRC", 2, "engine");
+                } else {
+                    vol = 0;
                 }
             }
             PFN_SETLONG sv = (PFN_SETLONG)OrigOf(*buf, 15);
