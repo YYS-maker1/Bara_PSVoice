@@ -1,46 +1,37 @@
 # 让新语音走游戏原生通道（目标：back log 的音符按钮可以回放）
 
-## 为什么要做
+## 结论先行
 
-现在的做法是 DLL 用 waveOut 自己放音，绕过了引擎：
-- back log 里没有 ♪ 按钮（引擎认为这句没配音）
-- 音量/声道和游戏设置不联动
-- 和游戏自身语音不能共存于同一条混音链
+**不用改 `spt` 脚本也能做到。** 依据和细节写在
+[引擎语音机制.md](引擎语音机制.md)，这里只留结论和下一步。
 
-如果语音走引擎自己的通道，这三个问题一次解决。
+- `LoadVoicePack`（RVA `0xFF880`）只是把 ID 的**前两位**当前缀，去 `sprintf("cdvaw\%s.vtb")`，
+  没有任何白名单 → 我们自己放 `cdvaw\pz.vtb` + `pz.vpk`，`pz000001` 就是合法语音。
+- 引擎的 `PlayVoice(this, id)` / `PlayChannel(this, ch)` 入口我们已经知道，DLL 里也有跳板
+  （`CallPV`/`CallPC`，`hooks=1` 时可用，F8 = 原生 `PlayVoice`）。
+- 没配音的台词在引擎里用 `!` 当占位符（日志里的 `PC-EMPTY`）。
+  如果 `PlayChannel` 对没配音的句子也会被调用一次，那么把占位符换成 `pzNNNNNN`
+  就等于"引擎自己播我们的语音"——back log 的 ♪、音量、混音全都自动生效。
 
-## 已确认的有利条件
+## 之前查过的死路（不要再走）
 
-| 项 | 结论 |
-|---|---|
-| PC 脚本 `spt\*.spt` | **只是按位取反（XOR 0xFF）**，可读可写回 |
-| 脚本里的语音 ID | 明文 8 字符（`ka070001`、`26070002`），与 PS2 同一命名空间 |
-| 语音包格式 | `cdvaw\<前缀>.vpk` = 64 字节 marker + 数据；`<前缀>.vtb` = 12 字节记录 `id[8] + u32 offset`（基准 0x40） |
-| 语音编码 | OggVorbis（每个条目是 RIFF/WAVE 头包 OggS 数据） |
-| 编码器 | 本机 `C:\Program Files (x86)\AVIC Office\resources\plugins\ffmpeg\win\ffmpeg.exe`（ffmpeg 5.1.2，**带 libvorbis 编码器**）|
+- 想靠"改 `.spt` 里那句的语音 ID"补语音：**不可行**。每句配音在脚本里是一条独立命令，
+  没配音的句子根本没有这条命令；而代码区和各种表全是绝对偏移，插不进新指令。
+- 想找"每句台词 → 语音 ID"的数据表：不存在。`voiceflag.tbl` 是语音鉴赏用的，
+  `nya\sceneVoice.xtx` 是场景回想用的。
 
-有了这几条，"自己造一个 `pz.vpk` + 把脚本里的 ID 换成 `pzNNNNNN`"在原理上完全可行。
+## 下一步
 
-## 还没搞清的关键点
-
-1. **脚本里"文本记录 ↔ 语音 ID"是怎么挂的**
-   - 0106.spt：文本区约 427KB 起；ID 表在文件尾部（637KB 起），本文件只有 **436 个 ID**（远少于记录数）
-   - 每条文本记录前面有 **1~3 字节**前缀（如 `B手学生`、`ｲ彦要`、`ｺ学生`），长度不定、值看不出规律
-   - 强烈怀疑：这个前缀就是 **ID 表的下标**（变长编码），需要验证
-2. **引擎怎么决定加载哪个 vpk**：是按 ID 前缀（az/ho/ka/…）选包，还是启动时全加载？新前缀 `pz` 能不能被认？
-3. **back log 的 ♪ 按钮判据**：是"这条记录有 ID"，还是查 `spt\voiceflag.tbl`？决定我们只改脚本够不够
-4. 改写 `spt` 后要重新 XOR 0xFF 写回；文件大小不变最安全（等长替换）
-
-## 计划
-
-1. 破译"文本记录 ↔ ID"的挂接方式（前缀字节的解释），能定位到每条记录的 ID 槽位
-2. 做一个等长替换工具：把指定记录的 ID 换成 `pzNNNNNN`
-3. 用 ffmpeg 把我们的音频转 OGG，按 vpk/vtb 格式打 `pz.vpk` + `pz.vtb`
-4. 在**游戏副本**（`D:\Cyc Rose\Bara_re-native`）里试验，不动主目录
-5. 验证：进游戏走到该句 → 应该由引擎发声；back log 里点 ♪ → 应该能重放
+1. 先做实验确认机制（见 `引擎语音机制.md` 第 7 节）：副本里已放好 `pz.vpk`（2 条）和测试 ini。
+2. 机制确认后：
+   - 写 `_analysis/mkpzvpk.py`：把 `voices.pak` 的 9,455 条按 `cdvaw` 格式转成
+     `cdvaw\pz.vpk` + `pz.vtb`（ID `pz%06d`，OggVorbis 编码，22050Hz 单声道）。
+   - DLL 里加 `native=1`：`PlayChannel` 钩子遇到 `!` 占位符时，按当前屏幕台词查到的
+     语音条目号填 `pz%06d` 再交给原函数。
+3. 验证 ♪ 与回放；通过后主目录再切换。
 
 ## 试验环境
 
-- 游戏副本：`D:\Cyc Rose\Bara_re-native`（0.9 GB，含 cdvaw/spt 等全部数据 + 当前补丁）
-- 主目录 `D:\Cyc Rose\Bara_re` 保持现状，不受影响
+- 游戏副本：`D:\Cyc Rose\Bara_re-native`（含全部数据 + 当前补丁 + pz 测试包）
+- 主目录 `D:\Cyc Rose\Bara_re` 保持现状（稳定版，waveOut 方案）
 - git 分支：`native-channel`
