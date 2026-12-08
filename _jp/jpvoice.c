@@ -1294,6 +1294,28 @@ static void AcceptMap(int entry)
     else { if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; } QLog("AV-PC", 0, e->id); }
 }
 
+/* Every display line that matches nothing is appended here, so the gaps can be
+   reviewed later and turned into manual mappings.  It lives next to the DLL so
+   it survives between runs; _analysis/make_review.py turns it into a readable
+   list with candidate voices. */
+static void LogUnmatched(const char *text)
+{
+    char path[MAX_PATH];
+    char line[LINEBUF + 64];
+    HANDLE h;
+    DWORD w = 0;
+    int n;
+
+    if (!g_dllDir[0] || !text || !text[0]) return;
+    wsprintfA(path, "%s\\JPVoice.unmatched.tsv", g_dllDir);
+    h = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    n = wsprintfA(line, "%d\t%d\t%s\r\n", g_curFile, g_curRec, text);
+    if (n > 0) WriteFile(h, line, (DWORD)n, &w, NULL);
+    CloseHandle(h);
+}
+
 /* the engine re-creates its layers per frame, so the same display line can
    arrive twice in a row; feeding it twice would move the cursor and could play
    the same voice again */
@@ -1400,6 +1422,7 @@ static void AutoLine(const char *line)
         }
         g_missStreak++;
         QLog("NOMAP", 0, n);
+        LogUnmatched(n);
         return;
     }
     {
@@ -1412,6 +1435,7 @@ static void AutoLine(const char *line)
        remake added dialogue), so these have no recording at all */
     g_missStreak++;
     QLog("NOMAP", 0, n);
+    LogUnmatched(n);
 }
 
 /* feed a text file through the matcher (self test; play=0 only logs) */
