@@ -1,0 +1,126 @@
+# DSH（DeepSeek Harness）修改上下文窗口方法
+
+> 环境：本机 DSH Desktop 0.2.0-rc.2 / Windows / profile = `desktop` / 模型路由 = `deepseek-official`。
+>
+> 结论先行：上下文窗口不是"单次对话"的开关，而是**模型目录里每个模型的容量**（`models[].contextWindow`）。改的是 DSH 自己的容量记账与压缩阈值，**下一次模型请求生效**，不需要重启。
+
+---
+
+## 1. 这个数字从哪来
+
+- 它属于 provider（提供方）配置，字段是 `models: [{ id, name, contextWindow, maxTokens, ... }]`。
+- 某个模型条目没写 `contextWindow` 时，回退到该 provider 的 `defaultContextWindow`。
+- DeepSeek 适配器内置默认：`DEFAULT_CONTEXT_WINDOW = 1_000_000`、`DEFAULT_MAX_TOKENS = 256_000`。
+- 会话每次请求会把当前解析到的窗口记进会话日志的 `request/context`，**只有值变化时才新记一条**。
+- 界面输入框下方的环形占用指示器 = `contextPressure` 投影，即"已用 / `contextWindow`"。
+
+## 2. 三种改法
+
+### 2.1 GUI（推荐，有校验）
+
+设置（Settings）→ 模型 / 提供方 → DeepSeek 卡片 → 展开「自定义设置」→ 模型目录 → 每行的「上下文窗口」列。
+
+- 支持 `2M` / `256K` / 纯数字：`M` 按 `×1,000,000`、`K` 按 `×1,000` 存储。填 `2M` 即存 `2000000`。
+- 保存后对后续请求生效，无需重启。
+- 留空则使用该适配器的默认值（DeepSeek 为 1,000,000）。
+
+### 2.2 直接改 profile 补丁（等价于 GUI 写的那份文件）
+
+文件：`%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml`（本机为 `profiles\desktop\`）。
+
+按 **id** 覆盖已有行。行 id 来自 dsh-base 补丁层：
+
+| 路由 | 行 id | 插件 |
+|---|---|---|
+| API key 鉴权（`deepseek-official`） | `llm-deepseek` | `@deepseek-ai/dsh-llm-deepseek-api-key` |
+| 账号鉴权（`deepseek-account`） | `llm-deepseek-account` | `@deepseek-ai/dsh-llm-deepseek-account` |
+
+示例（把两个模型都改成 2,000,000）：
+
+```yaml
+- id: llm-deepseek
+  config:
+    models:
+      - id: deepseek-flash
+        name: DeepSeek-V41-Flash
+        contextWindow: 2000000
+        inputModalities: [text, image]
+        systemPromptUpdate: in-history
+        toolUpdate: addition-only
+      - id: deepseek-v4-pro
+        name: DeepSeek-V4-Pro
+        contextWindow: 2000000
+```
+
+要点：
+
+- 补丁按 id 覆盖的是**整个 `config`**，不是深合并；没写的字段回落到 schema 默认值。
+- 一旦显式给出 `models`，会**整体替换**内置模型目录——想保留的模型要全部列出。
+- `defaultContextWindow` 只对"没写 `contextWindow` 的条目"兜底，不能替代逐模型的 `contextWindow`。
+- DeepSeek 目录的字段名是 `inputModalities`（pi-ai 适配器用的是 `input`，别混用）。
+- 写入会被文件监听捕获并热重载；下一次模型请求即用新值。
+- 改前确认运行中的 profile 名（环境变量 `DSH_PROFILE`），并先备份该文件。
+
+### 2.3 全局 home 补丁（覆盖所有 profile，慎用）
+
+文件：`%USERPROFILE%\.dsh\cordis.patch.yml`，格式相同。
+
+- 它叠加在每个 profile 自己的补丁层之后，优先级更高，对所有 profile 生效。
+- 副作用：以后在设置页改同一行时，会被这份全局补丁压住，容易产生"改了没反应"的困惑。除非要在多个 profile 间统一，否则优先用 2.1 / 2.2。
+
+## 3. 怎么验证真的生效
+
+1. **界面**：输入框下方的环形占用指示器；悬停可看"已用 / 窗口"。
+2. **会话投影**：`%USERPROFILE%\.dsh\storages\session_projcache\sessions\session-<id>.json`，搜 `"contextWindow"`（`contextPressure` 行）。
+3. **会话事件**：`%USERPROFILE%\.dsh\sessions\<workspace>\session-<id>\session.v4.jsonl.zstd`。该文件是多帧 zstd，解压后找：
+
+   ```
+   {"type":"request/context", ..., "data":{"provider":"deepseek-official","model":"deepseek-flash","contextWindow":2000000, ...}}
+   ```
+
+   出现新的一条且值变了，就说明路由已经按新值解析。
+
+   解压脚本（Node ≥ 22，内置 zstd，按帧拼接）：
+
+   ```js
+   const fs = require("fs"), zlib = require("zlib");
+   const buf = fs.readFileSync(process.argv[2]);
+   const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+   const offs = []; let i = buf.indexOf(magic);
+   while (i !== -1) { offs.push(i); i = buf.indexOf(magic, i + 4); }
+   const out = offs.map((o, k) =>
+     zlib.zstdDecompressSync(buf.subarray(o, k + 1 < offs.length ? offs[k + 1] : buf.length)));
+   console.log(Buffer.concat(out).toString("utf8"));
+   ```
+
+## 4. 重要限制：记账 ≠ 模型记忆
+
+- `contextWindow` 只决定 **DSH 侧的容量记账、占用百分比和压缩触发点**，不会提升模型服务端的真实上限（官方目录标称 1,000,000）。
+- 自动压缩触发点：`floor(min(W × 0.8, W − O − B))`
+  - `W` = 上下文窗口，`O` = 单次请求输出上限（默认 256,000），`B` = 余量 65,536。
+  - 1M → 约 800,000 触发压缩。
+  - 2M → 约 1,600,000 触发压缩，**已超过标称真实上限**：真正把历史堆到 1M 以上时，请求可能被上游拒绝。
+- 压缩后逐字保留的近期历史预算 = `(W − O) × 16%`。
+- 请求超过真实上限时，DSH 会走溢出恢复（`maxOverflowRetries`，默认 1）：压缩后重试一次。
+- 想要"大窗口但不撞溢出"：保留较大的 `contextWindow`，同时提前压缩，例如：
+
+  ```yaml
+  - id: compaction-basic
+    config:
+      thresholdRatio: 0.45   # 2M × 0.45 ≈ 900K 开始压缩
+  ```
+
+## 5. 回滚与排错
+
+- **回滚**：把 `contextWindow` 改回 `1000000`，或还原改动前的备份文件；下一次请求生效。
+- **改完没生效**：
+  1. 确认改的是运行中的 profile（`DSH_PROFILE`）；
+  2. 确认行 id 与当前激活的适配器一致（API key 路由用 `llm-deepseek`，账号路由用 `llm-deepseek-account`）；
+  3. 检查 YAML 缩进与语法（列表项 `- id:` 顶格，子字段缩进两格）；
+  4. 仍不生效则重启应用（配置在启动时组合，热重载失败时以重启为准）。
+
+## 6. 本机实例记录
+
+- 需求：把本对话的窗口从 1,000,000 提到 2,000,000。
+- 改动文件：`C:\Users\Cecil\.dsh\profiles\desktop\cordis.patch.yml`（改前备份为 `cordis.patch.yml.bak-2026-12-08`）。
+- 验证结果：会话事件出现 `"contextWindow": 2000000` 的 `request/context`；投影 `contextPressure.contextWindow` 同步为 `2000000`，无需重启。

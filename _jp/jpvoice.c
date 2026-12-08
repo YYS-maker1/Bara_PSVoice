@@ -1,0 +1,2078 @@
+﻿/* JPVoice.dll - inject PS2 (full-voice) audio into the PC build of
+ * 薔薇ノ木ニ薔薇ノ花咲ク 復刻版 by calling the game's own voice routines.
+ *
+ * Rationale: the PC build ships only ~7k of the ~15k recorded lines, but it
+ * shares the 8-byte voice-ID namespace ("mn070040") with the PS2 build, and
+ * cdvaw\<prefix>.vpk packs are looked up by the first two characters of the
+ * ID, so a hand-made cdvaw\mn.vpk is accepted without touching the game.
+ *
+ * This DLL hooks three internal functions of Bara_re.exe (all __thiscall,
+ * one dword argument, callee cleans; RVAs are relative to the image base):
+ *
+ *   0x029810  PlayVoice      (char *id)     - high-level "play this voice"
+ *   0x0FF880  LoadVoicePack  (char *id)     - pack lookup, misses are visible
+ *   0x030AF0  PlayChannel    (int channel)  - reads id from this+0x6ED8+ch*64
+ *
+ * Every intercepted call is logged to %TEMP%\JPVoice.log.  Hot keys replay a
+ * voice through either path, so the audio can be heard in game right away:
+ *
+ *   F9  -> PlayVoice("id")        (default path)
+ *   F8  -> PlayChannel on the last used channel (writes the id into the
+ *          game's per-channel buffer first)
+ *
+ * Configuration lives in JPVoice.ini next to this DLL:
+ *
+ *   [voice]
+ *   id=mn070040        ; voice replayed by the hot keys
+ *   hotkey=120         ; F9 (VK code, decimal or 0x hex)
+ *   hotkey2=119        ; F8
+ *   verbose=1          ; log every intercepted call
+ *   subst=0            ; 1 = replace '!' placeholder lines, in sequence order
+ *   sequence=          ; comma separated ids, consumed by subst
+ *
+ * Nothing in the game directory is modified; delete the DLL (and the added
+ * cdvaw packs) to uninstall.
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+/* ------------------------------------------------------------------ */
+/* embedded sample (voice_mn070040.wav, PCM 48k mono 16 bit)           */
+/* ------------------------------------------------------------------ */
+
+#define IDR_WAVE1  101
+
+/* ------------------------------------------------------------------ */
+/* layout constants                                                    */
+/* ------------------------------------------------------------------ */
+
+#define RVA_PLAYVOICE  0x029810u
+#define RVA_LOADPACK   0x0FF880u
+#define RVA_PLAYCHAN   0x030AF0u
+
+/* per-channel voice id buffer inside the game object */
+#define OFF_CHANID     0x006ED8u
+#define CHANID_STRIDE  0x40
+#define CHAN_MAX       64
+
+#define PATCH_LEN      6            /* whole instructions in every prologue */
+#define ID_MAX         16           /* voice ids are 8 chars + NUL */
+
+#define QCAP           4096
+#define QLEN           128
+
+/* ------------------------------------------------------------------ */
+/* state                                                               */
+/* ------------------------------------------------------------------ */
+
+static HINSTANCE g_inst;
+static HMODULE   g_exe;
+static DWORD     g_t0;
+static char      g_logPath[MAX_PATH];
+static char      g_iniPath[MAX_PATH];
+
+static void *g_trPV, *g_trLP, *g_trPC;      /* trampolines */
+static BYTE *g_tgPV, *g_tgLP, *g_tgPC;      /* hooked entry points */
+
+static volatile LONG g_audioMgr;            /* this of LoadVoicePack  */
+static volatile LONG g_gameObj;             /* this of PlayVoice/PlayChannel */
+static volatile LONG g_pvThis;              /* this seen at PlayVoice */
+static volatile LONG g_lastCh = -1;         /* last channel PlayChannel saw */
+static volatile LONG g_installed;           /* bitmask of live hooks */
+
+static char g_cfgId[ID_MAX] = "mn070040";
+static char g_cfgWav[MAX_PATH] = "";        /* optional external PCM wav */
+static int  g_hot1 = VK_F9;                 /* play patched voice */
+static int  g_hot2 = VK_F8;                 /* try the game's own engine */
+static int  g_hot3 = VK_F7;                 /* stop */
+static int  g_verbose = 1;
+static int  g_subst = 0;
+static char g_seq[64][ID_MAX];
+static int  g_seqN = 0;
+static int  g_seqI = 0;
+
+static HWAVEOUT g_hwo;
+static WAVEHDR  g_hdr;
+static BOOL     g_hdrPrep;
+static BYTE    *g_pcmBuf;                    /* buffer we own, or NULL */
+static char     g_dllDir[MAX_PATH];
+
+static char g_q[QCAP][QLEN];
+static volatile LONG g_qh, g_qt;
+static CRITICAL_SECTION g_cs;
+static BOOL g_csOk;
+
+/* ------------------------------------------------------------------ */
+/* tiny helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+static void SafeCopy(char *dst, const char *src, int cap, int scan)
+{
+    int i = 0;
+    if (!dst || cap < 1) return;
+    dst[0] = 0;
+    if (!src) return;
+    for (; i < cap - 1 && i < scan; i++) {
+        char c = src[i];
+        dst[i] = c;
+        if (c == 0) return;
+    }
+    dst[i] = 0;
+}
+
+static int SameBytes(const BYTE *a, const BYTE *b, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* log queue (filled from game threads, flushed from the worker)        */
+/* ------------------------------------------------------------------ */
+
+static void QLog(const char *kind, int arg, const char *id)
+{
+    LONG h;
+    int n;
+    char *s;
+
+    if (!g_csOk) return;
+    EnterCriticalSection(&g_cs);
+    h = g_qh;
+    if ((ULONG)(h - g_qt) < QCAP) {
+        s = g_q[h % QCAP];
+        n = wsprintfA(s, "%lu\t%s\t%d\t", (unsigned long)(GetTickCount() - g_t0),
+                      kind, arg);
+        if (n < 0) n = 0;
+        if (n > QLEN - 2) n = QLEN - 2;
+        if (id) lstrcpynA(s + n, id, QLEN - n - 1);
+        else s[n] = 0;
+        g_qh = h + 1;
+    }
+    LeaveCriticalSection(&g_cs);
+}
+
+static void FlushLog(void)
+{
+    HANDLE h;
+    if (!g_csOk || g_qh == g_qt) return;
+
+    h = CreateFileA(g_logPath, FILE_APPEND_DATA,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    for (;;) {
+        char buf[4096];
+        DWORD used = 0;
+        EnterCriticalSection(&g_cs);
+        while (g_qt != g_qh && used + QLEN + 2 < sizeof(buf)) {
+            const char *s = g_q[g_qt % QCAP];
+            DWORD l = (DWORD)lstrlenA(s);
+            memcpy(buf + used, s, l);
+            used += l;
+            buf[used++] = '\r';
+            buf[used++] = '\n';
+            g_qt++;
+        }
+        LeaveCriticalSection(&g_cs);
+        if (used) {
+            DWORD w = 0;
+            WriteFile(h, buf, used, &w, NULL);
+        }
+        if (g_qt == g_qh) break;
+    }
+    CloseHandle(h);
+}
+
+/* ------------------------------------------------------------------ */
+/* trampolines and the three entry stubs                                */
+/* ------------------------------------------------------------------ */
+
+/* the copied prologue runs, then we jump back past the patched bytes */
+static void *MakeTramp(BYTE *target, int len)
+{
+    BYTE *mem = (BYTE *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE,
+                                     PAGE_EXECUTE_READWRITE);
+    if (!mem) return NULL;
+    memcpy(mem, target, (size_t)len);
+    mem[len] = 0xE9;
+    *(INT32 *)(mem + len + 1) = (INT32)((target + len) - (mem + len + 5));
+    FlushInstructionCache(GetCurrentProcess(), mem, (SIZE_T)(len + 5));
+    return mem;
+}
+
+static int PatchEntry(BYTE *target, void *stub, const BYTE *sig, int sigLen)
+{
+    DWORD old = 0;
+    BYTE *p;
+    INT32 rel;
+
+    if (!SameBytes(target, sig, sigLen)) return 0;
+    if (!VirtualProtect(target, PATCH_LEN, PAGE_EXECUTE_READWRITE, &old))
+        return 0;
+
+    p = target;
+    rel = (INT32)((BYTE *)stub - (p + 5));
+    p[0] = 0xE9;
+    *(INT32 *)(p + 1) = rel;
+    p[5] = 0x90;
+
+    VirtualProtect(target, PATCH_LEN, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), target, PATCH_LEN);
+    return 1;
+}
+
+/* raw callers: they run the original prologue through the trampoline */
+__declspec(naked) int __stdcall CallPV(void *self, const char *id)
+{
+    __asm {
+        mov  ecx, dword ptr [esp+4]
+        push dword ptr [esp+8]
+        call dword ptr [g_trPV]
+        ret  8
+    }
+}
+
+__declspec(naked) int __stdcall CallLP(void *mgr, const char *id)
+{
+    __asm {
+        mov  ecx, dword ptr [esp+4]
+        push dword ptr [esp+8]
+        call dword ptr [g_trLP]
+        ret  8
+    }
+}
+
+__declspec(naked) int __stdcall CallPC(void *obj, int ch)
+{
+    __asm {
+        mov  ecx, dword ptr [esp+4]
+        push dword ptr [esp+8]
+        call dword ptr [g_trPC]
+        ret  8
+    }
+}
+
+/* C handlers (cdecl: two dword arguments) */
+int __cdecl JV_OnPlayVoice(void *self, const char *id);
+int __cdecl JV_OnLoadPack(void *mgr, const char *id);
+int __cdecl JV_OnPlayChannel(void *obj, int ch);
+
+/* The stubs replace the whole function entry: they save the registers the
+ * original prologue would have touched, call the handler (which performs the
+ * real call through the trampoline) and then return to the game exactly like
+ * the original function did - __thiscall cleans its own dword argument, so
+ * every stub ends with "ret 4" and the original eax is handed back.
+ *
+ * cdecl pushes the LAST argument first: handler(ob, arg) needs "push arg"
+ * then "push ob".  Getting this backwards hands the handler (id, this),
+ * which then calls the original with a string pointer in ecx - that is the
+ * 0x30B23 crash seen when PlayChannel first got invoked. */
+__declspec(naked) void JV_HookPV(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  eax, dword ptr [esp+24]      /* saved ecx  = self */
+        mov  edx, dword ptr [esp+40]      /* stack arg  = id   */
+        push edx
+        push eax
+        call JV_OnPlayVoice
+        add  esp, 8
+        mov  dword ptr [esp+28], eax      /* hand eax back through popad */
+        popad
+        popfd
+        ret  4
+    }
+}
+
+__declspec(naked) void JV_HookLP(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  eax, dword ptr [esp+24]
+        mov  edx, dword ptr [esp+40]
+        push edx
+        push eax
+        call JV_OnLoadPack
+        add  esp, 8
+        mov  dword ptr [esp+28], eax
+        popad
+        popfd
+        ret  4
+    }
+}
+
+__declspec(naked) void JV_HookPC(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  eax, dword ptr [esp+24]
+        mov  edx, dword ptr [esp+40]
+        push edx
+        push eax
+        call JV_OnPlayChannel
+        add  esp, 8
+        mov  dword ptr [esp+28], eax
+        popad
+        popfd
+        ret  4
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* sequence substitution                                               */
+/* ------------------------------------------------------------------ */
+
+static int NextSeq(char *out)
+{
+    if (!g_subst || g_seqI >= g_seqN) return 0;
+    SafeCopy(out, g_seq[g_seqI++], ID_MAX, ID_MAX);
+    return out[0] != 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* handlers                                                            */
+/* ------------------------------------------------------------------ */
+
+int __cdecl JV_OnPlayVoice(void *self, const char *id)
+{
+    char copy[32], repl[ID_MAX];
+    SafeCopy(copy, id, (int)sizeof(copy), (int)sizeof(copy));
+
+    g_pvThis = (LONG)(LONG_PTR)self;
+
+    if (g_verbose) QLog("PV", (int)(INT_PTR)self, copy);
+
+    if ((copy[0] == '!' || copy[0] == 0) && NextSeq(repl)) {
+        QLog("SUBST-PV", 0, repl);
+        return CallPV(self, repl);
+    }
+    return CallPV(self, id);
+}
+
+int __cdecl JV_OnLoadPack(void *mgr, const char *id)
+{
+    char copy[32];
+    int r;
+
+    SafeCopy(copy, id, (int)sizeof(copy), (int)sizeof(copy));
+    g_audioMgr = (LONG)(LONG_PTR)mgr;
+
+    r = CallLP(mgr, id);
+    if (g_verbose || r == 0) QLog(r ? "LOAD" : "LOADMISS", (int)(INT_PTR)mgr, copy);
+    return r;
+}
+
+int __cdecl JV_OnPlayChannel(void *obj, int ch)
+{
+    char idv[64], repl[ID_MAX];
+    char *buf;
+
+    g_gameObj = (LONG)(LONG_PTR)obj;
+    g_lastCh = ch;
+
+    if (ch < 0 || ch >= CHAN_MAX) {
+        if (g_verbose) QLog("PC-OOR", ch, "");
+        return CallPC(obj, ch);
+    }
+
+    buf = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
+    SafeCopy(idv, buf, (int)sizeof(idv), (int)sizeof(idv));
+
+    if (g_verbose) QLog(idv[0] == '!' || idv[0] == 0 ? "PC-EMPTY" : "PC", ch, idv);
+
+    if ((idv[0] == '!' || idv[0] == 0) && NextSeq(repl)) {
+        QLog("SUBST-PC", ch, repl);
+        lstrcpynA(buf, repl, CHANID_STRIDE);
+    }
+    return CallPC(obj, ch);
+}
+
+/* ------------------------------------------------------------------ */
+/* direct PCM playback (waveOut)                                       */
+/*                                                                     */
+/* The game mixes through DirectSound, so pushing a sample through its */
+/* own voice handlers is fragile.  A patched line is played here with  */
+/* waveOut instead: the game's mixer is untouched and the result is    */
+/* audible no matter what the script engine does.                      */
+/* ------------------------------------------------------------------ */
+
+static BYTE *FindChunk(BYTE *base, DWORD size, const char *id, DWORD *outLen)
+{
+    DWORD off = 12;                       /* skip "RIFF" size "WAVE" */
+    while (off + 8 <= size) {
+        DWORD len = *(DWORD *)(base + off + 4);
+        if (memcmp(base + off, id, 4) == 0) {
+            *outLen = len;
+            return base + off + 8;
+        }
+        off += 8 + len + (len & 1);
+    }
+    return NULL;
+}
+
+static void StopWave(void)
+{
+    if (g_hwo) {
+        int i;
+        waveOutReset(g_hwo);
+        if (g_hdrPrep) {
+            /* unprepare only once the driver is really done with the header:
+               unpreparing a buffer the mixer still owns, then freeing it, is a
+               heap corruption (0xC0000374) on a fast line-to-line sequence */
+            for (i = 0; i < 40 && !(g_hdr.dwFlags & WHDR_DONE); i++) Sleep(5);
+            if (waveOutUnprepareHeader(g_hwo, &g_hdr, sizeof(g_hdr)) == MMSYSERR_NOERROR)
+                g_hdrPrep = FALSE;
+        }
+        waveOutClose(g_hwo);
+        g_hwo = NULL;
+        ZeroMemory(&g_hdr, sizeof(g_hdr));
+    }
+    if (g_pcmBuf && !g_hdrPrep) {
+        HeapFree(GetProcessHeap(), 0, g_pcmBuf);
+        g_pcmBuf = NULL;
+    }
+}
+
+/* data must stay valid until playback ends; owned=1 transfers it to us */
+static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
+                   int owned, const char *tag)
+{
+    MMRESULT mr;
+    WAVEFORMATEX wfx;
+
+    if (!data || !len || !fmt || len < 64) return 0;
+    StopWave();
+
+    wfx = *fmt;
+    wfx.cbSize = 0;
+    mr = waveOutOpen(&g_hwo, WAVE_MAPPER, &wfx, 0, 0, CALLBACK_NULL);
+    if (mr != MMSYSERR_NOERROR) {
+        g_hwo = NULL;
+        if (owned) HeapFree(GetProcessHeap(), 0, data);
+        QLog("WAV-OPENFAIL", (int)mr, tag);
+        return 0;
+    }
+    if (owned) g_pcmBuf = data;
+
+    ZeroMemory(&g_hdr, sizeof(g_hdr));
+    g_hdr.lpData = (LPSTR)data;
+    g_hdr.dwBufferLength = len;
+    if (waveOutPrepareHeader(g_hwo, &g_hdr, sizeof(g_hdr)) != MMSYSERR_NOERROR ||
+        waveOutWrite(g_hwo, &g_hdr, sizeof(g_hdr)) != MMSYSERR_NOERROR) {
+        StopWave();
+        QLog("WAV-WRITEFAIL", 0, tag);
+        return 0;
+    }
+    g_hdrPrep = TRUE;
+    {
+        char b[96];
+        wsprintfA(b, "%s %luhz %uch %lub", tag,
+                  (unsigned long)wfx.nSamplesPerSec, wfx.nChannels,
+                  (unsigned long)len);
+        QLog("WAVPLAY", 0, b);
+    }
+    return 1;
+}
+
+static int PlayWavBuffer(BYTE *base, DWORD size, int owned, const char *tag)
+{
+    DWORD fmtLen = 0, datLen = 0;
+    BYTE *fmt = FindChunk(base, size, "fmt ", &fmtLen);
+    BYTE *dat = FindChunk(base, size, "data", &datLen);
+    int ok;
+
+    if (!fmt || !dat || fmtLen < 16 || datLen == 0) {
+        if (owned) HeapFree(GetProcessHeap(), 0, base);
+        QLog("WAV-BAD", 0, tag);
+        return 0;
+    }
+    /* "dat" points inside the file image, so the allocation itself must be the
+       thing kept alive (and later freed) - never the chunk pointer */
+    ok = PlayPcm(dat, datLen, (const WAVEFORMATEX *)fmt, 0, tag);
+    if (owned) {
+        if (ok) g_pcmBuf = base;
+        else HeapFree(GetProcessHeap(), 0, base);
+    }
+    return ok;
+}
+
+static int PlayEmbedded(void)
+{
+    HRSRC hr = FindResourceA(g_inst, MAKEINTRESOURCEA(IDR_WAVE1), RT_RCDATA);
+    HGLOBAL hg;
+    BYTE *p;
+    DWORD n;
+
+    if (!hr) { QLog("WAV-NORES", 0, ""); return 0; }
+    hg = LoadResource(g_inst, hr);
+    if (!hg) { QLog("WAV-NOLOAD", 0, ""); return 0; }
+    p = (BYTE *)LockResource(hg);
+    n = SizeofResource(g_inst, hr);
+    if (!p || !n) { QLog("WAV-NOLOCK", 0, ""); return 0; }
+    return PlayWavBuffer(p, n, 0, "embedded");
+}
+
+static int PlayFile(const char *path)
+{
+    HANDLE h;
+    DWORD size = 0, got = 0;
+    BYTE *data;
+
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > 64u * 1024u * 1024u) {
+        CloseHandle(h);
+        return 0;
+    }
+    data = (BYTE *)HeapAlloc(GetProcessHeap(), 0, size);
+    if (!data) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, data, size, &got, NULL) || got != size) {
+        HeapFree(GetProcessHeap(), 0, data);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+    return PlayWavBuffer(data, size, 1, "file");
+}
+
+/* ------------------------------------------------------------------ */
+/* compact voice pack                                                  */
+/*                                                                     */
+/* The PS2 recordings as 48 kHz PCM WAV are ~6.3 GB - far too much to  */
+/* hand out.  voices.pak keeps only the lines this patch actually needs */
+/* (the PC gaps), downsampled to 24 kHz and stored as IMA ADPCM with a */
+/* 2-tap predictor: ~340 MB, decoded here with no external codec.      */
+/*                                                                     */
+/*   "JPVPAK2\0" u32 ver u32 rate u32 order u32 n                       */
+/*   u32 entry[n] u32 offset[n] u32 nbytes[n] <data>                   */
+/* ------------------------------------------------------------------ */
+
+#define PAK_MAGIC "JPVPAK2\0"
+#define PAK_C1    0x7298
+#define PAK_C2    (-0x3350)
+
+static const int kStepTbl[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+    12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+};
+static const signed char kIdxTbl[16] = {
+    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
+};
+
+static char   g_pakPath[MAX_PATH];
+static HANDLE g_pakFile = INVALID_HANDLE_VALUE;
+static HANDLE g_pakMap;
+static const BYTE *g_pak;
+static DWORD  g_pakSize;
+static int    g_pakN, g_pakRate = 24000, g_pakOrder = 2;
+
+static int LoadPak(void)
+{
+    DWORD got = 0;
+    char magic[8];
+    const BYTE *q;
+    DWORD ver;
+
+    if (!g_pakPath[0]) return 0;
+    g_pakFile = CreateFileA(g_pakPath, GENERIC_READ, FILE_SHARE_READ, NULL,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_pakFile == INVALID_HANDLE_VALUE) { QLog("PAK-NOFILE", 0, g_pakPath); return 0; }
+    g_pakSize = GetFileSize(g_pakFile, NULL);
+    if (g_pakSize < 24) { QLog("PAK-BAD", 0, "too small"); goto fail; }
+    g_pakMap = CreateFileMappingA(g_pakFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!g_pakMap) { QLog("PAK-MAPFAIL", 0, ""); goto fail; }
+    g_pak = (const BYTE *)MapViewOfFile(g_pakMap, FILE_MAP_READ, 0, 0, 0);
+    if (!g_pak) { QLog("PAK-VIEWFAIL", 0, ""); goto fail; }
+
+    memcpy(magic, g_pak, 8);
+    if (memcmp(magic, PAK_MAGIC, 8) != 0) { QLog("PAK-BAD", 0, "magic"); goto fail; }
+    q = g_pak + 8;
+    ver   = *(const DWORD *)q; q += 4;
+    g_pakRate  = (int)*(const DWORD *)q; q += 4;
+    g_pakOrder = (int)*(const DWORD *)q; q += 4;
+    g_pakN     = (int)*(const DWORD *)q; q += 4;
+    if (ver != 2 || g_pakRate <= 0 || g_pakN <= 0 ||
+        (DWORD)(q - g_pak) + (DWORD)g_pakN * 12 > g_pakSize) {
+        QLog("PAK-BAD", ver, "header");
+        goto fail;
+    }
+    QLog("PAK-OK", g_pakN, g_pakPath);
+    return g_pakN;
+fail:
+    if (g_pak) { UnmapViewOfFile(g_pak); g_pak = NULL; }
+    if (g_pakMap) { CloseHandle(g_pakMap); g_pakMap = NULL; }
+    if (g_pakFile != INVALID_HANDLE_VALUE) { CloseHandle(g_pakFile); g_pakFile = INVALID_HANDLE_VALUE; }
+    return 0;
+}
+
+/* index of an AFS entry in the pack, or -1 */
+static int PakFind(int entry)
+{
+    const BYTE *base = g_pak + 24;
+    int lo = 0, hi = g_pakN - 1;
+
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        int v = (int)((const DWORD *)base)[mid];
+        if (v == entry) return mid;
+        if (v < entry) lo = mid + 1; else hi = mid - 1;
+    }
+    return -1;
+}
+
+static int PakBlob(int i, const BYTE **src, DWORD *len)
+{
+    const BYTE *base = g_pak + 24;
+    DWORD off, nb;
+
+    if (i < 0 || i >= g_pakN) return 0;
+    off = ((const DWORD *)base)[g_pakN + i];
+    nb = ((const DWORD *)base)[g_pakN * 2 + i];
+    if (off > g_pakSize || nb > g_pakSize || off + nb > g_pakSize) return 0;
+    *src = g_pak + off;
+    *len = nb;
+    return 1;
+}
+
+/* IMA ADPCM 4-bit, optional 2-tap predictor; mirrors the pack builder exactly */
+static int DecodeIma(const BYTE *src, DWORD len, int order, short *out, int maxOut)
+{
+    int pred = 0, idx = 0, h1 = 0, h2 = 0, o = 0;
+    DWORD i;
+
+    for (i = 0; i < len; i++) {
+        int b = src[i], k;
+        for (k = 0; k < 2; k++) {
+            int nib = k ? (b & 15) : (b >> 4);
+            int code = nib & 7, sign = nib & 8, step, vp, v;
+
+            if (o >= maxOut) return o;
+            if (order == 2) pred = (PAK_C1 * h1 + PAK_C2 * h2) >> 14;
+            step = kStepTbl[idx];
+            vp = step >> 3;
+            if (code & 4) vp += step;
+            if (code & 2) vp += step >> 1;
+            if (code & 1) vp += step >> 2;
+            v = sign ? pred - vp : pred + vp;
+            if (v > 32767) v = 32767;
+            else if (v < -32768) v = -32768;
+            idx += kIdxTbl[nib];
+            if (idx < 0) idx = 0; else if (idx > 88) idx = 88;
+            h2 = h1;
+            h1 = v;
+            out[o++] = (short)v;
+        }
+    }
+    return o;
+}
+
+static void PakWaveFormat(WAVEFORMATEX *wfx)
+{
+    ZeroMemory(wfx, sizeof(*wfx));
+    wfx->wFormatTag = WAVE_FORMAT_PCM;
+    wfx->nChannels = 1;
+    wfx->nSamplesPerSec = (DWORD)g_pakRate;
+    wfx->wBitsPerSample = 16;
+    wfx->nBlockAlign = 2;
+    wfx->nAvgBytesPerSec = (DWORD)g_pakRate * 2;
+}
+
+static int PlayPakEntry(int entry)
+{
+    const BYTE *src;
+    DWORD len;
+    short *pcm;
+    int n, i;
+    WAVEFORMATEX wfx;
+
+    i = PakFind(entry);
+    if (i < 0) { QLog("PAK-MISS", entry, ""); return 0; }
+    if (!PakBlob(i, &src, &len)) { QLog("PAK-RANGE", entry, ""); return 0; }
+
+    pcm = (short *)HeapAlloc(GetProcessHeap(), 0, (size_t)len * 2 * sizeof(short));
+    if (!pcm) { QLog("PAK-NOMEM", entry, ""); return 0; }
+    n = DecodeIma(src, len, g_pakOrder, pcm, (int)(len * 2));
+    if (n <= 0) { HeapFree(GetProcessHeap(), 0, pcm); return 0; }
+
+    PakWaveFormat(&wfx);
+    return PlayPcm((BYTE *)pcm, (DWORD)n * 2, &wfx, 1, "pak");
+}
+
+/* self test helper: dump one decoded entry as a 16-bit WAV */
+__declspec(dllexport) int JpVoice_DumpPakEntry(int entry, const char *wavPath)
+{
+    const BYTE *src;
+    DWORD len, w = 0;
+    short *pcm;
+    int n;
+    HANDLE h;
+    BYTE hdr[44];
+    DWORD bytes, riff, data;
+
+    if (!g_pak && !LoadPak()) return -1;
+    if (PakFind(entry) < 0) return -2;
+    if (!PakBlob(PakFind(entry), &src, &len)) return -3;
+    pcm = (short *)HeapAlloc(GetProcessHeap(), 0, (size_t)len * 2 * sizeof(short));
+    if (!pcm) return -4;
+    n = DecodeIma(src, len, g_pakOrder, pcm, (int)(len * 2));
+    bytes = (DWORD)n * 2;
+    riff = 36 + bytes;
+    data = bytes;
+    memcpy(hdr, "RIFF", 4);
+    memcpy(hdr + 4, &riff, 4);
+    memcpy(hdr + 8, "WAVEfmt ", 8);
+    hdr[16] = 16; hdr[17] = 0; hdr[18] = 0; hdr[19] = 0;
+    hdr[20] = 1; hdr[21] = 0;
+    hdr[22] = 1; hdr[23] = 0;
+    memcpy(hdr + 24, &g_pakRate, 4);
+    w = (DWORD)g_pakRate * 2;
+    memcpy(hdr + 28, &w, 4);
+    hdr[32] = 2; hdr[33] = 0;
+    hdr[34] = 16; hdr[35] = 0;
+    memcpy(hdr + 36, "data", 4);
+    memcpy(hdr + 40, &data, 4);
+
+    h = CreateFileA(wavPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { HeapFree(GetProcessHeap(), 0, pcm); return -5; }
+    WriteFile(h, hdr, 44, &w, NULL);
+    WriteFile(h, pcm, bytes, &w, NULL);
+    CloseHandle(h);
+    HeapFree(GetProcessHeap(), 0, pcm);
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* drawn-text capture (registered into JPShim.dll)                     */
+/*                                                                     */
+/* The game draws its dialogue with TextOutA only, and JPShim already   */
+/* intercepts it for the CP932 conversion.  JPShim exports a hook so    */
+/* the same call can tell us what text is on screen - that is the key   */
+/* to picking the right voice for the current line.                     */
+/* ------------------------------------------------------------------ */
+
+/* The game paints the message box every frame, one glyph per TextOutA call,
+   so a "frame" is every glyph drawn inside one tick window.  Grouping them by
+   y and sorting by x rebuilds the visible lines; comparing a frame with the
+   previous one yields the lines that just appeared - exactly what we need to
+   know which script line is being read right now. */
+
+/* The game paints every glyph several times (outline/shadow passes a couple of
+   pixels apart), and - as the glyph dump showed - it also draws the speaker
+   name and the message body into two DIFFERENT device contexts while passing
+   the same logical (0,0) to both.  Sorting by coordinates alone therefore
+   interleaves "学生" with "「小使いさん…" and mangles the line.  Glyphs are
+   kept per device context (per layer, in draw order) and every layer is laid
+   out on its own. */
+
+#define MAXG 640
+#define MAXL 48
+#define MAXLAY 8
+#define LINEBUF 224
+
+typedef struct { int x, y; char s[8]; } GLYPH;
+
+static GLYPH g_cur[MAXLAY][MAXG];
+static GLYPH g_pre[MAXLAY][MAXG];
+static int   g_curN[MAXLAY], g_preN[MAXLAY];
+/* a "layer" is a drawing target: the engine keeps one memory DC and swaps the
+   selected bitmap (and font) for each text layer, so the bitmap/font/colour
+   triple - not the DC handle - is what separates the speaker name from the
+   message body */
+static void *g_layBmp[MAXLAY], *g_layFont[MAXLAY];
+static int   g_layColor[MAXLAY];
+static int   g_layN;                     /* layers seen in the current frame */
+static DWORD g_frameTick;
+static CRITICAL_SECTION g_textCs;        /* glyph buffers: game thread vs worker */
+static BOOL  g_textCsOk;
+static char  g_emit[MAXL][LINEBUF];      /* lines already emitted this frame */
+
+static int GlyphCmp(const void *va, const void *vb)
+{
+    const GLYPH *a = (const GLYPH *)va;
+    const GLYPH *b = (const GLYPH *)vb;
+    if (a->y != b->y) return a->y - b->y;
+    if (a->x != b->x) return a->x - b->x;
+    return 0;
+}
+
+static void Cp932ToUtf8(const char *s, int len, char *out, int cap)
+{
+    WCHAR w[256];
+    int n, i, k = 0;
+
+    out[0] = 0;
+    if (len > 200) len = 200;
+    n = MultiByteToWideChar(932, 0, s, len, w, 256);
+    if (n <= 0) return;
+    for (i = 0; i < n && k < cap - 4; i++) {
+        WCHAR c = w[i];
+        if (c == L'\r' || c == L'\n' || c == L'\t') { out[k++] = ' '; }
+        else if (c < 0x80) { out[k++] = (char)c; }
+        else if (c < 0x800) {
+            out[k++] = (char)(0xC0 | (c >> 6));
+            out[k++] = (char)(0x80 | (c & 0x3F));
+        } else {
+            out[k++] = (char)(0xE0 | (c >> 12));
+            out[k++] = (char)(0x80 | ((c >> 6) & 0x3F));
+            out[k++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    out[k] = 0;
+}
+
+static int GlyphXCmp(const void *va, const void *vb)
+{
+    const GLYPH *a = (const GLYPH *)va;
+    const GLYPH *b = (const GLYPH *)vb;
+    return a->x - b->x;
+}
+
+/* One "run" = one string the engine painted: group by y within a few pixels,
+   order by x and drop the outline copies.  The engine paints every glyph 8
+   times (x and y offsets of 0/2/4), so a text line shows up as several almost
+   identical bands with 8 copies of each character. */
+static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
+{
+    int count = 0, i = 0;
+
+    if (n > 1) qsort(g, (size_t)n, sizeof(GLYPH), GlyphCmp);
+    while (i < n && count < maxLines) {
+        int y0 = g[i].y;
+        int end = i;
+        int l = 0, j, lastx = -10000;
+        char last[8];
+
+        while (end < n && (g[end].y - y0) <= 3) end++;
+        if (end - i > 1) qsort(g + i, (size_t)(end - i), sizeof(GLYPH), GlyphXCmp);
+
+        lines[count][0] = 0;
+        last[0] = 0;
+        for (j = i; j < end; j++) {
+            int dx = g[j].x - lastx;
+            if (last[0] && lstrcmpA(g[j].s, last) == 0 && dx <= 14 && dx >= -14)
+                continue;                       /* outline copy */
+            if (l < LINEBUF - 8) {
+                lstrcpynA(lines[count] + l, g[j].s, LINEBUF - l);
+                l = lstrlenA(lines[count]);
+            }
+            lstrcpynA(last, g[j].s, (int)sizeof(last));
+            lastx = g[j].x;
+        }
+        i = end;
+        if (lstrlenA(lines[count]) > 0) count++;
+    }
+    return count;
+}
+
+/* The speaker name and the message body are painted into the SAME bitmap at the
+   SAME origin - the draw order shows "学生" then "「小使いさん…" with x restarting
+   at 0.  A run therefore ends when x jumps back left: either a big jump (the
+   next string starts further left) or a small one at a different character
+   (each character is painted 8 times at x+0/2/4, so the same character never
+   moves left; a different character moving left is a new string). */
+static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
+{
+    int start = 0, count = 0;
+
+    while (start < n && count < maxLines) {
+        int end = start + 1;
+        while (end < n) {
+            int dx = g[end].x - g[end - 1].x;
+            if (dx < -20) break;
+            if (dx < 0 && lstrcmpA(g[end].s, g[end - 1].s) != 0) break;
+            end++;
+        }
+        count += BuildRun(g + start, end - start, lines + count, maxLines - count);
+        start = end;
+    }
+    return count;
+}
+
+/* a short run with no quote mark is the speaker name box, not a message line */
+static int NameLike(const char *s)
+{
+    if (lstrlenA(s) > 9) return 0;
+    if (strstr(s, "「") || strstr(s, "（") || strstr(s, "『")) return 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* text -> voice map                                                   */
+/*                                                                     */
+/* The PS2 chapter scripts (.vmc) were decoded offline: every constant  */
+/* pool item is referenced exactly once by an address operand, so the   */
+/* reference order in the code area is the script order, and each line  */
+/* record carries one voice id beside its text.  JPVoice.map holds      */
+/*   normalised-key <TAB> voice-id <TAB> play <TAB> file <TAB> rec       */
+/* where "play" is 1 when the PC version does NOT voice that line yet.  */
+/* JPVoice.idx maps voice id -> AFS entry number (the ps2_voices file). */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char *key;
+    int   klen;
+    char  id[9];
+    BYTE  play;
+    short file;
+    int   rec;
+} MAPENT;
+
+typedef struct { char id[9]; int idx; } IDXENT;
+
+static int IdxCmp(const void *a, const void *b);
+
+static MAPENT *g_map;
+static int     g_mapN;
+static char   *g_mapBuf;
+static IDXENT *g_idx;
+static int     g_idxN;
+
+static char g_mapPath[MAX_PATH];
+static char g_idxPath[MAX_PATH];
+static char g_voiceDir[MAX_PATH];
+static char g_voiceExt[16] = "ogg";
+static int  g_autoVoice = 1;
+static int  g_hooks;                    /* opt-in: the entry hooks are diagnostics only */
+static int  g_minLen = 10;              /* bytes of key needed before playing */
+static int  g_window = 80;              /* how far ahead a line may be */
+static int  g_forcedDry;                /* self test: log instead of play */
+static int  g_curFile = -1;
+static int  g_curRec = -1;
+static int  g_chapterHint;              /* chapter adopted from spt\NNNN.spt */
+/* consecutive display lines that matched nothing: after a few in a row the
+   matcher allows a long jump backwards to find its place again */
+static int  g_missStreak;
+static int  g_loose;         /* 模糊匹配(尾部锚定)，默认关：会误配折行半句 */
+static char g_dryAcc[768];
+static int  g_dryAccLen;
+static char g_lastPlayId[9];
+static DWORD g_lastPlayTick;
+
+/* characters dropped before matching: the 2023 remake trimmed the dash family
+   ("――") from lines, and one dash otherwise makes a whole line unmatchable.
+   Brackets and ！？… are kept - 「先生」and 「先生！」are different recordings.
+   Keep in sync with strip_punct() in _analysis/gen_map.py. */
+static int IsStripped(int cp)
+{
+    switch (cp) {
+    case 0x3000: case ' ': case '\t': case '\r': case '\n':
+    case 0x2010: case 0x2014: case 0x2015: case 0xFF0D:
+        return 1;
+    }
+    return 0;
+}
+
+/* strip blanks and the punctuation above from a utf-8 string */
+static int NormUtf8(const char *src, char *dst, int cap)
+{
+    const unsigned char *s = (const unsigned char *)src;
+    int n = 0;
+
+    while (*s && n < cap - 5) {
+        int cp, len;
+
+        if (s[0] < 0x80) { cp = s[0]; len = 1; }
+        else if ((s[0] & 0xE0) == 0xC0 && s[1]) {
+            cp = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F); len = 2;
+        } else if ((s[0] & 0xF0) == 0xE0 && s[1] && s[2]) {
+            cp = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F); len = 3;
+        } else if (s[1] && s[2] && s[3]) {
+            cp = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
+                 ((s[2] & 0x3F) << 6) | (s[3] & 0x3F); len = 4;
+        } else {
+            break;
+        }
+        if (IsStripped(cp)) { s += len; continue; }
+        memcpy(dst + n, s, (size_t)len);
+        n += len;
+        s += len;
+    }
+    dst[n] = 0;
+    return n;
+}
+
+static int LoadIdx(void)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p, *end;
+    int cap = 32768;
+
+    h = CreateFileA(g_idxPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("IDX-NOFILE", 0, g_idxPath); return 0; }
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > 32u * 1024u * 1024u) {
+        CloseHandle(h);
+        QLog("IDX-BADSIZE", (int)size, "");
+        return 0;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 2);
+    if (!buf) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, buf, size, &got, NULL) || got != size) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+    buf[got] = 0;
+
+    g_idx = (IDXENT *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size_t)cap * sizeof(IDXENT));
+    if (!g_idx) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    g_idxN = 0;
+    p = buf;
+    end = buf + got;
+    while (p < end && *p) {
+        char *nl = p, *tab;
+        while (nl < end && *nl != '\n' && *nl != '\r') nl++;
+        if (nl > p) {
+            char save = *nl;
+            *nl = 0;
+            tab = p;
+            while (*tab && *tab != '\t') tab++;
+            if (*tab == '\t' && g_idxN < cap) {
+                *tab = 0;
+                if (lstrlenA(p) <= 8) {
+                    lstrcpynA(g_idx[g_idxN].id, p, 9);
+                    g_idx[g_idxN].idx = (int)strtol(tab + 1, NULL, 10);
+                    g_idxN++;
+                }
+            }
+            *nl = save;
+        }
+        p = nl;
+        while (p < end && (*p == '\n' || *p == '\r')) p++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+
+    /* sort by id so LookupIdx can bisect (~15k entries) */
+    if (g_idxN > 1) {
+        qsort(g_idx, (size_t)g_idxN, sizeof(IDXENT), IdxCmp);
+    }
+    QLog("IDX-OK", g_idxN, g_idxPath);
+    return g_idxN;
+}
+
+static int LookupIdx(const char *id)
+{
+    int lo = 0, hi = g_idxN - 1, mid, c;
+
+    while (lo <= hi) {
+        mid = (lo + hi) / 2;
+        c = lstrcmpA(id, g_idx[mid].id);
+        if (c == 0) return g_idx[mid].idx;
+        if (c < 0) hi = mid - 1;
+        else lo = mid + 1;
+    }
+    return -1;
+}
+
+static int LoadMap(void)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p, *end;
+    int cap = 32768;
+
+    h = CreateFileA(g_mapPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("MAP-NOFILE", 0, g_mapPath); return 0; }
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > 64u * 1024u * 1024u) {
+        CloseHandle(h);
+        QLog("MAP-BADSIZE", (int)size, "");
+        return 0;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 2);
+    if (!buf) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, buf, size, &got, NULL) || got != size) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+    buf[got] = 0;
+    g_mapBuf = buf;
+
+    g_map = (MAPENT *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                (size_t)cap * sizeof(MAPENT));
+    if (!g_map) return 0;
+    g_mapN = 0;
+
+    p = buf;
+    end = buf + got;
+    while (p < end && *p) {
+        char *nl = p, *f[4], *q;
+        int nf = 0;
+        while (nl < end && *nl != '\n' && *nl != '\r') nl++;
+        if (nl > p) {
+            char save = *nl;
+            *nl = 0;
+            q = p;
+            f[nf++] = p;
+            while (*q && nf < 4) {
+                if (*q == '\t') { *q = 0; f[nf++] = q + 1; }
+                q++;
+            }
+            if (nf >= 2 && g_mapN < cap && f[0][0]) {
+                MAPENT *e = &g_map[g_mapN];
+                e->key = f[0];
+                e->klen = (int)strlen(f[0]);
+                lstrcpynA(e->id, f[1], 9);
+                e->play = (nf >= 3) ? (BYTE)atoi(f[2]) : 1;
+                e->file = (short)((nf >= 4) ? atoi(f[3]) : -1);
+                if (nf >= 4) {
+                    char *t = f[3];
+                    while (*t && *t != '\t') t++;
+                    e->rec = (*t == '\t') ? atoi(t + 1) : -1;
+                } else e->rec = -1;
+                if (e->id[0]) g_mapN++;
+            }
+            *nl = save;
+        }
+        p = nl;
+        while (p < end && (*p == '\n' || *p == '\r')) p++;
+    }
+    QLog("MAP-OK", g_mapN, g_mapPath);
+    return g_mapN;
+}
+
+/* count matching entries; prefer ones just ahead of the current position */
+static int IdxCmp(const void *a, const void *b)
+{
+    return lstrcmpA(((const IDXENT *)a)->id, ((const IDXENT *)b)->id);
+}
+
+/* mode 0: any entry (last resort)                                      */
+/* mode 1: same chapter, only records after the cursor (the normal path) */
+/* mode 2: same chapter, any record (recovers from a big jump)           */
+/* exact 1: only keys of exactly this length - a short line must not match
+   a longer line that merely starts with it (that is the "one line late"
+   voice: 「なるほど」 picking 「……なるほど、それは土田君の力？……」) */
+static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
+                    int *outEntry, int *outDistinct)
+{
+    int i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
+    char ids[12][9];
+
+    *outEntry = -1;
+    *outDistinct = 0;
+    for (i = 0; i < g_mapN; i++) {
+        MAPENT *e = &g_map[i];
+        if (mode == 3) {
+            /* loose pass: the key must *end* with the candidate.  The remake
+               re-added words at the front (PC 「小使いさん、何か用？」 vs the
+               recording's 「何か用？」), so the tail is what still agrees.
+               Anchoring to the end keeps this from matching a random fragment. */
+            if (e->file != g_curFile) continue;
+            if (g_curRec >= 0 && g_missStreak < 3 && e->rec < g_curRec - 40) continue;
+            if (e->klen < clen) continue;
+            if (memcmp(e->key + e->klen - clen, cand, (size_t)clen) != 0) continue;
+        } else {
+            if (e->klen < clen || memcmp(e->key, cand, (size_t)clen) != 0) continue;
+            if (exact && e->klen != clen) continue;
+            if (mode >= 1) {
+                if (e->file != g_curFile) continue;
+            }
+            if (mode == 1) {
+                if (e->rec <= g_curRec) continue;
+                if (ahead > 0 && e->rec > g_curRec + ahead) continue;
+            }
+            /* mode 2 recovers from a jump, but only a short one: jumping back to
+               a far earlier record with the same word is exactly the "voice from
+               another scene" symptom (「なるほど」 matching rec 1033 mid-scene).
+               A real save-load resets the cursor through the .spt hook. */
+            if (mode == 2 && g_curRec >= 0 && g_missStreak < 3 && e->rec < g_curRec - 40)
+                continue;
+        }
+        if (distinct < 12) {
+            int j, dup = 0;
+            for (j = 0; j < distinct; j++)
+                if (lstrcmpA(ids[j], e->id) == 0) { dup = 1; break; }
+            if (!dup) lstrcpynA(ids[distinct++], e->id, 9);
+        }
+        if (chosen < 0 || e->rec < chosenRec) { chosen = i; chosenRec = e->rec; }
+    }
+    *outEntry = chosen;
+    *outDistinct = distinct;
+    return chosen >= 0;
+}
+
+static char g_pendPath[MAX_PATH];
+static char g_pendId[9];
+static volatile LONG g_pendSeq, g_pendDone;
+static volatile LONG g_pendEntry = -1;   /* >=0: play from voices.pak */
+
+static void PlayMapped(const char *id, int file, int rec)
+{
+    char path[MAX_PATH];
+    int k;
+
+    lstrcpynA(g_lastPlayId, id, 9);
+    g_lastPlayTick = GetTickCount();
+    if (file >= 0) { g_curFile = file; g_curRec = rec; }
+
+    k = LookupIdx(id);
+    if (k < 0) { QLog("AV-NOIDX", 0, id); return; }
+    wsprintfA(path, "%s\\%05d.%s", g_voiceDir, k, g_voiceExt);
+    if (g_forcedDry) { QLog("AV-DRY", k, id); return; }
+
+    /* the caller runs on the game's drawing thread: hand the disk read and the
+       waveOut call to the worker so a line never stalls a frame */
+    EnterCriticalSection(&g_cs);
+    if (g_pakN) {
+        g_pendPath[0] = 0;
+        InterlockedExchange(&g_pendEntry, (LONG)k);
+    } else {
+        lstrcpynA(g_pendPath, path, MAX_PATH);
+        InterlockedExchange(&g_pendEntry, -1);
+    }
+    lstrcpynA(g_pendId, id, 9);
+    LeaveCriticalSection(&g_cs);
+    InterlockedIncrement(&g_pendSeq);
+    QLog("AV-PLAY", k, id);
+}
+
+/* worker side of PlayMapped */
+static void PumpPlay(void)
+{
+    char path[MAX_PATH], id[9];
+    LONG seq = g_pendSeq, entry;
+
+    if (seq == g_pendDone) return;
+    EnterCriticalSection(&g_cs);
+    lstrcpynA(path, g_pendPath, MAX_PATH);
+    lstrcpynA(id, g_pendId, 9);
+    entry = g_pendEntry;
+    LeaveCriticalSection(&g_cs);
+    g_pendDone = seq;
+    if (entry >= 0) {
+        if (!PlayPakEntry((int)entry)) QLog("AV-NOFILE", (int)entry, id);
+    } else if (!PlayFile(path)) {
+        QLog("AV-NOFILE", 0, id);
+    }
+}
+
+/* take the map entry as the current line: play it, or just move the cursor
+   when the PC version already has a voice for it */
+static void AcceptMap(int entry)
+{
+    MAPENT *e = &g_map[entry];
+
+    /* trace: which record did this display line pick, and by which key */
+    QLog("SEL", e->rec, e->key);
+    g_missStreak = 0;
+    if (e->play) PlayMapped(e->id, e->file, e->rec);
+    else { g_curFile = e->file; g_curRec = e->rec; QLog("AV-PC", 0, e->id); }
+}
+
+/* the engine re-creates its layers per frame, so the same display line can
+   arrive twice in a row; feeding it twice would move the cursor and could play
+   the same voice again */
+static char  g_lastLine[LINEBUF];
+static DWORD g_lastLineTick;
+
+/* one complete on-screen display line (utf-8, cp932 converted) */
+static void AutoLine(const char *line)
+{
+    char n[LINEBUF];
+    char cand[768];
+    int nl, clen, entry = -1, distinct = 0, ahead;
+    DWORD now;
+
+    nl = NormUtf8(line, n, (int)sizeof(n));
+    if (nl < 2) return;
+
+    now = GetTickCount();
+    if (g_lastLine[0] && lstrcmpA(n, g_lastLine) == 0 && (now - g_lastLineTick) < 800)
+        return;
+    lstrcpynA(g_lastLine, n, LINEBUF);
+    g_lastLineTick = now;
+
+    clen = g_dryAccLen + nl;
+    if (clen < (int)sizeof(cand) - 1) {
+        memcpy(cand, g_dryAcc, (size_t)g_dryAccLen);
+        memcpy(cand + g_dryAccLen, n, (size_t)nl + 1);
+    } else {
+        lstrcpynA(cand, n, (int)sizeof(cand));
+        clen = nl;
+        g_dryAccLen = 0;
+    }
+
+    if (clen >= g_minLen) {
+        /* 1) the line that follows the previous match in the same chapter;
+              a short window first, then the whole chapter */
+        for (ahead = 8; ahead <= g_window; ahead *= 10) {
+            int d = 0;
+            if (ScanCand(cand, clen, 1, ahead, 1, &entry, &d) && d == 1) {
+                memcpy(g_dryAcc, cand, (size_t)clen + 1);
+                g_dryAccLen = clen;
+                AcceptMap(entry);
+                return;
+            }
+            if (!ScanCand(cand, clen, 1, ahead, 0, &entry, &distinct)) continue;
+            if (distinct == 1) {
+                memcpy(g_dryAcc, cand, (size_t)clen + 1);
+                g_dryAccLen = clen;
+                AcceptMap(entry);
+                return;
+            }
+            /* ambiguous inside the chapter: remember and keep reading */
+            memcpy(g_dryAcc, cand, (size_t)clen + 1);
+            g_dryAccLen = clen;
+            QLog("AV-AMBIG", ahead, "");
+            return;
+        }
+    }
+
+    /* 2) no continuation: this display line starts a new script line */
+    memcpy(g_dryAcc, n, (size_t)nl + 1);
+    g_dryAccLen = nl;
+    if (nl < g_minLen) return;
+
+    for (ahead = 8; ahead <= g_window; ahead *= 10) {
+        int d = 0;
+        if (ScanCand(n, nl, 1, ahead, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+        if (!ScanCand(n, nl, 1, ahead, 0, &entry, &distinct)) continue;
+        if (distinct == 1) { AcceptMap(entry); return; }
+        break;
+    }
+
+    /* 3) nothing nearby.  When the chapter is known, stay inside it and accept
+          only a short backstep - a long jump backwards lands in another scene
+          (that is how 「なるほど」 pulled rec 1033 into a scene at rec 3235).
+          The global fallback is only for the case where we have no chapter. */
+    if (g_curFile >= 0) {
+        int d = 0;
+        if (ScanCand(n, nl, 2, 0, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+        if (ScanCand(n, nl, 2, 0, 0, &entry, &distinct) && distinct == 1) {
+            AcceptMap(entry);
+            return;
+        }
+        /* 4) the remake put back words the PS2/PSP release had trimmed
+              (PC shows 「小使いさん、何か用？」, the recording is 「何か用？」), so
+              drop a short leading piece and require the rest to be the *tail*
+              of a key, with a unique id.  Whole utf-8 characters only, and the
+              remainder must still be at least 5 characters. */
+        for (d = 3; g_loose && d <= 24 && d + 15 <= nl; d++) {
+            const char *p = n + d;
+            int pl = nl - d;
+
+            if ((((unsigned char)*p) & 0xC0) == 0x80) continue;   /* mid character */
+            if (ScanCand(p, pl, 3, 0, 0, &entry, &distinct) && distinct == 1) {
+                QLog("LOOSE", d, p);
+                AcceptMap(entry);
+                return;
+            }
+        }
+        g_missStreak++;
+        QLog("NOMAP", 0, n);
+        return;
+    }
+    {
+        int d = 0;
+        if (ScanCand(n, nl, 0, 0, 1, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+    }
+    if (ScanCand(n, nl, 0, 0, 0, &entry, &distinct) && distinct == 1) { AcceptMap(entry); return; }
+
+    /* 4) the remake put back words the PS2/PSP release had trimmed
+          (PC shows 「小使いさん、何か用？」, the recording is 「何か用？」), so as a
+          last resort drop a short leading piece and look for a key that
+          *contains* what is left, requiring a unique id.  Only whole utf-8
+          characters are skipped and the remainder must still be >= 4 chars. */
+    {
+        int skip, d = 0;
+
+        for (skip = 3; skip <= 18 && skip + 12 <= nl; skip++) {
+            const char *p = n + skip;
+            int pl = nl - skip;
+
+            if ((((unsigned char)*p) & 0xC0) == 0x80) continue;   /* mid character */
+            if (ScanCand(p, pl, 3, 0, 0, &entry, &d) && d == 1) {
+                QLog("LOOSE", skip, p);
+                AcceptMap(entry);
+                return;
+            }
+        }
+    }
+
+    /* nothing anywhere: the PC script has lines the PS2 data never had (the
+       remake added dialogue), so these have no recording at all */
+    g_missStreak++;
+    QLog("NOMAP", 0, n);
+}
+
+/* feed a text file through the matcher (self test; play=0 only logs) */
+__declspec(dllexport) int JpVoice_SelfTest(const char *path, int play)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p, *end;
+    int n = 0;
+
+    if (!g_mapN) LoadMap();
+    if (!g_idxN) LoadIdx();
+    if (!g_mapN) return -1;
+
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("SELF-NOFILE", 0, path); return -2; }
+    size = GetFileSize(h, NULL);
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 2);
+    if (!buf) { CloseHandle(h); return -3; }
+    ReadFile(h, buf, size, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+
+    g_forcedDry = play ? 0 : 1;
+    g_curFile = g_chapterHint ? g_chapterHint : -1;
+    g_curRec = -1;
+    g_dryAccLen = 0;
+    p = buf;
+    end = buf + got;
+    while (p < end && *p) {
+        char *nl = p;
+        while (nl < end && *nl != '\n') nl++;
+        {
+            char save = *nl;
+            *nl = 0;
+            if (*p) { QLog("SELF", n, p); AutoLine(p); n++; if (play) { FlushLog(); PumpPlay(); } }
+            *nl = save;
+        }
+        p = nl;
+        if (p < end && *p == '\n') p++;
+    }
+    g_forcedDry = 0;
+    HeapFree(GetProcessHeap(), 0, buf);
+    FlushLog();
+    QLog("SELF-DONE", n, path);
+    return n;
+}
+
+/* diagnostics: dump the raw glyph stream of the first N frames (ini: glyphs=N).
+   The screen text is rebuilt from glyph positions, so when a captured line looks
+   wrong this is the only way to see what the game actually drew. */
+static int g_glyphFrames;
+static int g_frameNo;
+
+static void DumpGlyphs(void)
+{
+    int i, L;
+    char b[96];
+
+    QLog("GFRAME", g_frameNo, "");
+    for (L = 0; L < g_layN; L++) {
+        for (i = 0; i < g_curN[L]; i++) {
+            wsprintfA(b, "%d,%d,%d,%s", L, g_cur[L][i].x, g_cur[L][i].y, g_cur[L][i].s);
+            QLog("G", g_frameNo, b);
+        }
+    }
+    g_frameNo++;
+    g_glyphFrames--;
+}
+
+static void EmitFrame(void)
+{
+    static char cur[MAXL][LINEBUF], pre[MAXL][LINEBUF];
+    static int  frames;
+    int L;
+
+    if (g_layN <= 0) return;
+    if ((++frames % 50) == 0) QLog("FRAMES", frames, "");
+    if (g_glyphFrames > 0) DumpGlyphs();
+
+    for (L = 0; L < g_layN; L++) {
+        int cn, pn, i, j, emitted = 0;
+
+        if (g_curN[L] <= 0) continue;
+        cn = BuildLines(g_cur[L], g_curN[L], cur, MAXL);
+        pn = BuildLines(g_pre[L], g_preN[L], pre, MAXL);
+
+        /* skip the speaker-name run in front of the message body */
+        {
+            int k0 = 0;
+            while (cn - k0 >= 2 && NameLike(cur[k0])) k0++;
+            if (k0 > 0) {
+                memmove(cur, cur + k0, sizeof(cur[0]) * (size_t)(cn - k0));
+                cn -= k0;
+            }
+        }
+
+        for (i = 0; i < cn; i++) {
+            int seen = 0;
+            if (lstrlenA(cur[i]) < 3) continue;
+            for (j = 0; j < pn; j++)
+                if (lstrcmpA(cur[i], pre[j]) == 0) { seen = 1; break; }
+            for (j = 0; !seen && j < emitted; j++)
+                if (lstrcmpA(cur[i], g_emit[j]) == 0) seen = 1;
+            if (seen) continue;
+            if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
+            QLog("LINE", L, cur[i]);
+            if (g_autoVoice) AutoLine(cur[i]);
+        }
+
+        memcpy(g_pre[L], g_cur[L], sizeof(GLYPH) * (size_t)g_curN[L]);
+        g_preN[L] = g_curN[L];
+        g_curN[L] = 0;
+    }
+    g_layN = 0;
+}
+
+/* find (or open) the layer slot for this drawing target; layers are numbered in
+   the order they are first drawn in a frame, not by handle, because the engine
+   may recreate its bitmaps every frame */
+static int LayerOf(void *bmp, void *font, int color)
+{
+    int L;
+
+    for (L = 0; L < g_layN; L++)
+        if (g_layBmp[L] == bmp && g_layFont[L] == font && g_layColor[L] == color)
+            return L;
+    if (g_layN >= MAXLAY) return MAXLAY - 1;
+    g_layBmp[g_layN] = bmp;
+    g_layFont[g_layN] = font;
+    g_layColor[g_layN] = color;
+    g_curN[g_layN] = 0;
+    return g_layN++;
+}
+
+/* does this glyph start a new painted string? (same rule as BuildLines) */
+static int StartsNewRun(int L, int x, const char *s)
+{
+    int n = g_curN[L];
+
+    if (n <= 0) return 0;
+    if (x < g_cur[L][n - 1].x - 20) return 1;
+    if (x < g_cur[L][n - 1].x && lstrcmpA(s, g_cur[L][n - 1].s) != 0) return 1;
+    return 0;
+}
+
+static void __cdecl JV_OnText(void *bmp, void *font, int color,
+                              int x, int y, const char *s, int len)
+{
+    DWORD now;
+    char u8[64];
+    int L;
+
+    if (!s) return;
+    if (len <= 0) len = (int)lstrlenA(s);
+    if (len <= 0) return;
+
+    EnterCriticalSection(&g_textCs);
+
+    now = GetTickCount();
+    if (g_frameTick && (now - g_frameTick) > 30) EmitFrame();
+    g_frameTick = now;
+
+    Cp932ToUtf8(s, len, u8, (int)sizeof(u8));
+    if (!u8[0]) { LeaveCriticalSection(&g_textCs); return; }
+
+    L = LayerOf(bmp, font, color);
+
+    /* The 30 ms rule above only fires when the engine pauses between paints.
+       In a scene it repaints at 60 fps (16 ms apart), so nothing would ever be
+       flushed and the buffer would fill up and silently drop everything.  Cut
+       at a *run boundary* instead - a new string always starts further left -
+       as soon as the layer holds roughly one paint's worth of glyphs. */
+    if (g_curN[L] >= 200 && StartsNewRun(L, x, u8)) {
+        EmitFrame();
+        L = LayerOf(bmp, font, color);
+    }
+    if (g_curN[L] < MAXG) {
+        g_cur[L][g_curN[L]].x = x;
+        g_cur[L][g_curN[L]].y = y;
+        lstrcpynA(g_cur[L][g_curN[L]].s, u8, (int)sizeof(g_cur[0][0].s));
+        g_curN[L]++;
+    }
+    LeaveCriticalSection(&g_textCs);
+}
+
+/* The engine only repaints when something changes, so waiting for the next
+   glyph means a line is handed over when the NEXT line starts drawing - that is
+   the "voice comes one line late" symptom.  The worker flushes a quiet buffer
+   on its own, which needs the lock. */
+static void FlushIfQuiet(void)
+{
+    DWORD now = GetTickCount();
+
+    if (!g_textCsOk || !g_frameTick) return;
+    EnterCriticalSection(&g_textCs);
+    if (g_layN > 0 && (now - g_frameTick) > 80) EmitFrame();
+    LeaveCriticalSection(&g_textCs);
+}
+
+/* the game opens spt\0105.spt: that is exactly the chapter the map is keyed
+   by, so adopt it before the first line arrives */
+static void __cdecl JV_OnScript(int chapter)
+{
+    if (chapter <= 0) return;
+    g_chapterHint = chapter;
+    /* called from inside the game's CreateFileA hook: no lock here, the values
+       are plain ints and a torn read would only cost one line */
+    if (g_curFile != chapter) {
+        g_curFile = chapter;
+        g_curRec = -1;
+        g_dryAccLen = 0;
+        g_dryAcc[0] = 0;
+    }
+    QLog("CHAP", chapter, "");
+}
+
+/* used by the offline self test (JVTest -c <chapter>) */
+__declspec(dllexport) void JpVoice_SetChapter(int chapter)
+{
+    JV_OnScript(chapter);
+}
+
+static void RegisterTextSink(void)
+{
+    typedef void (__cdecl *SETSINK)(void *);
+    SETSINK setter;
+    HMODULE shim = GetModuleHandleW(L"JPShim.dll");
+
+    if (!shim) { QLog("TEXT-NOSHIM", 0, ""); return; }
+    setter = (SETSINK)GetProcAddress(shim, "JpShim_SetTextSink");
+    if (!setter) { QLog("TEXT-NOEXPORT", 0, ""); return; }
+    setter((void *)JV_OnText);
+    QLog("TEXT-OK", 0, "");
+
+    setter = (SETSINK)GetProcAddress(shim, "JpShim_SetScriptSink");
+    if (setter) { setter((void *)JV_OnScript); QLog("SCRIPT-OK", 0, ""); }
+    else QLog("SCRIPT-NOEXPORT", 0, "");
+
+    /* the game may have opened its .spt before this DLL was injected */
+    {
+        typedef int (__cdecl *GETSCRIPT)(void);
+        GETSCRIPT get = (GETSCRIPT)GetProcAddress(shim, "JpShim_GetLastScript");
+        if (get) {
+            int ch = get();
+            if (ch > 0) JV_OnScript(ch);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* hot key replay                                                      */
+/* ------------------------------------------------------------------ */
+
+/* mode 0: play the patched PCM ourselves (always works)
+   mode 1: ask the game's own engine to play it (needs a captured object) */
+static void Replay(const char *id, int viaChannel)
+{
+    char copy[ID_MAX];
+    SafeCopy(copy, id, ID_MAX, ID_MAX);
+
+    if (viaChannel) {
+        void *self = (void *)(INT_PTR)g_pvThis;
+        if (!self) self = (void *)(INT_PTR)g_gameObj;
+        if (!self) {
+            QLog("NATIVE-NOTHIS", 0, copy);
+            return;
+        }
+        QLog("NATIVE-PV", (int)(INT_PTR)self, copy);
+        CallPV(self, copy);
+        return;
+    }
+
+    if (!copy[0]) {
+        QLog("REPLAY-NOID", 0, "");
+        return;
+    }
+    /* prefer the real PS2 recording from the voice directory; the embedded
+       sample is only a fallback for machines without the extracted set */
+    if (g_idxN && g_voiceDir[0]) {
+        int k = LookupIdx(copy);
+        if (k >= 0) {
+            char path[MAX_PATH];
+            wsprintfA(path, "%s\\%05d.%s", g_voiceDir, k, g_voiceExt);
+            if (PlayFile(path)) { QLog("REPLAY-AFS", k, copy); return; }
+        }
+    }
+    if (g_cfgWav[0] && PlayFile(g_cfgWav)) return;
+    if (!PlayEmbedded()) QLog("WAV-FAIL", 0, copy);
+}
+
+static DWORD WINAPI Worker(LPVOID param)
+{
+    BYTE was1 = 0, was2 = 0, was3 = 0;
+    (void)param;
+
+    for (;;) {
+        BYTE now1, now2, now3;
+        FlushLog();
+        FlushIfQuiet();
+        now1 = (BYTE)(GetAsyncKeyState(g_hot1) >> 15);
+        now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
+        now3 = (BYTE)(GetAsyncKeyState(g_hot3) >> 15);
+        if (now1 && !was1) Replay(g_cfgId, 0);
+        if (now2 && !was2) Replay(g_cfgId, 1);
+        if (now3 && !was3) { StopWave(); QLog("STOP", 0, ""); }
+        PumpPlay();
+        was1 = now1;
+        was2 = now2;
+        was3 = now3;
+        Sleep(40);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* configuration                                                       */
+/* ------------------------------------------------------------------ */
+
+static int TrimCmp(const char *a, const char *b)
+{
+    while (*a == ' ' || *a == '\t') a++;
+    while (*b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+        a++;
+        b++;
+    }
+    /* the whole key has to match: "idx=" must not be taken for "id=" */
+    while (*a == ' ' || *a == '\t') a++;
+    return *a == 0;
+}
+
+static char *TrimLeft(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    return s;
+}
+
+static void CopyTrimmed(char *dst, int cap, const char *src)
+{
+    int n;
+    while (*src == ' ' || *src == '\t') src++;
+    n = (int)lstrlenA(src);
+    while (n > 0) {
+        char c = src[n - 1];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') n--;
+        else break;
+    }
+    if (n > cap - 1) n = cap - 1;
+    memcpy(dst, src, (size_t)n);
+    dst[n] = 0;
+}
+
+static void ParseSequence(const char *s)
+{
+    g_seqN = 0;
+    g_seqI = 0;
+    while (*s && g_seqN < 64) {
+        char tmp[ID_MAX];
+        int n = 0;
+        while (*s == ' ' || *s == '\t' || *s == ',') s++;
+        while (*s && *s != ',' && *s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') {
+            if (n < ID_MAX - 1) tmp[n++] = *s;
+            s++;
+        }
+        tmp[n] = 0;
+        if (n) {
+            int i;
+            int dup = 0;
+            for (i = 0; i < g_seqN; i++)
+                if (lstrcmpiA(g_seq[i], tmp) == 0) dup = 1;
+            if (!dup) lstrcpynA(g_seq[g_seqN++], tmp, ID_MAX);
+        }
+    }
+}
+
+static void ResolveRel(char *p, int cap)
+{
+    char full[MAX_PATH];
+
+    if (!p[0]) return;
+    if (p[0] == '\\' || (p[0] && p[1] == ':')) return;
+    lstrcpynA(full, g_dllDir, MAX_PATH - 2);
+    lstrcatA(full, "\\");
+    if ((int)(lstrlenA(full) + lstrlenA(p)) >= cap - 2) return;
+    lstrcatA(full, p);
+    lstrcpynA(p, full, cap);
+}
+
+static void ReadConfig(void)
+{
+    HANDLE h;
+    DWORD size = 0, got = 0;
+    char *data;
+
+    h = CreateFileA(g_iniPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > 65536) {
+        CloseHandle(h);
+        return;
+    }
+    data = (char *)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    if (!data) {
+        CloseHandle(h);
+        return;
+    }
+    if (ReadFile(h, data, size, &got, NULL)) {
+        char *line, *next;
+        data[got] = 0;
+        line = data;
+        while (line && *line) {
+            char key[64], val[512];
+            char *eq;
+            next = line;
+            while (*next && *next != '\r' && *next != '\n') next++;
+            if (*next) { *next = 0; next++; }
+            if (*next == '\n') next++;
+
+            line = TrimLeft(line);
+            if (*line == ';' || *line == '#' || *line == '[') { line = next; continue; }
+            eq = line;
+            while (*eq && *eq != '=') eq++;
+            if (*eq != '=') { line = next; continue; }
+            {
+                int n = (int)(eq - line);
+                while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) n--;
+                if (n > (int)sizeof(key) - 1) n = (int)sizeof(key) - 1;
+                memcpy(key, line, (size_t)n);
+                key[n] = 0;
+            }
+            CopyTrimmed(val, (int)sizeof(val), eq + 1);
+
+            if (TrimCmp(key, "id"))             SafeCopy(g_cfgId, val, ID_MAX, ID_MAX);
+            else if (TrimCmp(key, "wav"))        SafeCopy(g_cfgWav, val, MAX_PATH, MAX_PATH);
+            else if (TrimCmp(key, "map"))        SafeCopy(g_mapPath, val, MAX_PATH, MAX_PATH);
+            else if (TrimCmp(key, "idx"))        SafeCopy(g_idxPath, val, MAX_PATH, MAX_PATH);
+            else if (TrimCmp(key, "voicedir"))   SafeCopy(g_voiceDir, val, MAX_PATH, MAX_PATH);
+            else if (TrimCmp(key, "voiceext"))   SafeCopy(g_voiceExt, val, 16, 16);
+            else if (TrimCmp(key, "pak"))        SafeCopy(g_pakPath, val, MAX_PATH, MAX_PATH);
+            else if (TrimCmp(key, "autovoice"))  g_autoVoice = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "hooks"))      g_hooks = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "loose"))      g_loose = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "minlen"))     g_minLen = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "window"))     g_window = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "hotkey2"))    g_hot2 = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "hotkey3"))    g_hot3 = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "hotkey"))     g_hot1 = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "verbose"))    g_verbose = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "sequence"))   ParseSequence(val);
+
+            line = next;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, data);
+    CloseHandle(h);
+
+    /* relative paths are resolved against the DLL directory */
+    ResolveRel(g_cfgWav, MAX_PATH);
+    ResolveRel(g_mapPath, MAX_PATH);
+    ResolveRel(g_idxPath, MAX_PATH);
+    ResolveRel(g_voiceDir, MAX_PATH);
+    ResolveRel(g_pakPath, MAX_PATH);
+}
+
+/* ------------------------------------------------------------------ */
+/* init                                                                */
+/* ------------------------------------------------------------------ */
+
+static void BuildPaths(void)
+{
+    char self[MAX_PATH];
+    char *p;
+    DWORD n = GetTempPathA(MAX_PATH, g_logPath);
+    if (n == 0 || n >= MAX_PATH - 20) lstrcpynA(g_logPath, ".", MAX_PATH);
+    lstrcatA(g_logPath, "JPVoice.log");
+
+    g_iniPath[0] = 0;
+    g_dllDir[0] = 0;
+    self[0] = 0;
+    if (GetModuleFileNameA(g_inst, self, MAX_PATH)) {
+        p = self;
+        while (*p) p++;
+        while (p > self && p[-1] != '\\' && p[-1] != '/') p--;
+        *p = 0;
+        lstrcpynA(g_dllDir, self, MAX_PATH);
+        lstrcpynA(g_iniPath, self, MAX_PATH - 16);
+        lstrcatA(g_iniPath, "JPVoice.ini");
+    }
+    if (!g_mapPath[0]) lstrcpynA(g_mapPath, "JPVoice.map", MAX_PATH);
+    if (!g_idxPath[0]) lstrcpynA(g_idxPath, "JPVoice.idx", MAX_PATH);
+    if (!g_voiceDir[0]) lstrcpynA(g_voiceDir, "_analysis\\ps2_voices", MAX_PATH);
+    if (!g_pakPath[0]) lstrcpynA(g_pakPath, "voices.pak", MAX_PATH);
+}
+
+static DWORD ImageSize(HMODULE m)
+{
+    BYTE *b = (BYTE *)m;
+    IMAGE_DOS_HEADER *dos;
+    IMAGE_NT_HEADERS *nt;
+
+    if (!b) return 0;
+    dos = (IMAGE_DOS_HEADER *)b;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    if (dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000) return 0;
+    nt = (IMAGE_NT_HEADERS *)(b + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    return nt->OptionalHeader.SizeOfImage;
+}
+
+static void InstallHooks(void)
+{
+    static const BYTE sigPV[12] = { 0x55,0x8B,0xEC,0x57,0x8B,0xF9,0x83,0xBF,0x3C,0x74,0x00,0x00 };
+    static const BYTE sigLP[12] = { 0x55,0x8B,0xEC,0x83,0xE4,0xF8,0x81,0xEC,0x3C,0x02,0x00,0x00 };
+    static const BYTE sigPC[12] = { 0x55,0x8B,0xEC,0x83,0xE4,0xF8,0x81,0xEC,0x2C,0x01,0x00,0x00 };
+    BYTE *base = (BYTE *)g_exe;
+    DWORD img = ImageSize(g_exe);
+    LONG mask = 0;
+
+    /* the three entry hooks only observe; nothing in the patch needs them, and
+       a wrong guess about one of those functions takes the game down, so they
+       stay off unless JPVoice.ini asks for them (hooks=1) */
+    if (!g_hooks) {
+        QLog("HOOKS", 0, "disabled (hooks=0)");
+        return;
+    }
+
+    /* never touch an address outside the main module: the host process of the
+       offline self test has none of these RVAs, and reading past the image faults */
+    if (img == 0 || RVA_PLAYVOICE + 16 >= img || RVA_LOADPACK + 16 >= img ||
+        RVA_PLAYCHAN + 16 >= img) {
+        QLog("HOOKS", 0, "not the game image");
+        return;
+    }
+
+    g_tgPV = base + RVA_PLAYVOICE;
+    g_tgLP = base + RVA_LOADPACK;
+    g_tgPC = base + RVA_PLAYCHAN;
+
+    if (!SameBytes(g_tgPV, sigPV, 12)) {
+        QLog("MISMATCH", RVA_PLAYVOICE, "PlayVoice");
+        g_tgPV = NULL;
+    }
+    if (!SameBytes(g_tgLP, sigLP, 12)) {
+        QLog("MISMATCH", RVA_LOADPACK, "LoadVoicePack");
+        g_tgLP = NULL;
+    }
+    if (!SameBytes(g_tgPC, sigPC, 12)) {
+        QLog("MISMATCH", RVA_PLAYCHAN, "PlayChannel");
+        g_tgPC = NULL;
+    }
+
+    if (g_tgPV) {
+        g_trPV = MakeTramp(g_tgPV, PATCH_LEN);
+        if (g_trPV && PatchEntry(g_tgPV, (void *)JV_HookPV, sigPV, 12)) mask |= 1;
+    }
+    if (g_tgLP) {
+        g_trLP = MakeTramp(g_tgLP, PATCH_LEN);
+        if (g_trLP && PatchEntry(g_tgLP, (void *)JV_HookLP, sigLP, 12)) mask |= 2;
+    }
+    if (g_tgPC) {
+        g_trPC = MakeTramp(g_tgPC, PATCH_LEN);
+        if (g_trPC && PatchEntry(g_tgPC, (void *)JV_HookPC, sigPC, 12)) mask |= 4;
+    }
+
+    g_installed = mask;
+    QLog("HOOKS", (int)mask, base == (BYTE *)0x400000 ? "base=0x400000" : "base=relocated");
+
+    if (!(mask & 1)) QLog("ERR", 1, "PlayVoice hook failed");
+    if (!(mask & 2)) QLog("ERR", 2, "LoadVoicePack hook failed");
+    if (!(mask & 4)) QLog("ERR", 4, "PlayChannel hook failed");
+}
+
+static void InitOnce(void)
+{
+    HANDLE h;
+
+    g_t0 = GetTickCount();
+    InitializeCriticalSection(&g_cs);
+    g_csOk = TRUE;
+    InitializeCriticalSection(&g_textCs);
+    g_textCsOk = TRUE;
+
+    BuildPaths();
+
+    /* truncate the log for this run */
+    h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        static const char head[] =
+            "# JPVoice.log - one line per event: ms<TAB>kind<TAB>arg<TAB>id\r\n"
+            "# PV=PlayVoice PC=PlayChannel(real id) PC-EMPTY=placeholder channel\r\n"
+            "# LOAD=voice pack hit LOADMISS=missing SUBST=substituted REPLAY=hot key\r\n";
+        DWORD w = 0;
+        WriteFile(h, head, (DWORD)(sizeof(head) - 1), &w, NULL);
+        CloseHandle(h);
+    }
+
+    ReadConfig();
+
+    QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
+    {
+        char b[300];
+        wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d",
+                  g_cfgId, g_cfgWav[0] ? g_cfgWav : "(embedded)",
+                  g_hot1, g_hot2, g_hot3, g_verbose, g_subst, g_seqN);
+        QLog("CFG", 0, b);
+    }
+    FlushLog();
+    if (g_autoVoice) {
+        QLog("STEP", 1, "loadmap");
+        FlushLog();
+        LoadMap();
+        QLog("STEP", 2, "loadidx");
+        FlushLog();
+        LoadIdx();
+        QLog("STEP", 3, "loadpak");
+        FlushLog();
+        LoadPak();
+        QLog("STEP", 4, "done");
+        FlushLog();
+        {
+            char b[MAX_PATH * 2];
+            wsprintfA(b, "voice=%s ext=%s minlen=%d window=%d pak=%s",
+                      g_voiceDir, g_voiceExt, g_minLen, g_window,
+                      g_pakN ? g_pakPath : "(none)");
+            QLog("AV-CFG", g_mapN, b);
+        }
+    }
+
+    g_exe = GetModuleHandleW(NULL);
+    if (!g_exe) {
+        QLog("ERR", 0, "no main module");
+        return;
+    }
+    InstallHooks();
+    RegisterTextSink();
+    FlushLog();
+
+    CloseHandle(CreateThread(NULL, 0, Worker, NULL, 0, NULL));
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_inst = inst;
+        DisableThreadLibraryCalls(inst);
+        InitOnce();
+    }
+    return TRUE;
+}

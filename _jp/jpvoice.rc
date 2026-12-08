@@ -1,0 +1,2 @@
+/* JPVoice.dll resources: the demo voice, PCM 48 kHz mono 16 bit */
+101 RCDATA "voice_mn070040.wav"
