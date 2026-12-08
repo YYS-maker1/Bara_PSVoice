@@ -97,8 +97,29 @@ static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎�
 static int  g_btraceN = 0;
 /* 引擎给它自己语音设的音量，按"语音ID前缀"记（ka/kn/mn/... 同一角色可能有多个前缀）。
    这样补上去的语音也能跟着「登場人物別音声」走：引擎刚为某角色设过的音量直接复用。 */
+/* 语音 ID 前缀 -> 角色分组。来源：JPVoice.map 里 28,617 行"台词说话人 + ID 前缀"统计
+   （kn 2660/ka 758 都是要；mn/mt 光伸；my/ma 真弓；h1/ho 抱月；a1/az あずさ；nz/nr 憲実；m1/mi 幹彦；h2/sh 繁）。 */
+static const struct { char p[4]; int grp; } g_prefGrp[] = {
+    {"ka", 0}, {"kn", 0},
+    {"m1", 1}, {"mi", 1},
+    {"az", 2}, {"a1", 2}, {"69", 2}, {"70", 2},
+    {"ho", 3}, {"h1", 3}, {"h5", 3}, {"48", 3},
+    {"sh", 4}, {"h2", 4},
+    {"ma", 5}, {"my", 5},
+    {"mt", 6}, {"mn", 6},
+    {"nr", 7}, {"nz", 7}, {"35", 7},
+};
+static int GroupOfPrefix(const char *p)
+{
+    int i;
+    if (!p || !p[0] || !p[1]) return -1;
+    for (i = 0; i < (int)(sizeof(g_prefGrp) / sizeof(g_prefGrp[0])); i++)
+        if (g_prefGrp[i].p[0] == p[0] && g_prefGrp[i].p[1] == p[1]) return g_prefGrp[i].grp;
+    return -1;
+}
+
 #define CHARVOL_MAX 24
-static struct { char p[4]; LONG vol; } g_charaVol[CHARVOL_MAX];
+static struct { int grp; LONG vol; } g_charaVol[CHARVOL_MAX];
 static int  g_charaVolN;
 static char g_chanPrefix[4];        /* 引擎最近一次播的语音前缀 */
 static volatile LONG g_chanTick;
@@ -2360,14 +2381,17 @@ static LONG DesiredPzVol(void)
     if (g_pzVolIni) return g_pzVolIni;
     if (ReadVoiceMuted()) return -10000;
     /* 1) 「登場人物別音声」：这句原本的语音 ID 前缀 = 角色，引擎刚给它设过的音量直接复用 */
-    if (g_pzOrigId[0] && g_pzOrigId[1]) {
-        for (i = 0; i < g_charaVolN; i++)
-            if (g_charaVol[i].p[0] == g_pzOrigId[0] && g_charaVol[i].p[1] == g_pzOrigId[1]) {
-                char m4[64];
-                wsprintfA(m4, "chara=%.2s vol=%d", g_pzOrigId, (int)g_charaVol[i].vol);
-                QLog("PZVOLCHARA", (int)g_charaVol[i].vol, m4);
-                return g_charaVol[i].vol;
-            }
+    {
+        int grp = GroupOfPrefix(g_pzOrigId);
+        if (grp >= 0) {
+            for (i = 0; i < g_charaVolN; i++)
+                if (g_charaVol[i].grp == grp) {
+                    char m4[64];
+                    wsprintfA(m4, "chara=%.2s grp=%d vol=%d", g_pzOrigId, grp, (int)g_charaVol[i].vol);
+                    QLog("PZVOLCHARA", (int)g_charaVol[i].vol, m4);
+                    return g_charaVol[i].vol;
+                }
+        }
     }
     pct = ReadVoicePct();
     if (pct >= 0) return PctToDsVol(pct);
@@ -2392,17 +2416,15 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     if (IsVoiceBuf(self)) {
         g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
         if (g_chanPrefix[0] && (GetTickCount() - (DWORD)g_chanTick) < 400) {
-            int i, found = 0;
-            for (i = 0; i < g_charaVolN; i++)
-                if (g_charaVol[i].p[0] == g_chanPrefix[0] && g_charaVol[i].p[1] == g_chanPrefix[1]) {
-                    g_charaVol[i].vol = v; found = 1; break;
+            int grp = GroupOfPrefix(g_chanPrefix), i, found = 0;
+            if (grp >= 0) {
+                for (i = 0; i < g_charaVolN; i++)
+                    if (g_charaVol[i].grp == grp) { g_charaVol[i].vol = v; found = 1; break; }
+                if (!found && g_charaVolN < CHARVOL_MAX) {
+                    g_charaVol[g_charaVolN].grp = grp;
+                    g_charaVol[g_charaVolN].vol = v;
+                    g_charaVolN++;
                 }
-            if (!found && g_charaVolN < CHARVOL_MAX) {
-                g_charaVol[g_charaVolN].p[0] = g_chanPrefix[0];
-                g_charaVol[g_charaVolN].p[1] = g_chanPrefix[1];
-                g_charaVol[g_charaVolN].p[2] = 0;
-                g_charaVol[g_charaVolN].vol = v;
-                g_charaVolN++;
             }
         }
         if (g_verbose) {
