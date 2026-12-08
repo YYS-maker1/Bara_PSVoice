@@ -91,6 +91,7 @@ static int  g_hot3 = VK_F7;                 /* stop */
 static int  g_verbose = 1;
 static int  g_subst = 0;
 static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通道） */
+static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice(CallPV) 0=自己播 */
 static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
 static int  g_btraceN = 0;
 typedef USHORT (WINAPI *PFN_BT2)(ULONG, ULONG, PVOID *, PULONG);
@@ -1242,6 +1243,27 @@ static volatile LONG g_pendEntry = -1;   /* >=0: play from voices.pak */
 static void *GameObj(void);              /* defined next to Replay() below */
 static DWORD ImageSize(HMODULE m);       /* defined in the probe section below */
 
+/* ---- 原生播放的音量跟随 ---------------------------------------------------
+   引擎的音量是"播放前对该缓冲 SetVolume"实现的（脚本 voice 指令那条路径），
+   我们塞通道槽 + PlayChannel 跳过了那一步，所以缓冲停在 0dB：既偏响，滑条也无效。
+   这里记下引擎对它自己语音缓冲设过的音量（= 总音量 x 音声 x 角色修正的结果），
+   等我们自己的缓冲建好时，用同一个值补一次 SetVolume。 */
+#define VOICEBUF_MAX 48
+static void *g_voiceBufs[VOICEBUF_MAX];
+static int   g_voiceBufN;
+static volatile LONG g_lastVoiceVol;
+static int   g_lastVoiceVolOk;
+static volatile LONG g_pzWanted;      /* NativePlay 打过的时间戳 */
+static LONG  g_pzVolIni;              /* ini pzvol=N：强制用这个值（1/100 dB） */
+
+static int IsVoiceBuf(void *self)
+{
+    int i;
+    for (i = 0; i < g_voiceBufN; i++)
+        if (g_voiceBufs[i] == self) return 1;
+    return 0;
+}
+
 /* Native playback: hand the ID to the engine exactly like the script voice
    command does, so the engine loads cdvaw\pz.vpk, owns the DirectSound buffer,
    and the volume/mixer settings apply.  Returns 1 when the engine took it. */
@@ -1258,6 +1280,7 @@ static int NativePlay(int entry)
     slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
     lstrcpynA(slot, pz, CHANID_STRIDE);
     QLog("NATIVE-PLAY", ch, pz);
+    g_pzWanted = (LONG)GetTickCount();
     CallPC(obj, ch);
     return 1;
 }
@@ -1825,6 +1848,7 @@ static void Replay(const char *id, int viaChannel)
         slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
         lstrcpynA(slot, copy, CHANID_STRIDE);
         QLog("NATIVE-PC", ch, copy);
+        g_pzWanted = (LONG)GetTickCount();
         CallPC(obj, ch);
         return;
     }
@@ -1872,7 +1896,7 @@ static DWORD WINAPI Worker(LPVOID param)
         now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
         now3 = (BYTE)(GetAsyncKeyState(g_hot3) >> 15);
         if (now1 && !was1) Replay(g_cfgId, 0);
-        if (now2 && !was2) Replay(g_cfgId, 2);
+        if (now2 && !was2) Replay(g_cfgId, g_f8mode);
         if (now3 && !was3) { StopWave(); QLog("STOP", 0, ""); }
         PumpPlay();
         was1 = now1;
@@ -2027,6 +2051,8 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "native"))     g_native = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "btrace"))     g_btrace = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "f8mode"))     g_f8mode = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "pzvol"))      g_pzVolIni = (LONG)strtol(val, NULL, 0);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
             line = next;
@@ -2248,6 +2274,7 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
+    if (IsVoiceBuf(self)) { g_lastVoiceVol = v; g_lastVoiceVolOk = 1; }
     if (!f) return (HRESULT)0x80004005L;
     return f(self, v);
 }
@@ -2313,8 +2340,23 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
                       (unsigned)fmt[0], (unsigned)fmt[1], (unsigned)fmt[2], (unsigned)fmt[7]);
         else
             wsprintfA(msg, "bytes=%u flags=%X fmt=null", (unsigned)d[2], (unsigned)d[1]);
-        QLog("DSBUF", (int)(INT_PTR)*buf, msg);
+        if (g_probe) QLog("DSBUF", (int)(INT_PTR)*buf, msg);
         PatchBufferVtable(*buf);
+        if (fmt && fmt[1] == 1 && fmt[2] == 22050 && g_voiceBufN < VOICEBUF_MAX)
+            g_voiceBufs[g_voiceBufN++] = *buf;          /* 引擎自己的语音缓冲 */
+        if (fmt && fmt[1] == 1 && g_pzWanted &&
+            (GetTickCount() - (DWORD)g_pzWanted) < 800) {
+            LONG vol = g_pzVolIni ? g_pzVolIni
+                                  : (g_lastVoiceVolOk ? g_lastVoiceVol : 0);
+            PFN_SETLONG sv = (PFN_SETLONG)OrigOf(*buf, 15);
+            if (sv) {
+                char m2[96];
+                wsprintfA(m2, "bytes=%u vol=%d", (unsigned)d[2], (int)vol);
+                QLog("PZVOL", (int)vol, m2);
+                sv(*buf, vol);
+            }
+            g_pzWanted = 0;
+        }
     }
     return hr;
 }
@@ -2332,7 +2374,7 @@ static void PatchDsVtable(void *ds)
     g_realCSB = (PFN_CSB)vt[3];
     vt[3] = (void *)ProbeCSB;
     VirtualProtect(&vt[3], sizeof(void *), old, &old);
-    QLog("PROBE", 3, "IDirectSound::CreateSoundBuffer");
+    if (g_probe) QLog("PROBE", 3, "IDirectSound::CreateSoundBuffer");
 }
 
 static HRESULT WINAPI ProbeDSC8(const GUID *guid, void **ds, void *outer)
@@ -2349,7 +2391,8 @@ static void InstallDsProbe(void)
     IMAGE_NT_HEADERS *nt;
     IMAGE_IMPORT_DESCRIPTOR *imp;
 
-    if (!g_probe || !base) return;
+    if (!g_probe && !g_native) return;   /* native 也要 DS 钩子：给自己的缓冲补音量 */
+    if (!base) return;
     dos = (IMAGE_DOS_HEADER *)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
     nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
