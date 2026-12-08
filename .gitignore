@@ -74,3 +74,6 @@ _dist/packtest/
 /_analysis/re/_snap_*.pkl
 /_analysis/re/_vol_*.bin
 
+
+# 整个 _dist（发版包/构建产物）都不入库
+/_dist/
