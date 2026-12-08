@@ -141,6 +141,10 @@ static char g_seedIds[CHARA_MAX][9];
 static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
 static void *g_prevBuf;             /* 上一条我们播过的缓冲（换句时要停掉） */
+#define MIXBUF_MAX 8
+static void *g_mixBuf[MIXBUF_MAX];
+static int   g_mixN;
+static volatile LONG g_watchTick;   /* 观察窗口起点（我们开播的时刻） */
 typedef HRESULT (__stdcall *PFN_STOP_FWD)(void *);
 static void *OrigOf(void *self, int slot);
 static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
@@ -1510,6 +1514,7 @@ static int NativePlay(int entry)
     lstrcpynA(slot, pz, CHANID_STRIDE);
     QLog("NATIVE-PLAY", ch, pz);
     g_pzWanted = (LONG)GetTickCount();
+    g_watchTick = (LONG)GetTickCount();
     CallPC(obj, ch);
     return 1;
 }
@@ -2084,6 +2089,7 @@ static void Replay(const char *id, int viaChannel)
         QLog("NATIVE-PC", ch, copy);
         SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
         g_pzWanted = (LONG)GetTickCount();
+        g_watchTick = (LONG)GetTickCount();
         CallPC(obj, ch);
         return;
     }
@@ -2726,6 +2732,31 @@ static HRESULT __stdcall ProbeLockM(void *self, DWORD o, DWORD n, void **p1, DWO
     ProbeStack("DSLOCK", (int)n);
     if (!f) return (HRESULT)0x80004005L;
     hr = f(self, o, n, p1, l1, p2, l2, fl);
+    {
+        int mi, isMix = 0;
+        for (mi = 0; mi < g_mixN; mi++) if (g_mixBuf[mi] == self) { isMix = 1; break; }
+        if (isMix && g_watchTick && (GetTickCount() - (DWORD)g_watchTick) < 4000 &&
+            p1 && *p1 && l1 && *l1) {
+            /* 把锁到的混音流前 4096 个样本切成 16 段，记包络 —— 用来看"多出来的声音"
+               到底有没有进混音流、什么时刻进来的 */
+            short *b = (short *)*p1;
+            int blocks = 16, per = 256, k;
+            char env[192];
+            int off = 0;
+            off += wsprintfA(env + off, "%u:", (unsigned)*l1);
+            for (k = 0; k < blocks; k++) {
+                int j;
+                double acc = 0;
+                for (j = 0; j < per; j++) {
+                    double v = (double)b[k * per + j];
+                    acc += v * v;
+                }
+                off += wsprintfA(env + off, " %d", (int)sqrt(acc / per));
+                if (off > 150) break;
+            }
+            QLog("MIX", (int)(GetTickCount() - (DWORD)g_watchTick), env);
+        }
+    }
     if (self == g_ourBuf && p1 && *p1 && l1 && *l1) {
         /* 诊断：看引擎填完之后，缓冲里"我们数据之后"还有没有残留音频 */
         BYTE *b = (BYTE *)*p1;
@@ -2830,6 +2861,8 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
         if (g_probe) QLog("DSBUF", (int)(INT_PTR)*buf, msg);
         if (g_seedGrp >= 0 && (GetTickCount() - (DWORD)g_seedTick) < 800) g_seedBuf = *buf;
         PatchBufferVtable(*buf);
+        if (fmt && fmt[1] == 2 && fmt[2] == 44100 && g_mixN < MIXBUF_MAX)
+            g_mixBuf[g_mixN++] = *buf;                 /* 引擎的 44.1k 立体声混音流 */
         if (fmt && fmt[1] == 1 && fmt[2] == 22050 && g_voiceBufN < VOICEBUF_MAX)
             g_voiceBufs[g_voiceBufN++] = *buf;          /* 引擎自己的语音缓冲 */
         if (fmt && fmt[1] == 1 && g_pzWanted &&
