@@ -95,6 +95,16 @@ static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通�
 static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice(CallPV) 0=自己播 */
 static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
 static int  g_btraceN = 0;
+/* 引擎给它自己语音设的音量，按"语音ID前缀"记（ka/kn/mn/... 同一角色可能有多个前缀）。
+   这样补上去的语音也能跟着「登場人物別音声」走：引擎刚为某角色设过的音量直接复用。 */
+#define CHARVOL_MAX 24
+static struct { char p[4]; LONG vol; } g_charaVol[CHARVOL_MAX];
+static int  g_charaVolN;
+static char g_chanPrefix[4];        /* 引擎最近一次播的语音前缀 */
+static volatile LONG g_chanTick;
+static char g_pzOrigId[16];         /* 我们这次补的那句原本的语音 ID */
+
+
 typedef USHORT (WINAPI *PFN_BT2)(ULONG, ULONG, PVOID *, PULONG);
 static PFN_BT2 g_btFn;
 typedef ULONG_PTR (WINAPI *PFN_TXC)(void);
@@ -398,6 +408,10 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
     SafeCopy(idv, buf, (int)sizeof(idv), (int)sizeof(idv));
 
     if (g_verbose) QLog(idv[0] == '!' || idv[0] == 0 ? "PC-EMPTY" : "PC", ch, idv);
+    if (idv[0] && idv[1]) {
+        g_chanPrefix[0] = idv[0]; g_chanPrefix[1] = idv[1]; g_chanPrefix[2] = 0;
+        g_chanTick = (LONG)GetTickCount();
+    }
 
     if ((idv[0] == '!' || idv[0] == 0) && NextSeq(repl)) {
         QLog("SUBST-PC", ch, repl);
@@ -1257,7 +1271,7 @@ static int   g_lastVoiceVolOk;
 static volatile LONG g_pzWanted;      /* NativePlay 打过的时间戳 */
 static void *g_ourBuf;
 static LONG  g_ourVol;
-static LONG  g_pzVolIni;              /* ini pzvol=N：强制用这个值（1/100 dB） */
+static LONG  g_pzVolIni;
 
 /* 音声滑条百分比（60..100）。链路来自内存取证：
    CGame(RVA 0x1AE554) + 0x364 -> 声音设置对象 -> +0xF8 = 音声(%)
@@ -1393,6 +1407,7 @@ static void PumpPlay(void)
     LeaveCriticalSection(&g_cs);
     g_pendDone = seq;
     if (entry >= 0) {
+        SafeCopy(g_pzOrigId, id, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
         if (g_native && NativePlay((int)entry)) return;
         if (!PlayPakEntry((int)entry)) QLog("AV-NOFILE", (int)entry, id);
     } else if (!PlayFile(path)) {
@@ -1912,6 +1927,7 @@ static void Replay(const char *id, int viaChannel)
         slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
         lstrcpynA(slot, copy, CHANID_STRIDE);
         QLog("NATIVE-PC", ch, copy);
+        SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
         g_pzWanted = (LONG)GetTickCount();
         CallPC(obj, ch);
         return;
@@ -2336,9 +2352,19 @@ static HRESULT __stdcall ProbeSetPos(void *self, DWORD p)
 
 static LONG DesiredPzVol(void)
 {
-    int pct;
+    int pct, i;
     if (g_pzVolIni) return g_pzVolIni;
     if (ReadVoiceMuted()) return -10000;
+    /* 1) 「登場人物別音声」：这句原本的语音 ID 前缀 = 角色，引擎刚给它设过的音量直接复用 */
+    if (g_pzOrigId[0] && g_pzOrigId[1]) {
+        for (i = 0; i < g_charaVolN; i++)
+            if (g_charaVol[i].p[0] == g_pzOrigId[0] && g_charaVol[i].p[1] == g_pzOrigId[1]) {
+                char m4[64];
+                wsprintfA(m4, "chara=%.2s vol=%d", g_pzOrigId, (int)g_charaVol[i].vol);
+                QLog("PZVOLCHARA", (int)g_charaVol[i].vol, m4);
+                return g_charaVol[i].vol;
+            }
+    }
     pct = ReadVoicePct();
     if (pct >= 0) return PctToDsVol(pct);
     if (g_lastVoiceVolOk) return g_lastVoiceVol;
@@ -2360,6 +2386,20 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     }
     if (IsVoiceBuf(self)) {
         g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
+        if (g_chanPrefix[0] && (GetTickCount() - (DWORD)g_chanTick) < 400) {
+            int i, found = 0;
+            for (i = 0; i < g_charaVolN; i++)
+                if (g_charaVol[i].p[0] == g_chanPrefix[0] && g_charaVol[i].p[1] == g_chanPrefix[1]) {
+                    g_charaVol[i].vol = v; found = 1; break;
+                }
+            if (!found && g_charaVolN < CHARVOL_MAX) {
+                g_charaVol[g_charaVolN].p[0] = g_chanPrefix[0];
+                g_charaVol[g_charaVolN].p[1] = g_chanPrefix[1];
+                g_charaVol[g_charaVolN].p[2] = 0;
+                g_charaVol[g_charaVolN].vol = v;
+                g_charaVolN++;
+            }
+        }
         if (g_verbose) {
             char mv[64];
             wsprintfA(mv, "buf=%p pct=%d", self, ReadVoicePct());
