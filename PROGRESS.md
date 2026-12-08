@@ -1,8 +1,73 @@
-# 薔薇ノ木 復刻版 · JPVoice 当前状态（交接用）
+﻿# 薔薇ノ木 復刻版 · JPVoice 当前状态（交接用）
 
-> 最后更新：2026-12-08 深夜。**给下一个对话看的**，先读这一页再动手。
+> 最后更新：2026-12-08 21:20。**给下一个对话看的**：先读这一页的「0. 本轮进展」，再按需翻后面的章节。
 
-## 0. 两条线，别搞混
+## 0. 本轮（2026-12-08 下午~夜）进展速览
+
+**现在能玩的状态**：主目录 `D:\Cyc Rose\Bara_re` 已经是"原生通道版"，用 `StartJP.exe` 启动即可，
+补的 9,292 条语音由**引擎自己**播放（音量/静音/角色音量都跟游戏设置联动）。
+
+### 0.1 已经做完并验证过的
+
+| 项 | 状态 | 关键位置 |
+|---|---|---|
+| 原生通道（引擎播 `cdvaw\pz.vpk`） | ✅ 实测多场景 | `NativePlay()` / `PumpPlay()` in `_jp\jpvoice.c` |
+| 全量语音包 48kHz 9,292 条 / 631MB | ✅ | `_analysis\mkpzvpk.py`（`encode` + `stitch` 两段式）、`_dist\pz48`、`_dist\release` |
+| 响度对齐 | ✅ 统一 -5.3dB（44 对同源样本中位差） | `mkpzvpk.py` 的 `GAIN_DB` |
+| 音声滑条 / 音声静音 / 总音量 | ✅ | `ReadVoicePct()`(+0xF8)、`ReadVoiceMuted()`(+0x108)、`SetVolume` 钩子里改写引擎的写入 |
+| 登场人物別音声 | ✅ 启动/回菜单时静默预热 8 角色 | `SeedOneChara()`、`JPVoice.seed`、`_analysis\gen_seed.py` |
+| 语音 ID → 角色 | ✅ 11,715 条离线表 | `JPVoice.chara`、`_analysis\gen_chara.py` |
+| 换句时停掉上一条 | ✅ | `StopPrevVoice()`；通道参考只认"真实语音"的 `PlayChannel` 调用 |
+| 没有 `voices.pak` 时条目号丢失 → 静音 | ✅ 已修 | `PlayMapped()` 里 `if (g_pakN \|\| g_native)` |
+
+### 0.2 唯一未解：部分句子后面多出一段"引擎自发的声音"
+
+现象：`ha?` / `naa?` / `はしたたしい` 等句子播完后，会跟一小段**听起来像另一个角色**的声音。
+
+已排除（都有证据）：
+
+1. 源文件干净（尾部 400ms RMS 衰减到 0）；
+2. 包内条目与源逐帧一致（差 0 帧），尾部还有 200ms 静音；
+3. 引擎给我们建的缓冲大小 == 声明的 `data` 长度，**两段锁定区末端实测都是静音**（`PZTAIL tailrms=0`）；
+4. 把条目从包里解出来另存 WAV → 人耳确认**没有**多余尾音；
+5. 录屏音轨里切出这三段尾音（`_dist\tail_00433.wav` 等）做相关比对：
+   - 与本句自身任意平移：0.01~0.23；
+   - 与本包 9,292 条任一条目开头/结尾：最高 0.41；
+   - 与原版 PC 包 7,058 条任一条目：>0.5 的 **0 条**。
+   → 结论：**不是任何录音文件，是引擎播放侧产生的**。
+
+**下一步就只有这两件事**（下一轮从这里开始）：
+
+1. **混音流观察要改对**：现在的 `MIX` 观察按"缓冲指针"识别 44.1kHz 混音流，但引擎会**复用缓冲地址**，
+   导致把我们的语音缓冲误判成混音流（日志里 `MIX ... 380496: 0 0 0…` 就是这情况）。
+   → 改成按"创建序号 + 大小/格式快照"识别，并在混音流 `Lock` 时把**整段内容 dump 到文件**
+   （不是只记 16 块包络 —— 2 秒缓冲每秒才锁一次，采样太稀）。
+2. 若混音流里也没有 → 说明这段声音走的是**另一条输出**（引擎自己的静态缓冲），
+   那就把观察点挂到"所有静态缓冲的 Play/Stop"，看我们语音结束后还有谁在 Play。
+
+参考数据：录屏 `C:\Users\Cecil\Videos\Captures\薔薇ノ木ニ薔薇ノ花咲ク_復刻版 2026-12-08 21-04-33.mp4`，
+音轨已抽成 `_dist\rec.wav`（41.92s / 48k 单声道），尾音片段 `_dist\tail_*.wav`。
+
+### 0.3 工具与数据（本轮新增）
+
+- `_analysis\mkpzvpk.py` —— PS2 语音 → `cdvaw\pz.vpk/.vtb`（`test` / `build` / `encode` / `stitch` / `verify`）
+- `_analysis\gen_chara.py` —— 语音 ID → 角色（11,715 条，输出 `JPVoice.chara`）
+- `_analysis\gen_seed.py` / `gen_seed2.py` —— 每角色一条预热语音（输出 `JPVoice.seed`，用的是 `spt\voiceflag.tbl`）
+- `_analysis\dump_last.py` —— 把最近播过的语音从包里解成 WAV（人耳验证用）
+- `_analysis\analyze_tail.py` —— 在录屏音轨里定位我们的语音并切出"之后 600ms"
+- `_analysis\re\_memscan.py` / `_memsnap.py` / `_volslider.py` / `_rtti_vt.py` / `_vt_imports.py` / `_xref_vt.py` / `_dis1.py`
+  —— 跨进程读内存、整进程快照 diff、RTTI/反汇编等逆向工具
+- 音色/角色关键偏移：`CGame(RVA 0x1AE554) + 0x364 → 声音设置对象`，`+0xF8` 音声%、`+0x108` 音声静音
+
+### 0.4 发版包与 git
+
+- 发版包：`_dist\release\`（634MB，含 `使用说明.txt`；`cdvaw\pz.vpk` 631MB）
+- 仓库：分支 `native-channel`，约 50 个提交，仓库本体 ~15MB（`_dist`、内存快照都在 `.gitignore` 里）
+- **⚠ 没有配置远程**：`git remote -v` 为空，推送到 GitHub/Gitee 需要先给仓库地址；
+  并且 **631MB 的语音包不能进 git**（单文件 100MB 限制），要走 Releases/网盘。
+
+---
+## 0.1 两条线，别搞混
 
 | 分支 | 内容 | 状态 |
 |---|---|---|
