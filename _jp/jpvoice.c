@@ -35,6 +35,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <math.h>
 #include <mmsystem.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -1256,6 +1257,45 @@ static int   g_lastVoiceVolOk;
 static volatile LONG g_pzWanted;      /* NativePlay 打过的时间戳 */
 static LONG  g_pzVolIni;              /* ini pzvol=N：强制用这个值（1/100 dB） */
 
+/* 音声滑条百分比（60..100）。链路来自内存取证：
+   CGame(RVA 0x1AE554) + 0x364 -> 声音设置对象 -> +0xF8 = 音声(%)
+   （把「音声」拉到最左/最右各存一次整进程快照，diff 出唯一 100<->60 的字段） */
+#define OFF_SNDCFG   0x364
+#define OFF_VOICEVOL 0xF8
+
+static int ReadVoicePct(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    int pct;
+
+    if (!g_exe) return 100;
+    if (ImageSize(g_exe) <= 0x1AE554 + 4) return 100;
+    cg = *(void **)(base + 0x1AE554);
+    if (!cg) return 100;
+    __try {
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) return 100;
+        pct = *(int *)((BYTE *)snd + OFF_VOICEVOL);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 100;
+    }
+    if (pct < 0 || pct > 100) return 100;
+    return pct;
+}
+
+/* 百分比 -> DirectSound 音量（1/100 dB）：100% = 0，60% 约 -443（-4.4dB） */
+static LONG PctToDsVol(int pct)
+{
+    double amp = pct / 100.0;
+    double db;
+    if (amp >= 1.0) return 0;
+    if (amp <= 0.001) return -10000;
+    db = 2000.0 * log10(amp);
+    if (db < -10000.0) db = -10000.0;
+    return (LONG)db;
+}
+
 static int IsVoiceBuf(void *self)
 {
     int i;
@@ -2346,8 +2386,18 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
             g_voiceBufs[g_voiceBufN++] = *buf;          /* 引擎自己的语音缓冲 */
         if (fmt && fmt[1] == 1 && g_pzWanted &&
             (GetTickCount() - (DWORD)g_pzWanted) < 800) {
-            LONG vol = g_pzVolIni ? g_pzVolIni
-                                  : (g_lastVoiceVolOk ? g_lastVoiceVol : 0);
+            LONG vol;
+            if (g_pzVolIni) {
+                vol = g_pzVolIni;
+            } else {
+                int pct = ReadVoicePct();
+                vol = PctToDsVol(pct);
+                if (pct != 100 && g_verbose) {
+                    char mv[64];
+                    wsprintfA(mv, "pct=%d dsvol=%d", pct, (int)vol);
+                    QLog("PZVOLPCT", pct, mv);
+                }
+            }
             PFN_SETLONG sv = (PFN_SETLONG)OrigOf(*buf, 15);
             if (sv) {
                 char m2[96];
