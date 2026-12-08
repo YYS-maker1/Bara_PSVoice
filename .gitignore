@@ -69,3 +69,8 @@ desktop.ini
 /_analysis/*.zip
 
 _dist/packtest/
+
+# ---- 内存取证快照（几百 MB，纯中间产物） ----
+/_analysis/re/_snap_*.pkl
+/_analysis/re/_vol_*.bin
+
