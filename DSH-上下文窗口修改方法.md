@@ -104,16 +104,54 @@
     离真实上限更远；同理，历史一旦超过约 1M，上游就可能拒绝，靠溢出恢复压一次再重试。
 - 压缩后逐字保留的近期历史预算 = `(W − O) × 16%`。
 - 请求超过真实上限时，DSH 会走溢出恢复（`maxOverflowRetries`，默认 1）：压缩后重试一次。
-- 想要"大窗口但不撞溢出"：保留较大的 `contextWindow`，同时提前压缩，例如：
+- 想要"大窗口但不撞溢出"：保留较大的 `contextWindow`，同时提前压缩。
+
+  **注意：不能写 `- id: compaction-basic`。** profile 补丁按 id 命中**顶层行**；
+  会话实际用的那个 `compaction-basic` 嵌套在 `preset-standard` 声明的
+  `config.plugins[compaction].config` 里，顶层那条（dsh-base 的 host 行）不是
+  会话的压缩服务。嵌套行改不到，只能**覆盖整个 preset 声明**：把官方
+  `presets/standard.patch.yml` 的 `plugins` 列表完整抄下来（19 个插件），只在
+  `compaction-basic` 上加 `config`。
 
   ```yaml
-  - id: compaction-basic
+  - id: preset-standard
+    name: '@deepseek-ai/dsh-agent-preset'
     config:
-      thresholdRatio: 0.45   # 2M × 0.45 ≈ 900K 开始压缩
-      # 5M 想压在同一位置就写 0.18（5M × 0.18 = 900K）；
-      # 再把保留预算显式压小，否则默认 (W−O)×16% ≈ 759K 会紧贴阈值：
-      # retainTokens: 200000
+      id: standard
+      order: 1
+      plugins:
+        # …官方 19 个插件原样抄…
+        - id: compaction
+          name: cordis:group
+          group: true
+          isolate:
+            compaction: true
+            toolResultPruner: true
+          config:
+            - id: compaction-basic
+              name: '@deepseek-ai/dsh-compaction-basic'
+              config:
+                thresholdRatio: 0.18    # 5M × 0.18 = 900K 开始压
+                retainTokens: 200000    # 必须 < 阈值；默认 (5M−256K)×16% ≈ 759K 会贴着阈值
+            - id: command-compact
+              name: '@deepseek-ai/dsh-command-compact'
+            - id: tool-result-pruner
+              name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+              config:
+                thresholdChars: 8192
+                headChars: 4096
+                tailChars: 1024
   ```
+
+  代价与注意：
+
+  - `config` 是整体替换，抄漏插件等于删插件；DSH 升级后官方 preset 的增删不会
+    自动带过来，要重新同步这份拷贝。
+  - 只对**新会话**生效——已存在的会话保留它启动时的插件版本。
+  - 官方字段：`thresholdRatio`（默认 0.8）、`headroomTokens`（65536）、
+    `retainRatio`（0.16，与 `retainTokens` 互斥）、`retainTokens`、
+    `modelPolicies`、`maxTokens`、`compactionRetries`、`maxOverflowRetries`、`auto`。
+  - 回滚：删掉 `preset-standard` 整行，回落官方 0.8 阈值（5M 下即 4,000,000）。
 
 ## 5. 回滚与排错
 
@@ -139,6 +177,28 @@
      （解压 `%USERPROFILE%\.dsh\sessions\<workspace>\session-<id>\session.v4.jsonl.zstd` 后按 §3 的脚本找）；
   2. 投影 `session_projcache\sessions\session-<id>.json` 里 `contextPressure.contextWindow` = `5000000`。
 - 已知副作用：默认压缩触发点随之抬到 4,000,000（见 §4），而真实上限仍是 1,000,000 级别。
-  想让"5M 记账 + 900K 就压"同时成立，加 §4 那段 `compaction-basic` 覆盖（`thresholdRatio: 0.18`）。
+  想让"5M 记账 + 900K 就压"同时成立，见记录三（**不是**写 `- id: compaction-basic`）。
 - 回滚：把两个 `5000000` 改回 `1000000`（或删掉整个 `llm-deepseek` 行，回落适配器默认 1,000,000），下一次请求生效。
+
+### 记录三：5M 记账 + 900K 提前压缩（2026-12-08 晚）
+
+- 需求：5M 记账保留，但压缩点别落在 4M（那已越过上游真实上限），改成 900K。
+- 改动文件：`C:\Users\Cecil\.dsh\profiles\desktop\cordis.patch.yml`
+  （改前备份 `cordis.patch.yml.bak-2026-12-08-5m`）。
+  - `llm-deepseek`：两个模型 `contextWindow: 5000000`（记录二已就位）。
+  - 新增 `preset-standard` 覆盖块：19 个插件原样抄官方 `presets/standard.patch.yml`，
+    只有 `compaction-basic` 多了
+    `thresholdRatio: 0.18` + `retainTokens: 200000`（即 `min(5M×0.18, 5M−256K−65,536)` = 900,000）。
+- 验证（本会话实测，无需重启）：
+  - 解压本会话 `session.v4.jsonl.zstd`（282 帧）后第一条上下文事件：
+    `{"type":"request/context",...,"data":{"provider":"deepseek-official","model":"deepseek-flash","contextWindow":5000000,...}}`
+    —— 请求侧确实按 5M 解析。
+  - 覆盖块本身用 js-yaml（允许 `!!js`）解析通过：顶层 6 行，`preset-standard` 下 19 个插件，
+    `compaction` 的 3 个子行与官方一致，只有 `compaction-basic` 带 config。
+- 生效范围：**新会话**。已存在的会话沿用启动时的插件版本，所以本会话仍是 4M 触发点。
+- 回滚：删掉 `preset-standard` 整块（保留前面 5 行），回落官方 0.8 阈值。
+- 维护提醒：DSH 升级后对比 `presets/standard.patch.yml`（在 `app.asar` 内，
+  `dsh/node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml`），
+  官方加了插件就要同步进这份拷贝，否则新插件在本 profile 里不会挂载。
+
 
