@@ -2,16 +2,29 @@
 
 ## 结论先行
 
-**不用改 `spt` 脚本也能做到。** 依据和细节写在
-[引擎语音机制.md](引擎语音机制.md)，这里只留结论和下一步。
+**不用改 `spt` 脚本也能做到——但老钩子选错了，得重找入口。** 依据和细节写在
+[引擎语音机制.md](引擎语音机制.md)。
 
 - `LoadVoicePack`（RVA `0xFF880`）只是把 ID 的**前两位**当前缀，去 `sprintf("cdvaw\%s.vtb")`，
-  没有任何白名单 → 我们自己放 `cdvaw\pz.vtb` + `pz.vpk`，`pz000001` 就是合法语音。
-- 引擎的 `PlayVoice(this, id)` / `PlayChannel(this, ch)` 入口我们已经知道，DLL 里也有跳板
-  （`CallPV`/`CallPC`，`hooks=1` 时可用，F8 = 原生 `PlayVoice`）。
-- 没配音的台词在引擎里用 `!` 当占位符（日志里的 `PC-EMPTY`）。
-  如果 `PlayChannel` 对没配音的句子也会被调用一次，那么把占位符换成 `pzNNNNNN`
-  就等于"引擎自己播我们的语音"——back log 的 ♪、音量、混音全都自动生效。
+  没有任何白名单 → 理论上我们自己放 `cdvaw\pz.vtb` + `pz.vpk`，`pz000001` 就是合法语音。
+- **但是**（2026-12-08 实测）DLL 里现有的三个钩子（`PlayVoice` 0x29810 / `LoadVoicePack`
+  0xFF880 / `PlayChannel` 0x30AF0）**完全不在每句台词的配音路径上**：
+  实跑 100 多句、其中 71 句 PC 自带配音，三个钩子一次都没响。
+  所以"hook 到 `PlayChannel` 里换 ID"这条路不通。
+- 真正的入口应该是有 log 串 `CScriptVoiceControl::Play %d` 那个类的方法，参数是**整数**
+  （很可能是 spt 字符串池的索引）。release 版把那条 log 删了，所以没有字符串引用。
+- 没配音的台词在数据里用 `!` 当占位符（`nya\scenevoice.xtx` 里大量 `!az000000`），
+  但实测没配音的台词引擎根本不会走配音调用。
+
+## 下一步（二选一）
+
+1. **动态定位（推荐）**：DLL 里加一个 `waveOutWrite` 钩子（引擎的 `CWaveBuffer` 走 waveOut），
+   在第一次听到 PC 自带配音时抓调用栈，直接把引擎的放音函数地址找出来。
+   这一步不需要改脚本、不需要人肉试错，跑一次游戏就有结果。
+2. 静态顺藤摸瓜：包表全局指针 `0x60e590`（计数 `0x60e594`）、`0x522a00`（表内查找）
+   往上找调用者，找 `CScriptVoiceControl::Play`。
+
+拿到入口之后再回到"填 `pzNNNNNN`"的方案（`pz` 包的可行性已经确认过）。
 
 ## 之前查过的死路（不要再走）
 
