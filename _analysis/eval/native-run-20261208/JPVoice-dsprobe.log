@@ -1,0 +1,21 @@
+# JPVoice.log - one line per event: ms<TAB>kind<TAB>arg<TAB>id
+# PV=PlayVoice PC=PlayChannel(real id) PC-EMPTY=placeholder channel
+# LOAD=voice pack hit LOADMISS=missing SUBST=substituted REPLAY=hot key
+0	INIT	0	D:\Cyc Rose\Bara_re-native\JPVoice.ini
+0	CFG	0	id=pz000001 wav=(embedded) hotkey=120 hotkey2=119 hotkey3=118 verbose=1 subst=0 seq=1
+0	STEP	1	loadmap
+0	MAP-OK	28617	D:\Cyc Rose\Bara_re-native\\JPVoice.map
+0	STEP	2	loadidx
+31	IDX-OK	15170	D:\Cyc Rose\Bara_re-native\\JPVoice.idx
+31	STEP	3	loadpak
+31	PAK-OK	9455	D:\Cyc Rose\Bara_re-native\\voices.pak
+31	STEP	4	done
+31	AV-CFG	28617	voice=D:\Cyc Rose\Bara_re-native\\_analysis\ps2_voices ext=ogg minlen=6 window=80 pak=D:\Cyc Rose\Bara_re-nati
+31	HOOKS	0	disabled (hooks=0)
+31	PROBE	5	backtrace-ok
+31	PROBE	4	DirectSoundCreate8
+31	TEXT-OK	0	
+31	SCRIPT-OK	0	
+391	PROBE	3	IDirectSound::CreateSoundBuffer
+391	PROBE	2	IDirectSoundBuffer::Play
+406	PROBE	2	IDirectSoundBuffer::Play

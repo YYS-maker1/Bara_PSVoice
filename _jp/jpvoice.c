@@ -949,6 +949,7 @@ static char g_voiceDir[MAX_PATH];
 static char g_voiceExt[16] = "ogg";
 static int  g_autoVoice = 1;
 static int  g_hooks;                    /* opt-in: the entry hooks are diagnostics only */
+static int  g_probe;                    /* opt-in: log back traces of every waveOutWrite */
 static int  g_minLen = 10;              /* bytes of key needed before playing */
 static int  g_window = 80;              /* how far ahead a line may be */
 static int  g_forcedDry;                /* self test: log instead of play */
@@ -1906,6 +1907,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "pak"))        SafeCopy(g_pakPath, val, MAX_PATH, MAX_PATH);
             else if (TrimCmp(key, "autovoice"))  g_autoVoice = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hooks"))      g_hooks = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "probe"))      g_probe = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "loose"))      g_loose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "minlen"))     g_minLen = (int)strtol(val, NULL, 0);
@@ -1974,6 +1976,209 @@ static DWORD ImageSize(HMODULE m)
     nt = (IMAGE_NT_HEADERS *)(b + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
     return nt->OptionalHeader.SizeOfImage;
+}
+
+/* ------------------------------------------------------------------ */
+/* probe: who calls waveOutWrite (the engine's real audio path)        */
+/* ------------------------------------------------------------------ */
+
+typedef UINT (WINAPI *PFN_WOW)(HWAVEOUT, LPWAVEHDR, UINT);
+typedef USHORT (WINAPI *PFN_BT)(ULONG, ULONG, PVOID *, PULONG);
+static PFN_WOW g_wowReal;
+static PFN_BT  g_bt;
+static int     g_probeN;
+
+static UINT WINAPI ProbeWOW(HWAVEOUT h, LPWAVEHDR hdr, UINT sz)
+{
+    if (g_probe && g_bt && g_probeN < 600) {
+        void *fr[20];
+        USHORT n = g_bt(2, 20, fr, NULL), i;
+        char buf[400];
+        int len = 0, k = 0;
+
+        buf[0] = 0;
+        g_probeN++;
+        for (i = 0; i < n && len < 330; i++) {
+            DWORD_PTR a = (DWORD_PTR)fr[i];
+            DWORD_PTR rva = a - (DWORD_PTR)g_exe;
+            if (a > (DWORD_PTR)g_exe && rva < 0x180000) {
+                len += wsprintfA(buf + len, "%X ", (unsigned)rva);
+                k++;
+            }
+        }
+        if (k) QLog("WOW", (int)(hdr ? (int)hdr->dwBufferLength : 0), buf);
+    }
+    return g_wowReal(h, hdr, sz);
+}
+
+static void InstallProbe(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    IMAGE_DOS_HEADER *dos;
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_IMPORT_DESCRIPTOR *imp;
+    HMODULE ntdll;
+
+    if (!g_probe || !base) return;
+    dos = (IMAGE_DOS_HEADER *)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+
+    ntdll = GetModuleHandleA("ntdll.dll");
+    if (ntdll) g_bt = (PFN_BT)GetProcAddress(ntdll, "RtlCaptureStackBackTrace");
+    QLog("PROBE", 5, g_bt ? "backtrace-ok" : "backtrace-missing");
+
+    imp = (IMAGE_IMPORT_DESCRIPTOR *)(base +
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+    while (imp->Name) {
+        const char *mod = (const char *)(base + imp->Name);
+        if (lstrcmpiA(mod, "WINMM.dll") == 0) {
+            IMAGE_THUNK_DATA *ft = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+            IMAGE_THUNK_DATA *on = imp->OriginalFirstThunk ?
+                (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk) : NULL;
+            for (; ft->u1.Function; ft++, on = on ? on + 1 : NULL) {
+                const char *fname;
+                DWORD old;
+                if (!on || (on->u1.Ordinal & IMAGE_ORDINAL_FLAG)) continue;
+                fname = (const char *)(base + on->u1.AddressOfData + 2);
+                if (lstrcmpiA(fname, "waveOutWrite") != 0) continue;
+                g_wowReal = (PFN_WOW)ft->u1.Function;
+                if (!g_wowReal) break;
+                if (VirtualProtect(ft, sizeof(*ft), PAGE_READWRITE, &old)) {
+                    ft->u1.Function = (ULONG_PTR)ProbeWOW;
+                    VirtualProtect(ft, sizeof(*ft), old, &old);
+                    QLog("PROBE", 1, "waveOutWrite");
+                }
+                break;
+            }
+        }
+        imp++;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* probe: DirectSound is what the engine actually plays through        */
+/* ------------------------------------------------------------------ */
+
+typedef HRESULT (WINAPI *PFN_DSC8)(const GUID *, void **, void *);
+typedef HRESULT (__stdcall *PFN_CSB)(void *, const void *, void **, void *);
+typedef HRESULT (__stdcall *PFN_PLAY)(void *);
+
+static PFN_DSC8 g_realDSC8;
+static PFN_CSB  g_realCSB;
+static PFN_PLAY g_realPlay;
+
+static void ProbeStack(const char *kind, int arg)
+{
+    void *fr[20];
+    char buf[400];
+    int len = 0, k = 0, i;
+    USHORT n;
+
+    if (!g_probe || !g_bt || g_probeN >= 800) return;
+    n = g_bt(2, 20, fr, NULL);
+    buf[0] = 0;
+    g_probeN++;
+    for (i = 0; i < (int)n && len < 330; i++) {
+        DWORD_PTR a = (DWORD_PTR)fr[i];
+        DWORD_PTR rva = a - (DWORD_PTR)g_exe;
+        if (a > (DWORD_PTR)g_exe && rva < 0x180000) {
+            len += wsprintfA(buf + len, "%X ", (unsigned)rva);
+            k++;
+        }
+    }
+    if (k) QLog(kind, arg, buf);
+}
+
+static HRESULT __stdcall ProbePlay(void *self)
+{
+    ProbeStack("DSPLAY", 0);
+    return g_realPlay(self);
+}
+
+static void PatchBufferVtable(void *buf)
+{
+    void **vt;
+    DWORD old;
+
+    if (!buf) return;
+    vt = *(void ***)buf;
+    if (!vt || !vt[12]) return;
+    if (vt[12] == (void *)ProbePlay) return;
+    if (!VirtualProtect(&vt[12], sizeof(void *), PAGE_READWRITE, &old)) return;
+    g_realPlay = (PFN_PLAY)vt[12];
+    vt[12] = (void *)ProbePlay;
+    VirtualProtect(&vt[12], sizeof(void *), old, &old);
+    QLog("PROBE", 2, "IDirectSoundBuffer::Play");
+}
+
+static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void *outer)
+{
+    HRESULT hr = g_realCSB(self, desc, buf, outer);
+    if (SUCCEEDED(hr) && buf && *buf) PatchBufferVtable(*buf);
+    return hr;
+}
+
+static void PatchDsVtable(void *ds)
+{
+    void **vt;
+    DWORD old;
+
+    if (!ds) return;
+    vt = *(void ***)ds;
+    if (!vt || !vt[3]) return;
+    if (vt[3] == (void *)ProbeCSB) return;
+    if (!VirtualProtect(&vt[3], sizeof(void *), PAGE_READWRITE, &old)) return;
+    g_realCSB = (PFN_CSB)vt[3];
+    vt[3] = (void *)ProbeCSB;
+    VirtualProtect(&vt[3], sizeof(void *), old, &old);
+    QLog("PROBE", 3, "IDirectSound::CreateSoundBuffer");
+}
+
+static HRESULT WINAPI ProbeDSC8(const GUID *guid, void **ds, void *outer)
+{
+    HRESULT hr = g_realDSC8(guid, ds, outer);
+    if (SUCCEEDED(hr) && ds && *ds) PatchDsVtable(*ds);
+    return hr;
+}
+
+static void InstallDsProbe(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    IMAGE_DOS_HEADER *dos;
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_IMPORT_DESCRIPTOR *imp;
+
+    if (!g_probe || !base) return;
+    dos = (IMAGE_DOS_HEADER *)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+
+    imp = (IMAGE_IMPORT_DESCRIPTOR *)(base +
+        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+    while (imp->Name) {
+        const char *mod = (const char *)(base + imp->Name);
+        if (lstrcmpiA(mod, "DSOUND.dll") == 0) {
+            IMAGE_THUNK_DATA *ft = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+            IMAGE_THUNK_DATA *on = imp->OriginalFirstThunk ?
+                (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk) : NULL;
+            for (; ft->u1.Function; ft++, on = on ? on + 1 : NULL) {
+                DWORD old;
+                /* DSOUND.dll ordinal 11 == DirectSoundCreate8 */
+                if (!on || !(on->u1.Ordinal & IMAGE_ORDINAL_FLAG)) continue;
+                if ((on->u1.Ordinal & 0xFFFF) != 11) continue;
+                g_realDSC8 = (PFN_DSC8)ft->u1.Function;
+                if (!g_realDSC8) break;
+                if (VirtualProtect(ft, sizeof(*ft), PAGE_READWRITE, &old)) {
+                    ft->u1.Function = (ULONG_PTR)ProbeDSC8;
+                    VirtualProtect(ft, sizeof(*ft), old, &old);
+                    QLog("PROBE", 4, "DirectSoundCreate8");
+                }
+                break;
+            }
+        }
+        imp++;
+    }
 }
 
 static void InstallHooks(void)
@@ -2102,6 +2307,8 @@ static void InitOnce(void)
         return;
     }
     InstallHooks();
+    InstallProbe();
+    InstallDsProbe();
     RegisterTextSink();
     FlushLog();
 

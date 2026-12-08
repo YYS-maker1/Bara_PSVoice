@@ -18,13 +18,21 @@
 
 ## 下一步（二选一）
 
-1. **动态定位（推荐）**：DLL 里加一个 `waveOutWrite` 钩子（引擎的 `CWaveBuffer` 走 waveOut），
-   在第一次听到 PC 自带配音时抓调用栈，直接把引擎的放音函数地址找出来。
-   这一步不需要改脚本、不需要人肉试错，跑一次游戏就有结果。
-2. 静态顺藤摸瓜：包表全局指针 `0x60e590`（计数 `0x60e594`）、`0x522a00`（表内查找）
-   往上找调用者，找 `CScriptVoiceControl::Play`。
+**最新进展（见 `引擎语音机制.md` 第 6.6 节）**：引擎音频栈是 **DirectSound**
+（`DSOUND.dll` 序号 11 = `DirectSoundCreate8`，`WINMM.dll` 里连 waveOut 都没有）。
+DLL 里已加 `probe=1`：IAT 钩 `DirectSoundCreate8` + 补 `CreateSoundBuffer` / `Play` 的 vtable，
+Play 时用 `RtlCaptureStackBackTrace` 打 RVA 栈。
+实测 `backtrace-ok`、钩子都装上了，但**引擎一次都没走补过的 `Play` 槽**
+（它大概把 `lpVtbl->Play` 缓存在自己的结构里了）。
 
-拿到入口之后再回到"填 `pzNNNNNN`"的方案（`pz` 包的可行性已经确认过）。
+接下来：
+
+1. 补 `IDirectSoundBuffer::Lock`/`Unlock`（vtable[11]/[19]）——填数据必经之路，
+   栈里能看到"填充语音"的函数；要按缓冲大小/格式过滤，避开频繁调用。
+2. 记 `DSBUFFERDESC`，先认出哪几个缓冲是"语音"，再单独打桩。
+3. 换思路：追"spt 字符串池下标 → ID 字符串 → (包, 槽位)"这个消费者函数。
+
+拿到入口之后再回到"填 `pzNNNNNN`"的方案（`pz` 包格式已经验证过合法）。
 
 ## 之前查过的死路（不要再走）
 
