@@ -207,6 +207,8 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  input.flash{background:#bbf7d0 !important;border-color:#16a34a !important}
  tr.fillable{cursor:pointer}
  tr.fillable:hover td{background:#f0f7ff}
+ .num.pick{cursor:pointer}
+ .num.pick:hover{background:#1d4ed8;transform:scale(1.12)}
  tr.hit td{box-shadow:inset 0 0 0 2px #f59e0b}
  tr.pshl td, tr.pcsel td{background:#fff59d !important}
  .mini{font-size:11px;padding:0 6px;border-radius:10px;border:1px solid #93b4f8;background:#fff;color:#1e40af;cursor:pointer;font-weight:400}
@@ -284,7 +286,7 @@ function render(){
            '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small>' +
            (s.tag ? '　<b class="tagbadge">编号 ' + s.tag + '*</b>' : '') + '</td></tr>';
     }
-    const num = r.n ? '<span class="num">' + r.n + '</span>' : '<span class="num off">·</span>';
+    const num = r.n ? '<span class="num pick" title="单击：填到刚才那个输入框" onclick="fillToActive(\'' + r.n + '\')">' + r.n + '</span>' : '<span class="num off">·</span>';
     h += '<tr class="' + (r.n ? 'fillable' : 'narr') + '" id="ps-' + r.rec + '"' +
          (r.n ? ' ondblclick="fillToActive(\'' + r.n + '\')" title="双击：填到刚才那个输入框"' : '') +
          '><td>' + num + '</td><td class="txt">' +
