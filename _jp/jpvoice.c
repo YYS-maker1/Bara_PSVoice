@@ -1682,6 +1682,41 @@ static void StopPrevVoice(void)
     g_prevBuf = NULL;
 }
 
+/* 往引擎的通道槽里写 pzNNNNNN 之后，把原来的内容记下来，过一会儿再放回去。
+   槽位是引擎的"请求字段"，PlayChannel 会立刻把 id 拷走并加载语音包；
+   如果长期留着我们写的字符串，万一那块内存还有别的用途（活动写真重放、
+   章节切换时 CGame 被复用/重建），就会变成野指针。 */
+#define SLOT_BAK_MAX 48
+static struct {
+    char *slot;
+    char  old[CHANID_STRIDE];
+    char  put[CHANID_STRIDE];
+    DWORD tick;
+} g_slotBak[4];
+static int g_slotBakN;
+
+static void RestoreSlot(int force)
+{
+    DWORD now = GetTickCount();
+    int i;
+
+    for (i = 0; i < g_slotBakN; i++) {
+        if (!g_slotBak[i].slot) continue;
+        if (!force && (now - g_slotBak[i].tick) < 300) continue;
+        __try {
+            /* 只有内容还是我们写的那串才还原（引擎可能已经改写过槽位） */
+            if (lstrcmpA(g_slotBak[i].slot, g_slotBak[i].put) == 0) {
+                memcpy(g_slotBak[i].slot, g_slotBak[i].old, CHANID_STRIDE);
+                QLog("SLOT-RESTORE", (int)(now - g_slotBak[i].tick), g_slotBak[i].put);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            /* 槽位所在对象已经没了：直接忘掉 */
+        }
+        g_slotBak[i].slot = NULL;
+    }
+    g_slotBakN = 0;
+}
+
 static int NativePlay(int entry)
 {
     void *obj = GameObj();
@@ -1710,6 +1745,13 @@ static int NativePlay(int entry)
     /* obj 是从游戏内存里取的，理论上可能已经是陈旧指针：写槽位和调引擎
        都套 SEH，宁可这一句退回 pak 播放，也不把进程带走 */
     __try {
+        if (g_slotBakN < 4) {
+            int k = g_slotBakN++;
+            g_slotBak[k].slot = slot;
+            memcpy(g_slotBak[k].old, slot, CHANID_STRIDE);
+            lstrcpynA(g_slotBak[k].put, pz, CHANID_STRIDE);
+            g_slotBak[k].tick = GetTickCount();
+        }
         lstrcpynA(slot, pz, CHANID_STRIDE);
         QLog("NATIVE-PLAY", ch, pz);
         g_pzWanted = (LONG)GetTickCount();
@@ -1833,6 +1875,8 @@ static void AutoLine(const char *line)
 
     nl = NormUtf8(line, n, (int)sizeof(n));
     if (nl < 2) return;
+    /* 上次写进通道槽的 pz id，过一会儿就还回去（见 RestoreSlot） */
+    RestoreSlot(0);
 
     now = GetTickCount();
     if (g_lastLine[0] && lstrcmpA(n, g_lastLine) == 0 && (now - g_lastLineTick) < 800)
@@ -2250,6 +2294,17 @@ static void __cdecl JV_OnScript(int chapter)
 {
     if (chapter <= 0) return;
     g_chapterHint = chapter;
+    /* 换章 = 上一场的东西全作废：CGame 可能被重建，通道槽、我们播过的缓冲、
+       预热用的缓冲都可能已经不是同一块内存。这里一律丢掉，别再拿去用。
+       （活动写真里"重放上一章的场面"正是最容易踩到这一点的路径） */
+    if (g_curFile != chapter) {
+        RestoreSlot(1);
+        g_prevBuf = NULL;
+        g_ourBuf = NULL;
+        g_seedBuf = NULL;
+        g_seedGrp = -1;
+        g_gameObj = 0;
+    }
     /* called from inside the game's CreateFileA hook: no lock here, the values
        are plain ints and a torn read would only cost one line */
     if (g_curFile != chapter) {
@@ -2259,6 +2314,12 @@ static void __cdecl JV_OnScript(int chapter)
         g_dryAcc[0] = 0;
     }
     QLog("CHAP", chapter, "");
+    if (g_verbose) {
+        char st[128];
+        wsprintfA(st, "obj=%p prev=%p our=%p seed=%p ch=%d",
+                  (void *)(INT_PTR)g_gameObj, g_prevBuf, g_ourBuf, g_seedBuf, g_lastCh);
+        QLog("CHAP-STATE", chapter, st);
+    }
 }
 
 /* used by the offline self test (JVTest -c <chapter>) */
@@ -2313,8 +2374,20 @@ static void *GameObj(void)
     BYTE *base = (BYTE *)g_exe;
     DWORD img = ImageSize(g_exe);
 
-    if (obj || !g_exe) return obj;
+    if (!g_exe) return NULL;
     if (img <= 0x1AE554 + 4) return NULL;
+
+    /* 缓存的对象每次都要验一遍虚表：换章/回标题/进活动写真时 CGame 会被重建，
+       旧指针指向的内存可能已经被别的对象复用 —— 往里写 9 个字节就是随机崩溃。 */
+    if (obj) {
+        __try {
+            if (*(void **)obj == (void *)(base + 0x168CF0)) return obj;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        QLog("OBJ-STALE", (int)(INT_PTR)obj, "");
+        g_gameObj = 0;
+        obj = NULL;
+    }
 
     slot = (void **)(base + 0x1AE554);
     __try {
