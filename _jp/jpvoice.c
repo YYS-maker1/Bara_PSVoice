@@ -91,6 +91,7 @@ static char g_cfgWav[MAX_PATH] = "";        /* optional external PCM wav */
 static int  g_hot1 = VK_F9;                 /* play patched voice */
 static int  g_hot2 = VK_F8;                 /* try the game's own engine */
 static int  g_hot3 = VK_F7;                 /* stop */
+static int  g_hot4 = VK_F6;                 /* dump sound-config object */
 static int  g_verbose = 1;
 static int  g_subst = 0;
 static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通道） */
@@ -1212,6 +1213,10 @@ static int  g_hookPV = 1, g_hookLP = 1, g_hookPC = 1;
 /* 观察用的 VoiceCmd 钩子：默认关。它们对功能没有任何贡献，
    而且 0x30200 那个函数的前序指令刚好 9 字节，以前按 6 字节打补丁会切坏。 */
 static int  g_vcprobe = 0;
+/* 1 = 每 2 秒把声音设置对象打一行出来（找字段用；平时关） */
+static int  g_cfgWatch = 0;
+/* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停 */
+static int  g_vstop = -1;
 static int  g_minLen = 10;              /* bytes of key needed before playing */
 static int  g_window = 80;              /* how far ahead a line may be */
 static int  g_forcedDry;                /* self test: log instead of play */
@@ -1664,6 +1669,98 @@ static int ReadVoiceMuted(void)
     return flag == 0;          /* 0 = 静音 */
 }
 
+/* 「音声を続ける」：实测在声音配置对象 +0x114 的最低位。
+   设置成「×」(每句停) 时该位为 1；「○」(继续) 时为 0。
+   我们补的台词在剧本里没有 voice 指令，引擎不会替我们停上一句，
+   所以这里自己读这个开关，交给 AutoLine 决定要不要停。 */
+/* raw: 返回 +0x114 的原始值（-1 = 读不到）；按位判断见 StopOnAdvance */
+static int SndCfgRaw114(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    int v;
+
+    if (!base) return -1;
+    __try {
+        cg = *(void **)(base + 0x1AE554);
+        if (!cg) return -1;
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) return -1;
+        v = (int)*(DWORD *)((BYTE *)snd + 0x114);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return v;
+}
+
+static int StopOnAdvance(void)
+{
+    int v;
+    if (g_vstop >= 0) return g_vstop;
+    v = SndCfgRaw114();
+    if (v < 0) return 0;
+    return (v & 1) ? 1 : 0;
+}
+
+/* 把「环境设置」里那个声音配置对象整片打出来。
+   已知字段：+0xF8 = 音声(%)、+0x108 = 音声静音(1=开/0=静音)；
+   其余（尤其是「音声を続ける」）靠前后两次 dump 对比找。 */
+/* 紧凑版：0xC0..0x13F 每 8 个 dword 一行（QLEN=128，一行塞不下 32 个） */
+static void DumpSndCfgLine(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    int off, cnt = 0;
+    char m[96];
+
+    if (!base) return;
+    __try {
+        cg = *(void **)(base + 0x1AE554);
+        if (!cg) { QLog("CFGW", -1, "no cgame"); return; }
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) { QLog("CFGW", -1, "no sndcfg"); return; }
+        m[0] = 0;
+        for (off = 0xC0; off < 0x140; off += 4) {
+            char one[16];
+            wsprintfA(one, "%s%X=%d", cnt ? "," : "", off,
+                      (int)*(DWORD *)((BYTE *)snd + off));
+            lstrcatA(m, one);
+            cnt++;
+            if (cnt == 8) {
+                QLog("CFGW", off, m);
+                m[0] = 0;
+                cnt = 0;
+            }
+        }
+        if (cnt) QLog("CFGW", off, m);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        QLog("CFGW", -2, "fault");
+    }
+}
+
+static void DumpSndCfg(const char *tag)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    int off;
+
+    if (!base) return;
+    __try {
+        cg = *(void **)(base + 0x1AE554);
+        if (!cg) return;
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) { QLog(tag, -1, "no sndcfg"); return; }
+        for (off = 0xC0; off < 0x140; off += 4) {
+            DWORD v = *(DWORD *)((BYTE *)snd + off);
+            char m[64];
+            wsprintfA(m, "off=0x%03X v=0x%08X d=%d", off, v, (int)v);
+            QLog(tag, off, m);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        QLog(tag, -2, "fault");
+    }
+}
+
 /* 百分比 -> DirectSound 音量（1/100 dB）。实测引擎就是线性 dB：
    音声 60% 时它给自己的语音缓冲设 -4000（-40dB），即 (pct-100)*100。 */
 static LONG PctToDsVol(int pct)
@@ -1904,6 +2001,22 @@ static void AutoLine(const char *line)
     now = GetTickCount();
     if (g_lastLine[0] && lstrcmpA(n, g_lastLine) == 0 && (now - g_lastLineTick) < 800)
         return;
+    /* 「音声を続ける」= × 时，出现新的一句就把我们上一句停掉（和原版行为一致）。
+       我们的补丁台词在剧本里没有 voice 指令，引擎不会替我们停。 */
+    {
+        int raw = SndCfgRaw114();
+        int stop = StopOnAdvance();
+        if (g_cfgWatch) {
+            char vm[64];
+            wsprintfA(vm, "raw=%d bit=%d prev=%s stop=%d", raw, raw & 1,
+                      g_prevBuf ? "y" : "n", stop);
+            QLog("VSTOPCHK", raw, vm);
+        }
+        if (g_prevBuf && stop) {
+            StopPrevVoice();
+            QLog("VSTOP", 0, "advance");
+        }
+    }
     lstrcpynA(g_lastLine, n, LINEBUF);
     g_lastLineTick = now;
 
@@ -2492,11 +2605,11 @@ static void Replay(const char *id, int viaChannel)
 
 static DWORD WINAPI Worker(LPVOID param)
 {
-    BYTE was1 = 0, was2 = 0, was3 = 0;
+    BYTE was1 = 0, was2 = 0, was3 = 0, was4 = 0;
     (void)param;
 
     for (;;) {
-        BYTE now1, now2, now3;
+        BYTE now1, now2, now3, now4;
         FlushLog();
         FlushIfQuiet();
         {
@@ -2526,9 +2639,16 @@ static DWORD WINAPI Worker(LPVOID param)
         now1 = (BYTE)(GetAsyncKeyState(g_hot1) >> 15);
         now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
         now3 = (BYTE)(GetAsyncKeyState(g_hot3) >> 15);
+        now4 = (BYTE)(GetAsyncKeyState(g_hot4) >> 15);
         if (now1 && !was1) Replay(g_cfgId, 0);
         if (now2 && !was2) Replay(g_cfgId, g_f8mode);
         if (now3 && !was3) { StopWave(); QLog("STOP", 0, ""); }
+        if (now4 && !was4) { DumpSndCfg("CFGDMP"); QLog("CFGDMP", -3, "done (F6)"); }
+        if (g_cfgWatch) {
+            static DWORD tW;
+            DWORD nw = GetTickCount();
+            if (!tW || nw - tW >= 2000) { tW = nw; DumpSndCfgLine(); }
+        }
         PumpPlay();
         if (g_ourBuf && g_pzDump && g_snapN < 3) {
             DWORD el = GetTickCount() - (DWORD)g_ourTick;
@@ -2542,6 +2662,7 @@ static DWORD WINAPI Worker(LPVOID param)
         was1 = now1;
         was2 = now2;
         was3 = now3;
+        was4 = now4;
         Sleep(40);
     }
     return 0;
@@ -2686,12 +2807,15 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "hooklp"))     g_hookLP = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "hookpc"))     g_hookPC = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vcprobe"))    g_vcprobe = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "loose"))      g_loose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "minlen"))     g_minLen = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "window"))     g_window = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hotkey2"))    g_hot2 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hotkey3"))    g_hot3 = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "hotkey4"))    g_hot4 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hotkey"))     g_hot1 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "verbose"))    g_verbose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
