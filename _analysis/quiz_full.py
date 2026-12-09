@@ -192,6 +192,50 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
         if lo < n < hi:
             pre[key] = [n, 1.0]
             seq.insert(i, (u["no"], n))
+    # 补"单空"：左右都配好了、中间只空出几行，而 PS 编号也正好空出同样几个，
+    # 且文本对得上（≥0.8）→ 直接按顺序填上（1453/1455 之间补 1454 就是这种）。
+    num2key = {r["n"]: qb.norm(r["text"]) for r in ps if r["n"]}
+    for _ in range(4):
+        seq = sorted((int(k), v[0]) for k, v in pre.items())
+        used = {n for _, n in seq}
+        filled = 0
+        for i in range(len(seq) - 1):
+            a, na = seq[i]
+            b, nb = seq[i + 1]
+            if nb - na < 2 or nb - na > 6:
+                continue
+            holes = [x for x in range(a + 1, b)
+                     if str(x) not in pre and units[x]["kind"] in ("line", "psych")]
+            free = [n for n in range(na + 1, nb) if n not in used]
+            if not holes or not free:
+                continue
+            ptr = 0
+            took = []
+            for h in holes:
+                k1 = units[h]["key"]
+                if not k1:
+                    continue
+                best = None
+                for j in range(ptr, len(free)):
+                    k2 = num2key.get(free[j], "")
+                    if not k2:
+                        continue
+                    if k1 == k2 or k1 in k2 or k2 in k1:
+                        best = j
+                        break
+                    if difflib.SequenceMatcher(None, k1, k2).ratio() >= 0.8:
+                        best = j
+                        break
+                if best is None:
+                    continue
+                took.append((h, free[best]))
+                ptr = best + 1
+            for h, n in took:
+                pre[str(h)] = [n, 0.95]
+                used.add(n)
+                filled += 1
+        if not filled:
+            break
     for e in pc:
         e.pop("key", None)
     for s in scenes:
