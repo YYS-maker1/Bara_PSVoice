@@ -83,3 +83,6 @@ _dist/packtest/
 # 运行时日志（几十 MB，不入库）
 /JPVoice.unmatched.tsv
 /JPVoice.log*
+
+# 发布包（600MB+，走 成果归档）
+/发布/
