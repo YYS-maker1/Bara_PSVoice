@@ -206,18 +206,44 @@ static BOOL g_csOk;
 /* tiny helpers                                                        */
 /* ------------------------------------------------------------------ */
 
+/* 引擎在少数入口上会塞非指针值当参数（实测 RVA 0x2FAD0 那次 a1=0x00000002，
+   发生在"写真入手"那段），直接解引用就 AV。先粗筛地址范围，再用 SEH 兜底：
+   钩子只是观察用的，宁可少记一行日志，也不能把游戏带下去。 */
+static int PlausiblePtr(const void *p)
+{
+    SIZE_T v = (SIZE_T)p;
+    return v >= 0x10000 && v < 0x7FFF0000;
+}
+
+static int SafeLen(const char *src, int cap, int scan)
+{
+    volatile int i = 0;
+
+    if (!src || cap < 2 || scan < 1 || !PlausiblePtr(src)) return 0;
+    __try {
+        for (i = 0; i < cap - 1 && i < scan; i++)
+            if (src[i] == 0) break;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return i;
+}
+
 static void SafeCopy(char *dst, const char *src, int cap, int scan)
 {
-    int i = 0;
+    int n;
+
     if (!dst || cap < 1) return;
     dst[0] = 0;
-    if (!src) return;
-    for (; i < cap - 1 && i < scan; i++) {
-        char c = src[i];
-        dst[i] = c;
-        if (c == 0) return;
+    n = SafeLen(src, cap, scan);
+    if (n <= 0) return;
+    __try {
+        memcpy(dst, src, (size_t)n);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        dst[0] = 0;
+        return;
     }
-    dst[i] = 0;
+    dst[n] = 0;
 }
 
 static int SameBytes(const BYTE *a, const BYTE *b, int n)
@@ -417,18 +443,31 @@ static const BYTE sigVC[12] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x30, 0x53, 0x56, 
 static void __cdecl JV_OnVoiceCmd(void *self, void *a1, void *a2)
 {
     char m[160];
-    DWORD *p;
+    char t[160];
+    volatile int ok;
+
     wsprintfA(m, "self=%p a1=%p a2=%p", self, a1, a2);
     QLog("VCMD", 0, m);
-    p = (DWORD *)a1;
-    if (p) {
-        wsprintfA(m, "a1[0]=%X a1[1]=%X a1[2]=%X", p[0], p[1], p[2]);
-        QLog("VCMD-A1", 0, m);
+    if (PlausiblePtr(a1)) {
+        ok = 0;
+        __try {
+            wsprintfA(t, "a1[0]=%X a1[1]=%X a1[2]=%X",
+                      ((DWORD *)a1)[0], ((DWORD *)a1)[1], ((DWORD *)a1)[2]);
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (ok) QLog("VCMD-A1", 0, t);
     }
-    p = (DWORD *)a2;
-    if (p) {
-        wsprintfA(m, "a2[0]=%X a2[1]=%X", p[0], p[1]);
-        QLog("VCMD-A2", 0, m);
+    if (PlausiblePtr(a2)) {
+        ok = 0;
+        __try {
+            wsprintfA(t, "a2[0]=%X a2[1]=%X", ((DWORD *)a2)[0], ((DWORD *)a2)[1]);
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (ok) QLog("VCMD-A2", 0, t);
     }
 }
 
@@ -439,17 +478,31 @@ static const BYTE sigVC2[12] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x60, 0x01, 0x00,
 static void __cdecl JV_OnVoiceCmd2(void *self, void *a1, void *a2)
 {
     char m[160];
+    char t[160];
+    volatile int ok;
+
     wsprintfA(m, "self=%p a1=%p a2=%p", self, a1, a2);
     QLog("VCMD2", 0, m);
-    if (a1) {
-        DWORD *p = (DWORD *)a1;
-        wsprintfA(m, "a1[0]=%X a1[1]=%X a1[2]=%X", p[0], p[1], p[2]);
-        QLog("VCMD2-A1", 0, m);
+    if (PlausiblePtr(a1)) {
+        ok = 0;
+        __try {
+            wsprintfA(t, "a1[0]=%X a1[1]=%X a1[2]=%X",
+                      ((DWORD *)a1)[0], ((DWORD *)a1)[1], ((DWORD *)a1)[2]);
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (ok) QLog("VCMD2-A1", 0, t);
     }
-    if (a2) {
-        DWORD *p = (DWORD *)a2;
-        wsprintfA(m, "a2[0]=%X a2[1]=%X", p[0], p[1]);
-        QLog("VCMD2-A2", 0, m);
+    if (PlausiblePtr(a2)) {
+        ok = 0;
+        __try {
+            wsprintfA(t, "a2[0]=%X a2[1]=%X", ((DWORD *)a2)[0], ((DWORD *)a2)[1]);
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (ok) QLog("VCMD2-A2", 0, t);
     }
 }
 
@@ -1645,6 +1698,12 @@ static int NativePlay(int entry)
         QLog("NATIVE-NOTHIS", 2, dbg);
         return 0;
     }
+    /* 原生播放要借用被拦下来的那个函数的 trampoline：钩子没装上（hooks=0 或者
+       入口特征对不上）时它是空的，直接 call 就会跳到地址 0 */
+    if (!g_trPC) {
+        QLog("NATIVE-NOTR", 0, "");
+        return 0;
+    }
     wsprintfA(pz, "pz%06d", entry);
     ch = (g_lastCh >= 0 && g_lastCh < CHAN_MAX) ? g_lastCh : 0;
     slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
@@ -2267,6 +2326,7 @@ static void Replay(const char *id, int viaChannel)
             return;
         }
         if (ch >= CHAN_MAX) ch = CHAN_MAX - 1;
+        if (!g_trPC) { QLog("NATIVE-NOTR", 0, copy); return; }
         slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
         StopPrevVoice();
         lstrcpynA(slot, copy, CHANID_STRIDE);
@@ -2285,6 +2345,7 @@ static void Replay(const char *id, int viaChannel)
             QLog("NATIVE-NOTHIS", 0, copy);
             return;
         }
+        if (!g_trPV) { QLog("NATIVE-NOTR", 0, copy); return; }
         QLog("NATIVE-PV", (int)(INT_PTR)self, copy);
         CallPV(self, copy);
         return;
@@ -2929,7 +2990,7 @@ static void SeedOneChara(void)
         g_seedGrp = g;
         g_seedTick = (LONG)GetTickCount();
         QLog("CHARASEED-START", g, g_seedIds[g]);
-        CallPC(obj, 0);
+        if (g_trPC) CallPC(obj, 0);
         return;
     }
 }
