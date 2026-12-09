@@ -1219,7 +1219,7 @@ static int  g_vcprobe = 0;
 /* 1 = 每 2 秒把声音设置对象打一行出来（找字段用；平时关） */
 static int  g_cfgWatch = 0;
 /* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停 */
-static int  g_vstop = -1;
+static int  g_vstop = 0;
 /* 1 = 把没配上的字幕追加到 游戏目录\JPVoice.unmatched.tsv（只增不减，排错用） */
 static int  g_unmatched = 0;
 static int  g_minLen = 10;              /* bytes of key needed before playing */
