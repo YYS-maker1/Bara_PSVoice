@@ -190,7 +190,7 @@ def build(ch):
     for si, s in enumerate(slots):
         lo, hi = s["lo"], s["hi"]
         prs = [recs_r for recs_r in recs
-               if abs(recs_r - s["rec"]) <= 220
+               if abs(recs_r - s["rec"]) <= 280
                and lo <= hits.get(recs_r, (10 ** 9, 0))[0] < hi]
         # 同一句文本在本章别处也出现（同一句录了两遍），会同时命中同一个 PC 行 →
         # 只在「落点 + 文本都相同」时去重，留离本场锚点最近的那条；
@@ -206,13 +206,14 @@ def build(ch):
                 best[key] = (r, h[1])
         prs = sorted(v[0] for v in best.values())
         ps_blk = [by_rec[r] for r in prs if by_rec[r][2].strip()]
-        # 用**本场景这批 PS 记录**的落点来收紧 PC 区间：
-        # 左边 PS 是对的，PC 头尾多出来的就是"没被本场任何一句命中"的部分
-        pos = [hits[r][0] for r in prs if r in hits]
+        # 用本场这批 PS 记录里「有语音」的那些的落点收紧 PC 区间
+        pos = [hits[r][0] for r in prs if r in hits and by_rec[r][1]
+               and not by_rec[r][1].startswith("!")]
+        if not pos:
+            pos = [hits[r][0] for r in prs if r in hits]
         if pos:
-            m0, m1 = min(pos), max(pos)
-            lo = max(lo, m0 - 1)
-            hi = min(hi, m1 + 2)
+            lo = max(lo, min(pos) - 1)
+            hi = min(hi, max(pos) + 2)
             if hi <= lo:
                 hi = lo + 1
         pc_blk = units[lo:hi]
@@ -287,3 +288,5 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
