@@ -1,4 +1,4 @@
-"""apply_scene_map.py — 把问卷答案（scene_<章>.tsv）落进 JPVoice.map。
+﻿"""apply_scene_map.py — 把问卷答案（scene_<章>.tsv）落进 JPVoice.map。
 
 规则：
   key   = PC 台词去掉换行/空格/破折号变体后的归一化文本（与现有 map 同一套）
@@ -27,7 +27,7 @@ PUNCT = set("‐—―－")
 
 
 def norm_key(s):
-    s = (s or "").replace("\r\n", "").replace("\n", "").replace("\u3000", "").replace(" ", "")
+    s = (s or "").replace("\r\n", "").replace("\n", "").replace("\u23ce", "").replace("\u3000", "").replace(" ", "")
     return "".join(c for c in s if c not in PUNCT)
 
 
@@ -136,3 +136,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
