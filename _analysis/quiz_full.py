@@ -1,4 +1,4 @@
-﻿"""quiz_full.py — 按「章」出完整剧本问卷：左右两栏都是**整章全文**，不再截窗口。
+"""quiz_full.py — 按「章」出完整剧本问卷：左右两栏都是**整章全文**，不再截窗口。
 
 为什么改：窗口切分只要偏一点，两边就都不全、还会错位。现在把整章 PS 记录和整章 PC 单元
 全部写进 HTML，场景只在两栏里插分隔行 + 高亮，用户能自己上下翻着找。
@@ -350,7 +350,7 @@ function render(){
                    : '<span class="vf">原生语音</span>' + (p.nvid ? ' <span class="sc">' + p.nvid + '</span>' : '');
     }
     const rowCls = isNar ? "narr" : (p.state === "native" ? "nativo" : (p.state === "map" ? "maprow" : ""));
-    h += '<tr class="' + rowCls + '" id="pc-' + p.no + '"><td class="sc">' +
+    h += '<tr class="' + rowCls + '" id="pc-' + p.no + '" ondblclick="jumpPSRow(' + p.no + ')" title="双击：左栏跳到这一行填的编号"><td class="sc">' +
          (p.no + 1) + '</td><td class="txt">' + (p.spk ? '<span class="spk">' + esc(p.spk) + '</span>' : '') +
          esc(p.text.replace(/\n/g, "")) + '</td><td>' + cell + '</td></tr>';
   });
@@ -391,6 +391,18 @@ function fillToActive(num){
   hlPS(num, parseInt(lastInputId.replace("in-", ""), 10));
 }
 function scTag(i){ const s = DATA.scenes[i]; return (s && s.tag) ? s.tag : ""; }
+function jumpPSRow(no){
+  const v = String(ans[no] || "").trim().toUpperCase();
+  if (!v) return;
+  const rec = NUMREC[v];
+  if (rec === undefined) return;
+  const el = document.getElementById("ps-" + rec);
+  if (!el) return;
+  document.querySelectorAll("tr.pshl").forEach(e => e.classList.remove("pshl"));
+  el.classList.add("pshl");
+  el.scrollIntoView({block: "center"});
+  setTimeout(() => el.classList.remove("pshl"), 1800);
+}
 let NUMREC = {};
 function hlPS(v, no){
   document.querySelectorAll("tr.pshl, tr.pcsel").forEach(e => e.classList.remove("pshl", "pcsel"));
