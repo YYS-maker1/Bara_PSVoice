@@ -1,10 +1,13 @@
-﻿"""apply_scene_map.py — 把问卷答案（scene_<章>.tsv）落进 JPVoice.map。
+"""apply_scene_map.py — 把问卷答案（scene_<章>.tsv）落进 JPVoice.map。
 
 规则：
   key   = PC 台词去掉换行/空格/破折号变体后的归一化文本（与现有 map 同一套）
+          注意：只认**台词本身**，问卷里它被分到哪个场景不参与判断。
   每条台词写两个 key：`说话人+正文` 和 `正文`（现有 map 就是这么成对写的）
   play  = 1（= 让引擎播 PS2 语音）；如果同 key 已存在且 play=0（说明 PC 原生有语音），保持不动
   章    = 去掉前导 0（0103 -> 103）
+  重复  = 同一句话在本章出现多次、且各自有不同录音时，写多条同 key 记录；
+          运行时按光标取"当前句之后最近的一条"，场景划分错了也不会串音。
 
 用法:
   python _analysis/apply_scene_map.py 0103 <答案.tsv> --dry    # 只报告
@@ -79,7 +82,6 @@ def main():
 
     upd = add = skip_native = skip_same = skip_dup = 0
     changed = []
-    touched = set()          # 同一 key 在本次答案里出现多次时，以**先出现**的为准
     for r in rows:
         body = norm_key(r["text"])
         if not body or not r["vid"] or not r["rec"]:
@@ -89,39 +91,34 @@ def main():
             keys.append(norm_key(r["spk"] + r["text"]))
         val = "%s\t1\t%s\t%s" % (r["vid"], chcol, r["rec"])
         for k in dict.fromkeys(keys):
-            if k in touched:
-                skip_dup += 1
-                continue
-            touched.add(k)
-            hit = None
-            for i in idx.get(k, []):
-                op = lines[i].split("\t")
-                if len(op) >= 4 and op[3] == chcol:
-                    hit = i
-                    break
-            if hit is None:
-                lines.append("%s\t%s" % (k, val))
-                idx[k].append(len(lines) - 1)
-                add += 1
-                changed.append(("+", k, "", val))
-                continue
-            op = lines[hit].split("\t")
-            if len(op) >= 3 and op[2] == "0":
+            hits = idx.get(k, [])
+            fields = [lines[i].split("\t") for i in hits]
+
+            # PC 原生有语音：这条 key 任何一条是 play=0 就不再动
+            if any(len(f) >= 3 and f[2] == "0" for f in fields):
                 skip_native += 1
                 continue
-            if len(op) >= 2 and op[1] == r["vid"]:
-                # 同一个语音 ID 只是 rec 不同：不折腾，保留原来的（同一段录音，避免把秩序搞乱）
+            # 同一个录音已经挂过（同一句话在别的场景也用它）：不重复写
+            if any(len(f) >= 2 and f[1] == r["vid"] for f in fields):
                 skip_same += 1
                 continue
-            if lines[hit] == "%s\t%s" % (k, val):
-                skip_same += 1
+            # 同一句话在本章第二个位置出现：map 允许多条同 key 记录，
+            # 运行时按光标取"当前句之后最近的一条"，所以这里要**再加一条**，
+            # 不能只留第一处（那会让后半句拿到前半句的录音）。
+            same_pos = [i for i, f in zip(hits, fields)
+                        if len(f) >= 5 and f[3] == chcol and f[4] == r["rec"]]
+            if same_pos:
+                lines[same_pos[0]] = "%s\t%s" % (k, val)
+                upd += 1
+                changed.append(("~", k, "\t".join(fields[hits.index(same_pos[0])][1:]), val))
                 continue
-            lines[hit] = "%s\t%s" % (k, val)
-            upd += 1
-            changed.append(("~", k, "\t".join(op[1:]), val))
+            lines.append("%s\t%s" % (k, val))
+            idx[k].append(len(lines) - 1)
+            add += 1
+            changed.append(("+", k, "", val))
 
-    print("答案行 %d：新增 %d，更新 %d，已相同 %d，跳过(PC 原生有语音) %d，跳过(同 key 重复出现) %d"
-          % (len(rows), add, upd, skip_same, skip_native, skip_dup))
+    print("答案行 %d：新增 %d，更新 %d，已相同 %d，跳过(PC 原生有语音) %d"
+          % (len(rows), add, upd, skip_same, skip_native))
     for op, k, o, v in changed[:12]:
         print("   %s %s\n       %s -> %s" % (op, k[:44], o, v))
     if dry:

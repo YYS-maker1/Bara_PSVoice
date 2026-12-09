@@ -1,4 +1,4 @@
-﻿"""apply_from_quiz.py — 用整章问卷（quiz3/<章>.html）的编号表，把答案 TSV 补成
+"""apply_from_quiz.py — 用整章问卷（quiz3/<章>.html）的编号表，把答案 TSV 补成
 apply_scene_map 需要的格式（带 ps_rec / ps_vid），再交给它写进 JPVoice.map。
 
 问卷导出的 TSV 里 ps_rec/ps_vid 可能是空的（旧版导出的 bug），所以这里按编号反查。
@@ -19,6 +19,11 @@ A = qb.A
 ROOT = qb.ROOT
 
 
+def flat(s):
+    return (s or "").replace("\u23ce", "").replace("\n", "").replace("\r", "") \
+                    .replace("\u3000", "").replace(" ", "")
+
+
 def load_quiz(ch):
     p = os.path.join(A, "quiz3", "%s.html" % ch)
     h = open(p, encoding="utf-8").read()
@@ -35,6 +40,10 @@ def main():
     names = qb.ps_speakers(tab)
     units = qb.pc_units(ch, names)
     nat = qb.native_map(ch, units, tab, loose=True)   # PC 本来就有语音的行
+    nat_by_text = {}
+    for i, nvid in nat.items():
+        if 0 <= i < len(units):
+            nat_by_text.setdefault(flat(units[i]["text"]), nvid)
     raw = open(src, encoding="utf-8").read().split("\n")
     recs, cur = [], None
     for line in raw:
@@ -51,6 +60,7 @@ def main():
     miss = 0
     skip_native = 0
     filled = 0
+    drift = 0
     for line in recs:
         p = line.split("\t")
         if len(p) < 6 or p[0] == "chapter":
@@ -59,23 +69,46 @@ def main():
         if not num:
             continue
         filled += 1
+        # PC 原生语音：先按序号对，序号和台词对不上时按台词文本找
+        # （问卷重排过序号就会漂，不能只信位置）
+        pc_txt = flat(p[4])
+        nv = None
         try:
-            if int(p[3]) - 1 in nat:
-                skip_native += 1
-                continue
+            idx = int(p[3]) - 1
+            if 0 <= idx < len(units) and flat(units[idx]["text"]) == pc_txt:
+                nv = nat.get(idx)
+            else:
+                nv = nat_by_text.get(pc_txt)
         except Exception:
-            pass
+            nv = nat_by_text.get(pc_txt)
+        if nv:
+            skip_native += 1
+            continue
+        # 一条答案的语音，以问卷导出时记下的 ps_rec/ps_vid 为准：那就是用户
+        # 点选时看到的那一句。只有导出没记下来时，才用编号回查问卷页面
+        # （编号可能是整章数字，也可能是分场景的字母编号）。
         r = byn.get(num)
-        if not r:
+        rec, vid, text = (str(r["rec"]), r["vid"], r["text"]) if r else ("", "", "")
+        tsv_rec = p[6].strip() if len(p) > 6 else ""
+        tsv_vid = p[7].strip() if len(p) > 7 else ""
+        tsv_txt = p[8].replace("\u23ce", "").replace("\n", "") if len(p) > 8 else ""
+        if tsv_rec and tsv_vid:
+            if rec and (rec != tsv_rec or vid != tsv_vid):
+                drift += 1
+            rec, vid = tsv_rec, tsv_vid
+            if tsv_txt:
+                text = tsv_txt
+        if not rec or not vid:
             miss += 1
             continue
         row = [p[0], p[1] if len(p) > 1 else "", p[2] if len(p) > 2 else "", p[3], p[4].replace("\u23ce", ""),
-               num, str(r["rec"]), r["vid"], r["text"].replace("\n", "⏎"), "1",
+               num, rec, vid, text.replace("\n", "⏎"), "1",
                p[10] if len(p) > 10 else ""]
         out.append("\t".join(x.replace("\t", " ") for x in row))
     tmp = os.path.join(A, "_apply_%s.tsv" % ch)
     open(tmp, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
-    print("答案 %d 行（填了 %d），跳过原生语音 %d 条，编号查不到 %d 条 → 生成 %s" % (len(recs) - 1, filled, skip_native, miss, os.path.basename(tmp)))
+    print("答案 %d 行（填了 %d），跳过原生语音 %d 条，编号查不到 %d 条，按导出内容纠正 %d 条 → 生成 %s"
+          % (len(recs) - 1, filled, skip_native, miss, drift, os.path.basename(tmp)))
     cmd = [sys.executable, os.path.join(A, "apply_scene_map.py"), ch, tmp]
     if dry:
         cmd.append("--dry")

@@ -1168,6 +1168,55 @@ static int IsStripped(int cp)
     return 0;
 }
 
+/* The engine drops the leading 「……」 run when it draws a line, so the script's
+   「……はっ」 reaches us as 「…はっ」 or 「はっ」 and neither is the map key.  The
+   remake also trimmed the run on some lines and kept it on others, so the two
+   sides can disagree in either direction: never trust the run, compare bodies.
+   A speaker prefix ("要") is kept out of the body but still has to agree when
+   both sides carry one - otherwise 花's line could answer 要's name plate.
+   Sets *outPrefix (bytes before 「) and *outHad (a run was cut); returns the
+   offset of the body. */
+static int LeadRunBody(const char *s, int n, int *outPrefix, int *outHad)
+{
+    const unsigned char *u = (const unsigned char *)s;
+    int i = 0, had = 0, prefix = 0;
+
+    /* find the opening bracket, but only in a short speaker prefix */
+    while (i + 2 < n && !(u[i] == 0xE3 && u[i + 1] == 0x80 &&
+                          (u[i + 2] == 0x8C || u[i + 2] == 0x8E))) {
+        if (i >= 18) break;
+        i++;
+    }
+    if (i + 2 < n && u[i] == 0xE3 && u[i + 1] == 0x80 &&
+        (u[i + 2] == 0x8C || u[i + 2] == 0x8E)) {
+        prefix = i;
+        i += 3;
+    } else {
+        i = 0;                          /* no bracket: run starts the string */
+    }
+
+    for (;;) {
+        int cp, len;
+
+        if (i >= n) break;
+        if (u[i] < 0x80) { cp = u[i]; len = 1; }
+        else if ((u[i] & 0xE0) == 0xC0 && i + 1 < n) {
+            cp = ((u[i] & 0x1F) << 6) | (u[i + 1] & 0x3F); len = 2;
+        } else if ((u[i] & 0xF0) == 0xE0 && i + 2 < n) {
+            cp = ((u[i] & 0x0F) << 12) | ((u[i + 1] & 0x3F) << 6) | (u[i + 2] & 0x3F);
+            len = 3;
+        } else break;
+
+        if (cp != 0x2026 && cp != 0x2015 && cp != 0x2014 && cp != 0x2010 &&
+            cp != 0xFF0D) break;
+        i += len;
+        had = 1;
+    }
+    *outPrefix = prefix;
+    *outHad = had;
+    return i;
+}
+
 /* strip blanks and the punctuation above from a utf-8 string */
 static int NormUtf8(const char *src, char *dst, int cap)
 {
@@ -1278,7 +1327,7 @@ static int LoadMap(void)
     HANDLE h;
     DWORD size, got = 0;
     char *buf, *p, *end;
-    int cap = 32768;
+    int cap = 262144;      /* 29k lines today, and the same line may repeat per scene */
 
     h = CreateFileA(g_mapPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                     NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1410,6 +1459,61 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
             int rec = wild ? 0x40000000 : e->rec;
             if (chosen < 0 || rec < chosenRec) { chosen = i; chosenRec = rec; }
         }
+    }
+    *outEntry = chosen;
+    *outDistinct = distinct;
+    return chosen >= 0;
+}
+
+/* Last-resort scan: compare ignoring the leading ellipsis run.  Used only after
+   every exact pass has failed, so a plain 「はっ」 still prefers its own key. */
+static int ScanStripped(const char *cand, int clen, int mode, int ahead,
+                        int allowWild, int *outEntry, int *outDistinct)
+{
+    int ci, chad, cpre, cbody, i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
+    char ids[12][9];
+
+    *outEntry = -1;
+    *outDistinct = 0;
+    if (clen <= 0) return 0;
+    ci = LeadRunBody(cand, clen, &cpre, &chad);
+    cbody = clen - ci;
+    if (cbody <= 0) return 0;
+
+    for (i = 0; i < g_mapN; i++) {
+        MAPENT *e = &g_map[i];
+        int wild = (e->file < 0);
+        int ki, khad, kpre, kbody, rec;
+
+        if (wild && !allowWild) continue;
+        ki = LeadRunBody(e->key, e->klen, &kpre, &khad);
+        if (!chad && !khad) continue;             /* the exact pass owns this one */
+        /* a name plate that both sides carry has to be the same person */
+        if (cpre > 0 && kpre > 0 &&
+            (cpre != kpre || memcmp(cand, e->key, (size_t)cpre) != 0)) continue;
+        kbody = e->klen - ki;
+        if (kbody != cbody) continue;
+        if (memcmp(e->key + ki, cand + ci, (size_t)cbody) != 0) continue;
+
+        if (!wild && mode >= 1) {
+            if (e->file != g_curFile) continue;
+            if (mode == 1) {
+                if (e->rec <= g_curRec) continue;
+                if (ahead > 0 && e->rec > g_curRec + ahead) continue;
+            } else if (g_curRec >= 0 && e->rec < g_curRec) {
+                /* never rewind: a stripped key exists in every scene, and pulling
+                   the cursor back is what makes the *later* lines go silent */
+                continue;
+            }
+        }
+        if (distinct < 12) {
+            int j, dup = 0;
+            for (j = 0; j < distinct; j++)
+                if (lstrcmpA(ids[j], e->id) == 0) { dup = 1; break; }
+            if (!dup) lstrcpynA(ids[distinct++], e->id, 9);
+        }
+        rec = wild ? 0x40000000 : e->rec;
+        if (chosen < 0 || rec < chosenRec) { chosen = i; chosenRec = rec; }
     }
     *outEntry = chosen;
     *outDistinct = distinct;
@@ -1748,6 +1852,35 @@ static void AutoLine(const char *line)
             AcceptMap(entry);
             return;
         }
+        /* 3a) the engine eats the leading 「……」 run when it draws the line
+               (「……はっ」 comes out as 「…はっ」 or 「はっ」) */
+        for (ahead = 8; ahead <= g_window; ahead *= 10) {
+            int d = 0;
+            if (ScanStripped(n, nl, 1, ahead, 0, &entry, &d) && d == 1) {
+                QLog("ELLIP", ahead, n);
+                AcceptMap(entry);
+                return;
+            }
+        }
+        {
+            const char *q = strstr(n, "「");
+            if (q && q > n && (q - n) <= 18) {
+                int ql = nl - (int)(q - n);
+                for (ahead = 8; ql >= g_minLen && ahead <= g_window; ahead *= 10) {
+                    int d = 0;
+                    if (ScanStripped(q, ql, 1, ahead, 0, &entry, &d) && d == 1) {
+                        QLog("ELLIP", ahead, q);
+                        AcceptMap(entry);
+                        return;
+                    }
+                }
+            }
+        }
+        if (ScanStripped(n, nl, 2, 0, 0, &entry, &distinct) && distinct == 1) {
+            QLog("ELLIP-ANY", 0, n);
+            AcceptMap(entry);
+            return;
+        }
         /* 3b) the extra PSP/PS2 scripts (special, syuki, op...) belong to no PC
                chapter, so they only get a say once this chapter has nothing -
                and only on an exact-length key, otherwise a common line like
@@ -1779,6 +1912,23 @@ static void AutoLine(const char *line)
         if (ScanCand(n, nl, 0, 0, 1, 0, &entry, &d) && d == 1) { AcceptMap(entry); return; }
     }
     if (ScanCand(n, nl, 0, 0, 0, 0, &entry, &distinct) && distinct == 1) { AcceptMap(entry); return; }
+    {
+        const char *q = strstr(n, "「");
+        if (q && (q - n) <= 18) {
+            int ql = nl - (int)(q - n);
+            if (ql >= g_minLen &&
+                ScanStripped(q, ql, 0, 0, 1, &entry, &distinct) && distinct == 1) {
+                QLog("ELLIP-ANY", 0, q);
+                AcceptMap(entry);
+                return;
+            }
+        }
+    }
+    if (ScanStripped(n, nl, 0, 0, 0, &entry, &distinct) && distinct == 1) {
+        QLog("ELLIP-ANY", 0, n);
+        AcceptMap(entry);
+        return;
+    }
 
     /* nothing anywhere: the PC script has lines the PS2 data never had (the
        remake added dialogue), so these have no recording at all */
