@@ -92,7 +92,7 @@ static int  g_hot1 = VK_F9;                 /* play patched voice */
 static int  g_hot2 = VK_F8;                 /* try the game's own engine */
 static int  g_hot3 = VK_F7;                 /* stop */
 static int  g_hot4 = VK_F6;                 /* dump sound-config object */
-static int  g_verbose = 1;
+static int  g_verbose = 0;   /* 默认关：发布版不写日志；排错时 ini 里设 1 */
 static int  g_subst = 0;
 static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通道） */
 static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice(CallPV) 0=自己播 */
@@ -266,6 +266,9 @@ static void QLog(const char *kind, int arg, const char *id)
     char *s;
 
     if (!g_csOk) return;
+    /* 发布版默认 verbose=0：一行日志都不写（连日志文件都不建）。
+       排错时把 JPVoice.ini 的 verbose 改成 1 即可恢复全部记录。 */
+    if (!g_verbose) return;
     EnterCriticalSection(&g_cs);
     h = g_qh;
     if ((ULONG)(h - g_qt) < QCAP) {
@@ -1217,6 +1220,8 @@ static int  g_vcprobe = 0;
 static int  g_cfgWatch = 0;
 /* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停 */
 static int  g_vstop = -1;
+/* 1 = 把没配上的字幕追加到 游戏目录\JPVoice.unmatched.tsv（只增不减，排错用） */
+static int  g_unmatched = 0;
 static int  g_minLen = 10;              /* bytes of key needed before playing */
 static int  g_window = 80;              /* how far ahead a line may be */
 static int  g_forcedDry;                /* self test: log instead of play */
@@ -2018,6 +2023,7 @@ static void LogUnmatched(const char *text)
     int n;
 
     if (!g_dllDir[0] || !text || !text[0]) return;
+    if (!g_unmatched) return;   /* 默认关：别往游戏目录里堆几十 MB 的台词原文 */
     wsprintfA(path, "%s\\JPVoice.unmatched.tsv", g_dllDir);
     h = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                     FILE_ATTRIBUTE_NORMAL, NULL);
@@ -2866,6 +2872,7 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "hotkey4"))    g_hot4 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hotkey"))     g_hot1 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "verbose"))    g_verbose = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "unmatched"))  g_unmatched = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "native"))     g_native = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "btrace"))     g_btrace = (int)strtol(val, NULL, 0);
@@ -3918,20 +3925,22 @@ static void InitOnce(void)
 
     BuildPaths();
 
-    /* truncate the log for this run */
-    h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h != INVALID_HANDLE_VALUE) {
-        static const char head[] =
-            "# JPVoice.log - one line per event: ms<TAB>kind<TAB>arg<TAB>id\r\n"
-            "# PV=PlayVoice PC=PlayChannel(real id) PC-EMPTY=placeholder channel\r\n"
-            "# LOAD=voice pack hit LOADMISS=missing SUBST=substituted REPLAY=hot key\r\n";
-        DWORD w = 0;
-        WriteFile(h, head, (DWORD)(sizeof(head) - 1), &w, NULL);
-        CloseHandle(h);
-    }
-
     ReadConfig();
+
+    /* 只有 verbose=1 才建日志文件：发布版连空日志都不留 */
+    if (g_verbose) {
+        h = CreateFileA(g_logPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            static const char head[] =
+                "# JPVoice.log - one line per event: ms<TAB>kind<TAB>arg<TAB>id\r\n"
+                "# PV=PlayVoice PC=PlayChannel(real id) PC-EMPTY=placeholder channel\r\n"
+                "# LOAD=voice pack hit LOADMISS=missing SUBST=substituted REPLAY=hot key\r\n";
+            DWORD w = 0;
+            WriteFile(h, head, (DWORD)(sizeof(head) - 1), &w, NULL);
+            CloseHandle(h);
+        }
+    }
 
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
     {
