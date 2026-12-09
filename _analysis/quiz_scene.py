@@ -214,6 +214,11 @@ def build(ch):
             if cur is None or abs(r - s["rec"]) < abs(cur[0] - s["rec"]):
                 best[key] = (r, h[1])
         prs = sorted(v[0] for v in best.values())
+        # 头尾若落在"余量区"（严格区间之外）就切掉：那是邻场漏进来的。中间的一句不动。
+        while prs and prs[0] in hits and not (lo <= hits[prs[0]][0] < hi):
+            prs.pop(0)
+        while prs and prs[-1] in hits and not (lo <= hits[prs[-1]][0] < hi):
+            prs.pop()
         ps_blk = [by_rec[r] for r in prs if by_rec[r][2].strip()]
         # 用本场这批 PS 记录里「有语音」的那些的落点收紧 PC 区间
         pos = [hits[r][0] for r in prs if r in hits and by_rec[r][1]
