@@ -1226,7 +1226,8 @@ static int IsStripped(int cp)
    重制版自己也是有的句子留、有的句子删，所以两边谁多谁少都不固定。
    这里把 …/―/—/‐ 的连续段在**两边任意位置**都跳过再逐字节比，只要一侧真有段落
    就算"省略号无关的相等"。名字牌（要「…」）也照常参与比较，天然要求同一个人。 */
-static int EllipEq(const char *a, int alen, const char *b, int blen, int *outHad)
+static int EllipEq(const char *a, int alen, const char *b, int blen, int *outHad,
+                   int prefixOk)
 {
     const unsigned char *pa = (const unsigned char *)a;
     const unsigned char *pb = (const unsigned char *)b;
@@ -1271,7 +1272,10 @@ static int EllipEq(const char *a, int alen, const char *b, int blen, int *outHad
         j++;
     }
     *outHad = had;
-    return i >= alen && j >= blen;
+    if (i >= alen && j >= blen) return 1;
+    /* prefixOk: a display page that stops in the middle of the script line still
+       has to reach it (the engine breaks a line at ⏎ and sends the halves) */
+    return prefixOk && i >= alen && j < blen;
 }
 
 /* strip blanks and the punctuation above from a utf-8 string */
@@ -1525,7 +1529,8 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
 /* Last-resort scan: compare ignoring the …/―/—/‐ runs on both sides.  Used only
    after every exact pass has failed, so a plain 「はっ」 still prefers its own key. */
 static int ScanStripped(const char *cand, int clen, int mode, int ahead,
-                        int allowWild, int *outEntry, int *outDistinct)
+                        int allowWild, int prefixOk,
+                        int *outEntry, int *outDistinct)
 {
     int i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
     char ids[12][9];
@@ -1540,7 +1545,7 @@ static int ScanStripped(const char *cand, int clen, int mode, int ahead,
         int had = 0, rec;
 
         if (wild && !allowWild) continue;
-        if (!EllipEq(cand, clen, e->key, e->klen, &had)) continue;
+        if (!EllipEq(cand, clen, e->key, e->klen, &had, prefixOk)) continue;
         if (!had) continue;                       /* 完全一样：精确匹配那一步已经管了 */
 
         if (!wild && mode >= 1) {
@@ -1782,6 +1787,10 @@ static void AcceptMap(int entry)
     /* trace: which record did this display line pick, and by which key */
     QLog("SEL", e->rec, e->key);
     g_missStreak = 0;
+    /* 这一句已经认领完毕，累积缓冲清空：否则下一屏会拼上"上一句 + 本句"，
+       白白浪费一次匹配（折行台词的后半屏就是这么被判死的） */
+    g_dryAccLen = 0;
+    g_dryAcc[0] = 0;
     if (e->play) PlayMapped(e->id, e->file, e->rec);
     else { if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; } QLog("AV-PC", 0, e->id); }
 }
@@ -1852,6 +1861,15 @@ static void AutoLine(const char *line)
                 AcceptMap(entry);
                 return;
             }
+            /* 引擎把句子中间的「……」也吃了：一条可能拆成两屏的台词，
+               拼接后和 map key 只差这几个点，精确比较永远失败 */
+            if (ScanStripped(cand, clen, 1, ahead, 0, 1, &entry, &d) && d == 1) {
+                memcpy(g_dryAcc, cand, (size_t)clen + 1);
+                g_dryAccLen = clen;
+                QLog("ELLIP", ahead, cand);
+                AcceptMap(entry);
+                return;
+            }
             if (!ScanCand(cand, clen, 1, ahead, 0, 0, &entry, &distinct)) continue;
             if (distinct == 1) {
                 memcpy(g_dryAcc, cand, (size_t)clen + 1);
@@ -1875,6 +1893,11 @@ static void AutoLine(const char *line)
     for (ahead = 8; ahead <= g_window; ahead *= 10) {
         int d = 0;
         if (ScanCand(n, nl, 1, ahead, 1, 0, &entry, &d) && d == 1) { AcceptMap(entry); return; }
+        if (ScanStripped(n, nl, 1, ahead, 0, 1, &entry, &d) && d == 1) {
+            QLog("ELLIP", ahead, n);
+            AcceptMap(entry);
+            return;
+        }
         if (!ScanCand(n, nl, 1, ahead, 0, 0, &entry, &distinct)) continue;
         if (distinct == 1) { AcceptMap(entry); return; }
         break;
@@ -1917,7 +1940,7 @@ static void AutoLine(const char *line)
                (「……はっ」 comes out as 「…はっ」 or 「はっ」) */
         for (ahead = 8; ahead <= g_window; ahead *= 10) {
             int d = 0;
-            if (ScanStripped(n, nl, 1, ahead, 0, &entry, &d) && d == 1) {
+            if (ScanStripped(n, nl, 1, ahead, 0, 0, &entry, &d) && d == 1) {
                 QLog("ELLIP", ahead, n);
                 AcceptMap(entry);
                 return;
@@ -1929,7 +1952,7 @@ static void AutoLine(const char *line)
                 int ql = nl - (int)(q - n);
                 for (ahead = 8; ql >= g_minLen && ahead <= g_window; ahead *= 10) {
                     int d = 0;
-                    if (ScanStripped(q, ql, 1, ahead, 0, &entry, &d) && d == 1) {
+                    if (ScanStripped(q, ql, 1, ahead, 0, 0, &entry, &d) && d == 1) {
                         QLog("ELLIP", ahead, q);
                         AcceptMap(entry);
                         return;
@@ -1937,7 +1960,7 @@ static void AutoLine(const char *line)
                 }
             }
         }
-        if (ScanStripped(n, nl, 2, 0, 0, &entry, &distinct) && distinct == 1) {
+        if (ScanStripped(n, nl, 2, 0, 0, 0, &entry, &distinct) && distinct == 1) {
             QLog("ELLIP-ANY", 0, n);
             AcceptMap(entry);
             return;
@@ -1978,14 +2001,14 @@ static void AutoLine(const char *line)
         if (q && (q - n) <= 18) {
             int ql = nl - (int)(q - n);
             if (ql >= g_minLen &&
-                ScanStripped(q, ql, 0, 0, 1, &entry, &distinct) && distinct == 1) {
+                ScanStripped(q, ql, 0, 0, 1, 0, &entry, &distinct) && distinct == 1) {
                 QLog("ELLIP-ANY", 0, q);
                 AcceptMap(entry);
                 return;
             }
         }
     }
-    if (ScanStripped(n, nl, 0, 0, 0, &entry, &distinct) && distinct == 1) {
+    if (ScanStripped(n, nl, 0, 0, 0, 0, &entry, &distinct) && distinct == 1) {
         QLog("ELLIP-ANY", 0, n);
         AcceptMap(entry);
         return;
