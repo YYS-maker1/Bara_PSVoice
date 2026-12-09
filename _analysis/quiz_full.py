@@ -562,7 +562,7 @@ function exportTSV(){
     }
     if (p.mapped) {
       const v = ans[p.no] || "";
-      const ps = v ? DATA.ps.find(r => r.n === v) : null;
+      const ps = v ? DATA.ps.find(r => String(r.n) === String(v)) : null;
       const st = v && DATA.pre ? DATA.pre[p.no] : null;
       out.push([DATA.chapter, scene, pair, p.no + 1, p.text.replace(/\n/g, "⏎"), v, ps ? ps.rec : "",
                 ps ? ps.vid : "", ps ? ps.text : "", st ? st[1] : "", p.spk || ""].join("\t"));

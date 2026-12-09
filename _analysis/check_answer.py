@@ -43,10 +43,15 @@ def sim(a, b):
 
 
 def load_quiz(ch):
-    p = os.path.join(A, "quiz4", "%s.html" % ch)
+    p = None
+    for sub in ("quiz3", "quiz4"):
+        cand = os.path.join(A, sub, "%s.html" % ch)
+        if os.path.exists(cand):
+            p = cand
+            break
     h = open(p, encoding="utf-8").read()
     d = json.loads(re.search(r"const DATA = (\{.*?\});", h, re.S).group(1))
-    by_num = {r["n"]: r for r in d["ps"] if r.get("n")}
+    by_num = {str(r["n"]): r for r in d["ps"] if r.get("n")}
     scene_of = {}
     for i, sc in enumerate(d["scenes"]):
         for k in range(sc["pc_at"], sc["pc_end"]):
@@ -109,6 +114,8 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
 
 
 
