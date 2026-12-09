@@ -111,6 +111,8 @@ def main():
     open(tmp, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
     print("答案 %d 行（填了 %d），跳过原生语音 %d 条，编号查不到 %d 条，按导出内容纠正 %d 条 → 生成 %s"
           % (len(recs) - 1, filled, skip_native, miss, drift, os.path.basename(tmp)))
+    # 只做"按位置补一条"，不翻动 play=0：问卷里 state=map 的行本来就带预填值，
+    # 用户把它抄一遍不等于那行没有原生语音（0104/0105 等章有几百条这种）。
     cmd = [sys.executable, os.path.join(A, "apply_scene_map.py"), ch, tmp]
     if dry:
         cmd.append("--dry")

@@ -67,6 +67,7 @@ def main():
     ch = sys.argv[1]
     ans_path = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else None
     dry = "--dry" in sys.argv
+    force = "--force" in sys.argv
     if not ans_path:
         print("用法: apply_scene_map.py <章> <答案.tsv> [--dry]")
         return 1
@@ -103,16 +104,24 @@ def main():
             # 只有"本章同一个位置"的原生记录才拦。以前是"本章只要有一条 play=0 就
             # 整句不动"，结果把同一句话在别处的位置也一起压住了（0305 有 22 条：
             # PC404「え？」该配 rec 1016，而 map 里的原生记录在 rec 412，是另一处）。
-            if any(len(f) >= 5 and same_chapter(f) and f[1] == r["vid"] and f[4] == r["rec"]
-                   for f in fields):
+            same = [i for i, f in zip(hits, fields)
+                    if len(f) >= 5 and same_chapter(f) and f[1] == r["vid"] and f[4] == r["rec"]]
+            if same and lines[same[0]].split("\t")[2] != "0":
                 skip_same += 1
                 continue
             same_pos = [i for i, f in zip(hits, fields)
                         if len(f) >= 5 and same_chapter(f) and f[4] == r["rec"]]
             if same_pos:
                 if lines[same_pos[0]].split("\t")[2] == "0":
-                    # 该位置本来就是 PC 原生语音：不覆盖、也不另加
-                    skip_native += 1
+                    if not force:
+                        # 该位置本来是 PC 原生语音：不覆盖、也不另加
+                        skip_native += 1
+                        continue
+                    # 问卷页把这行当成"待填"（页面的原生判定是逐行的），
+                    # 说明 map 里这个 play=0 是错的 —— 按用户填的改成补丁语音
+                    lines[same_pos[0]] = "%s\t%s" % (k, val)
+                    upd += 1
+                    changed.append(("~", k, "\t".join(fields[hits.index(same_pos[0])][1:]), val))
                     continue
                 lines[same_pos[0]] = "%s\t%s" % (k, val)
                 upd += 1
