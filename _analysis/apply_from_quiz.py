@@ -88,7 +88,8 @@ def main():
             continue
         # spt 里有些记录是「\n+旁白（引号被换行切掉了），问卷会把它们当成台词行。
         # 它们不该有语音：填了也只是让旁白冒出一句无关的录音。
-        if p[4].startswith("「\n") and "「" not in p[4][2:]:
+        _pt = p[4].replace("\u23ce", "\n")
+        if _pt.startswith("「\n") and "「" not in _pt[2:]:
             continue
         # 一条答案的语音，以问卷导出时记下的 ps_rec/ps_vid 为准：那就是用户
         # 点选时看到的那一句。只有导出没记下来时，才用编号回查问卷页面
