@@ -1707,12 +1707,19 @@ static int NativePlay(int entry)
     wsprintfA(pz, "pz%06d", entry);
     ch = (g_lastCh >= 0 && g_lastCh < CHAN_MAX) ? g_lastCh : 0;
     slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
-    lstrcpynA(slot, pz, CHANID_STRIDE);
-    QLog("NATIVE-PLAY", ch, pz);
-    g_pzWanted = (LONG)GetTickCount();
-    g_watchTick = (LONG)GetTickCount();
-    g_snapN = 0;
-    CallPC(obj, ch);
+    /* obj 是从游戏内存里取的，理论上可能已经是陈旧指针：写槽位和调引擎
+       都套 SEH，宁可这一句退回 pak 播放，也不把进程带走 */
+    __try {
+        lstrcpynA(slot, pz, CHANID_STRIDE);
+        QLog("NATIVE-PLAY", ch, pz);
+        g_pzWanted = (LONG)GetTickCount();
+        g_watchTick = (LONG)GetTickCount();
+        g_snapN = 0;
+        CallPC(obj, ch);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        QLog("NATIVE-FAULT", ch, pz);
+        return 0;
+    }
     return 1;
 }
 
