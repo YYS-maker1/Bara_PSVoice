@@ -1707,7 +1707,7 @@ static int StopOnAdvance(void)
    其余（尤其是「音声を続ける」）靠前后两次 dump 对比找。 */
 /* 只报告和上一次采样相比变了的 dword：CGame 前 0x800 字节 + 声音配置对象前 0x200。
    用来回答：界面上点一下，到底改了哪块内存。 */
-#define CFG_MAIN_BYTES 0x800
+#define CFG_MAIN_BYTES 0x2000
 #define CFG_SND_BYTES  0x200
 static DWORD g_cfgMainSnap[CFG_MAIN_BYTES / 4];
 static DWORD g_cfgSndSnap[CFG_SND_BYTES / 4];
@@ -1727,6 +1727,8 @@ static void CfgDiffSample(void)
         snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
         for (i = 0; i < CFG_MAIN_BYTES / 4; i++) {
             DWORD v = *(DWORD *)((BYTE *)cg + i * 4);
+            /* 这两个字段每秒都在变（计时/动画），滤掉免得刷屏 */
+            if (i * 4 == 0x270 || i * 4 == 0x2D8) { g_cfgMainSnap[i] = v; continue; }
             if (g_cfgSnapOk && v != g_cfgMainSnap[i]) {
                 wsprintfA(oldw, "%d", (int)g_cfgMainSnap[i]);
                 wsprintfA(m, "MAIN+0x%03X  %s -> %d", i * 4, oldw, (int)v);
