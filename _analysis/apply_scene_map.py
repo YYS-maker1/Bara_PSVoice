@@ -77,8 +77,9 @@ def main():
         idx[line.split("\t")[0]].append(i)
     chcol = str(int(ch))
 
-    upd = add = skip_native = skip_same = 0
+    upd = add = skip_native = skip_same = skip_dup = 0
     changed = []
+    touched = set()          # 同一 key 在本次答案里出现多次时，以**先出现**的为准
     for r in rows:
         body = norm_key(r["text"])
         if not body or not r["vid"] or not r["rec"]:
@@ -88,6 +89,10 @@ def main():
             keys.append(norm_key(r["spk"] + r["text"]))
         val = "%s\t1\t%s\t%s" % (r["vid"], chcol, r["rec"])
         for k in dict.fromkeys(keys):
+            if k in touched:
+                skip_dup += 1
+                continue
+            touched.add(k)
             hit = None
             for i in idx.get(k, []):
                 op = lines[i].split("\t")
@@ -115,8 +120,8 @@ def main():
             upd += 1
             changed.append(("~", k, "\t".join(op[1:]), val))
 
-    print("答案行 %d：新增 %d，更新 %d，已相同 %d，跳过(PC 原生有语音) %d"
-          % (len(rows), add, upd, skip_same, skip_native))
+    print("答案行 %d：新增 %d，更新 %d，已相同 %d，跳过(PC 原生有语音) %d，跳过(同 key 重复出现) %d"
+          % (len(rows), add, upd, skip_same, skip_native, skip_dup))
     for op, k, o, v in changed[:12]:
         print("   %s %s\n       %s -> %s" % (op, k[:44], o, v))
     if dry:
