@@ -116,54 +116,67 @@ def is_open(cur):
     return False
 
 
+def spt_records(path, names):
+    """spt（XOR 0xFF）是按 NUL 分隔的字符串表；按记录整条取出，比"可打印串扫描"完整。"""
+    b = bytes(v ^ 0xFF for v in open(path, "rb").read())
+    out = []
+    for raw in b.split(b"\x00"):
+        if len(raw) < 4:
+            continue
+        s = raw.decode("cp932", "replace")
+        if "\ufffd" in s or not re.search(r"[\u3041-\u309f\u30a0-\u30ff]", s):
+            continue
+        s = s.replace("\r\n", "\n")
+        # 记录开头 1~3 字节的垃圾
+        s = re.sub(r"^[\x20-\x7e\uFF61-\uFF9F]+", "", s).lstrip("\n")
+        if not s:
+            continue
+        head, sep, rest = s.partition("\n")
+        for cut in range(0, 7):
+            if any((head[cut:] or "").startswith(nm) for nm in names):
+                head, s = head[cut:], head[cut:] + sep + rest
+                break
+        lines = s.split("\n")
+        if len(lines) > 1 and 0 < len(lines[0].strip()) <= 2 and not lines[0].strip().startswith(("「", "（", "『")):
+            lines = lines[1:]
+        # 首行不像名字、下一行才是台词 → 首行是垃圾
+        if (len(lines) > 1 and len(lines[0].strip()) <= 8
+                and not lines[0].strip().startswith(("「", "（", "『"))
+                and lines[1].strip()[:1] in ("「", "（", "『")
+                and not any(lines[0].strip() == nm for nm in names)):
+            lines = lines[1:]
+        lines = [l.strip("\u3000 ") for l in lines if l.strip()]
+        s = "\n".join(lines)
+        if not s or not re.search(r"[\u3041-\u309f\u30a0-\u30ff]", s):
+            continue
+        if "＿" in s:          # 后面的段名/事件名区，剧本到此为止
+            break
+        if re.search(r"[0-9]", s):   # 立绘表情 / 语音 id
+            continue
+        out.append(s)
+    return out
+
+
 def pc_units(chapter, names):
-    """把一章的 spt 文本块重建成单元列表。"""
+    """一章的 PC 剧本单元（一条记录 = 一句）。"""
     units = []
-    speaker = None
-    for blk in pc_blocks(os.path.join(SPT, chapter + ".spt")):
-        lines = [x.strip("\u3000 ") for x in blk.split("\r\n")]
-        while lines and not lines[-1]:
-            lines.pop()
-        cur = None
-
-        def flush():
-            nonlocal cur
-            if cur and cur["parts"]:
-                cur["text"] = "".join(cur["parts"])
-                units.append(cur)
-            cur = None
-
-        for ln in lines:
-            if not ln or JUNK_RE.match(ln):
-                continue
-            ln = strip_lead(ln)
-            if not ln:
-                continue
-            # 上一句还开着引号/括号 → 这是它的续行
-            if cur and is_open(cur):
-                cur["parts"].append(ln)
-                continue
-            nm = match_name(ln, names)
-            if nm:
-                flush()
-                speaker = nm
-                continue
-            k = kind_of(ln)
-            if k == "nar":
-                if cur and cur["kind"] == "nar":
-                    cur["parts"].append(ln)
-                else:
-                    flush()
-                    cur = {"kind": "nar", "speaker": None, "parts": [ln]}
-            else:
-                flush()
-                cur = {"kind": k, "speaker": speaker, "parts": [ln]}
-                speaker = None   # 说话人只作用于紧跟的一句，避免整段继承错人
-        flush()
+    for t in spt_records(os.path.join(SPT, chapter + ".spt"), names):
+        lines = [x.strip("\u3000 ") for x in t.split("\n") if x.strip()]
+        if not lines:
+            continue
+        sp = None
+        nm = match_name(lines[0], names)
+        if nm:
+            sp = nm
+            lines = lines[1:]
+        if not lines:
+            continue
+        text = "\n".join(lines)
+        k = kind_of(text)
+        units.append({"kind": k, "speaker": sp, "text": text,
+                      "body": body_of(text), "key": norm(body_of(text))})
     for i, u in enumerate(units):
         u["no"] = i
-        u["body"] = body_of(u["text"])
-        u["key"] = norm(u["body"])
     return units
 
 
