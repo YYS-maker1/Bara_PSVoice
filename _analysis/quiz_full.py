@@ -176,6 +176,7 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  tr.div td{background:#e8eefc;border-top:2px solid #93b4f8;border-bottom:2px solid #93b4f8;font-weight:700;color:#1e40af;position:relative;scroll-margin-top:60px}
  tr.div small{font-weight:400;color:#3b5bab}
  tr.div.cur td{background:#fde68a;border-color:#f59e0b;color:#7c4a03}
+ .tagbadge{background:#1e40af;color:#fff;border-radius:8px;padding:0 7px;font-size:11px}
  .foot{padding:5px 14px;color:#57606a;font-size:12px;background:#fff;border-top:1px solid #dde3ea}
  .kbd{font-family:ui-monospace,Consolas,monospace;background:#eceff3;border-radius:3px;padding:0 3px}
 </style></head><body>
@@ -217,6 +218,15 @@ function save(){ localStorage.setItem(KEY, JSON.stringify(ans)); prog(); }
 function boot(){
   const pre = DATA.pre || {};
   for (const k in pre) if (!(k in ans)) ans[k] = pre[k][0];
+  // 老数据迁移：以前存的是纯数字（本场景 1..n），补上场景字母
+  const tagOf = {};
+  DATA.scenes.forEach(sc => {
+    for (let k = sc.pc_at; k < sc.pc_end && k < DATA.pc.length; k++) tagOf[DATA.pc[k].no] = sc.tag || "";
+  });
+  for (const k in ans) {
+    const v = String(ans[k]).trim();
+    if (/^\d+$/.test(v) && tagOf[k]) ans[k] = tagOf[k] + v;
+  }
   localStorage.setItem(KEY, JSON.stringify(ans));
 }
 function render(){
@@ -226,7 +236,8 @@ function render(){
     if (i in psDiv) {
       const s = DATA.scenes[psDiv[i]];
       h += '<tr class="div" id="dps-'+psDiv[i]+'" ondblclick="syncScroll('+psDiv[i]+')" title="双击：右边跳到同一场景"><td colspan="2">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
-           '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small></td></tr>';
+           '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small>' +
+           (s.tag ? '　<b class="tagbadge">编号 ' + s.tag + '*</b>' : '') + '</td></tr>';
     }
     const num = r.n ? '<span class="num">' + r.n + '</span>' : '<span class="num off">·</span>';
     h += '<tr class="' + (r.n ? '' : 'narr') + '" id="ps-' + r.rec + '"><td>' + num + '</td><td class="txt">' +
@@ -239,7 +250,8 @@ function render(){
     if (i in pcDiv) {
       const s = DATA.scenes[pcDiv[i]];
       h += '<tr class="div" id="dpc-'+pcDiv[i]+'" ondblclick="syncScroll('+pcDiv[i]+')" title="双击：左边跳到同一场景"><td colspan="3">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
-           '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small></td></tr>';
+           '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small>' +
+           (s.tag ? '　<b class="tagbadge">编号 ' + s.tag + '*</b>' : '') + '</td></tr>';
     }
     let cell;
     const isNar = p.kind === "nar";
