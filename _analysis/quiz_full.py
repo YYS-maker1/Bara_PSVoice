@@ -135,21 +135,45 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
     scenes.sort(key=lambda s: (s["pc_at"], s["rec"]))
     for i, s in enumerate(scenes):
         s["pc_end"] = scenes[i + 1]["pc_at"] if i + 1 < len(scenes) else len(units)
-    # 预填：只在各自的 PC 区间 / PS 区间里找
+    # 预填：场景内做单调对齐（Needleman-Wunsch），并把 JPVoice.map 里已知的 ID 当强锚点
     pre = {}
     for s in scenes:
         sub = [r for r in ps if r["n"] and s["ps_at"] is not None
                and s["ps_at"] <= pos[id(r)] < s["ps_end"]]
         sub_ps = [(r["n"], r["spk"], r["text"], r["kind"]) for r in sub]
         sub_pc = [u for u in units if s["pc_at"] <= u["no"] < s["pc_end"]]
-        got = qb.prefill(sub_pc, sub_ps)
-        for k, v in got.items():
-            pre[str(k)] = [v[0], round(v[1], 3)]
-        # 补丁已经配过的：直接用 JPVoice.map 里的语音 ID 反查编号（整章编号是连续的）
+        anchors = {}
         for u in sub_pc:
             mp = mapdict.get(u["key"])
             if mp and mp in vid2n:
+                anchors[u["no"]] = vid2n[mp]
+        got = qb.align(sub_pc, sub_ps, anchors)
+        for k, v in got.items():
+            pre[str(k)] = [v[0], round(v[1], 3)]
+        # DP 没排上的、但补丁里已经有 ID 的，照样按 ID 反查编号补上
+        for u in sub_pc:
+            if u["no"] in got:
+                continue
+            mp = mapdict.get(u["key"])
+            if mp and mp in vid2n:
                 pre[str(u["no"])] = [vid2n[mp], 1.0]
+    # 按对齐结果重排左栏：同一句在 PS 里录了两遍时（如「どうしました？」），
+    # 让第二条落到它真正对应的 PC 位置，而不是两句挤在一起。
+    rev = {}
+    for k, v in pre.items():
+        rev.setdefault(str(v[0]), int(k))
+    new_ps, new_bands = [], []
+    for s in scenes:
+        if s["ps_at"] is None:
+            new_bands.append((None, None))
+            continue
+        chunk = ps[s["ps_at"]:s["ps_end"]]
+        chunk.sort(key=lambda r: (rev.get(str(r["n"]), 10 ** 9) if r["n"] else 10 ** 9, r["rec"]))
+        new_bands.append((len(new_ps), len(new_ps) + len(chunk)))
+        new_ps.extend(chunk)
+    ps = new_ps
+    for s, (a, b) in zip(scenes, new_bands):
+        s["ps_at"], s["ps_end"] = a, b
     for e in pc:
         e.pop("key", None)
     return {"chapter": ch, "ps": ps, "pc": pc, "scenes": scenes, "pre": pre}

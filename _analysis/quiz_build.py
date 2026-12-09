@@ -205,38 +205,8 @@ def native_map(ch, units, tab):
                 break
     anchors.sort()
     out = {a[0]: a[2] for a in anchors}
-    taken = set(out)
-    bounds = [(-1, -1)] + [(a[0], a[1]) for a in anchors] + [(len(units), len(ids))]
-    for (l0, i0), (l1, i1) in zip(bounds, bounds[1:]):
-        gap_ids = [ids[k] for k in range(i0 + 1, i1)]
-        if not gap_ids:
-            continue
-        cand = [u for u in units if l0 < u["no"] < l1
-                and u["kind"] in ("line", "psych") and u["no"] not in taken]
-        if not cand:
-            continue
-        j = 0
-        for vid in gap_ids:
-            texts = [norm(t) for t in ps_text.get(vid, [])]
-            best = None
-            if texts:
-                for c in cand[j:]:
-                    r = max(difflib.SequenceMatcher(None, c["key"], t).ratio() for t in texts)
-                    if r >= 0.55 and (best is None or r > best[0]):
-                        best = (r, c)
-                    if best and r >= 0.95:
-                        break
-            if best:
-                out[best[1]["no"]] = vid
-                taken.add(best[1]["no"])
-                j = cand.index(best[1]) + 1
-            else:
-                while j < len(cand) and cand[j]["no"] in taken:
-                    j += 1
-                if j < len(cand):
-                    out[cand[j]["no"]] = vid
-                    taken.add(cand[j]["no"])
-                    j += 1
+    # 只认"文本完全一致"的锚点。之前还会用「模糊相似 + 按顺序硬塞」补位，
+    # 那会把没有原生语音的行误标成原生，所以取消。
     return out
 
 
@@ -454,6 +424,84 @@ def scene_windows(chapter, scenes, units, tab):
 
 
 # ---------------------------------------------------------------- 预填
+def align(pcs, ps_rows, anchors=None, th=0.5, gap=0.28):
+    """场景内单调对齐（Needleman-Wunsch）。返回 {pc_no: (ps_num, score)}。
+
+    pcs      : PC 单元列表（场景内，按顺序）
+    ps_rows  : [(ps_num, spk, text, kind)]（场景内，按顺序）
+    anchors  : {pc_no: ps_num} 已知的强对应（比如 JPVoice.map 里的 ID 反查结果）
+    """
+    n, m = len(pcs), len(ps_rows)
+    if not n or not m:
+        return {}
+    keys = [norm(b) for _num, _spk, b, _kind in ps_rows]
+    anchor_at = {}
+    if anchors:
+        num2j = {r[0]: j for j, r in enumerate(ps_rows)}
+        for k, num in anchors.items():
+            if num in num2j:
+                anchor_at[k] = num2j[num]
+
+    def score(i, j):
+        u = pcs[i]
+        num, spk, _text, kind = ps_rows[j]
+        if u["no"] in anchor_at and anchor_at[u["no"]] == j:
+            return 1.0
+        k1, k2 = u["key"], keys[j]
+        if len(k1) < 2 or len(k2) < 2:
+            return 0.0
+        if k1 == k2 and len(k1) >= 5:
+            s = 1.0
+        elif len(k1) >= 4 and len(k2) >= 4 and (k1 in k2 or k2 in k1):
+            s = 0.92
+        else:
+            s = difflib.SequenceMatcher(None, k1, k2).ratio()
+        if spk and u["speaker"]:
+            s = s + 0.12 if spk == u["speaker"] else s - 0.22
+        if kind != u["kind"]:
+            s -= 0.18
+        return max(0.0, min(1.0, s))
+
+    S = [[0.0] * m for _ in range(n)]
+    for i in range(n):
+        for j in range(m):
+            S[i][j] = score(i, j)
+
+    NEG = -1e9
+    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
+    bk = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        dp[i][0] = -gap * i
+        bk[i][0] = 1
+    for j in range(1, m + 1):
+        dp[0][j] = -gap * j
+        bk[0][j] = 2
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            best, act = dp[i - 1][j] - gap, 1
+            v = dp[i][j - 1] - gap
+            if v > best:
+                best, act = v, 2
+            if S[i - 1][j - 1] >= th:
+                v = dp[i - 1][j - 1] + S[i - 1][j - 1] - 0.35
+                if v > best:
+                    best, act = v, 3
+            dp[i][j] = best
+            bk[i][j] = act
+    out = {}
+    i, j = n, m
+    while i > 0 and j > 0:
+        act = bk[i][j]
+        if act == 3:
+            out[pcs[i - 1]["no"]] = (ps_rows[j - 1][0], round(S[i - 1][j - 1], 3))
+            i, j = i - 1, j - 1
+        elif act == 1:
+            i -= 1
+        else:
+            j -= 1
+    return out
+
+
 def prefill(scene_units, ps_rows):
     """简单模糊匹配：每条 PC 台词/心理，按顺序在 PS 编号行里找最像的一句（只许往后找）。"""
     pcs = [u for u in scene_units if u["kind"] in ("line", "psych")
