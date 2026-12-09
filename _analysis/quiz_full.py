@@ -174,7 +174,6 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
  tr.hit td{box-shadow:inset 0 0 0 2px #f59e0b}
  tr.pshl td, tr.pcsel td{background:#fff59d !important}
- tr.pshl td{background:#dbeafe !important;box-shadow:inset 3px 0 0 #2563eb}
  .mini{font-size:11px;padding:0 6px;border-radius:10px;border:1px solid #93b4f8;background:#fff;color:#1e40af;cursor:pointer;font-weight:400}
  .mini:hover{background:#e8eefc}
  .vf{font-size:11px;color:#4d7c4d;background:#eef7ee;border:1px solid #cfe3cf;border-radius:8px;padding:0 5px}
