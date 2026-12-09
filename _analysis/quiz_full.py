@@ -323,18 +323,6 @@ function doFind(step){
   if (el) el.scrollIntoView({block: "center"});
   const r = DATA.ps[i];
   info.textContent = (findIdx + 1) + "/" + findHits.length + (r.n ? "　编号 " + r.n : "");
-  // 右边跟着跳到引用了这条编号的 PC 行
-  if (r.n) {
-    for (const p of DATA.pc) {
-      if (!p.mapped) continue;
-      const v = ans[p.no] || (DATA.pre[p.no] && DATA.pre[p.no][0]);
-      if (v === r.n) {
-        const pel = document.getElementById("pc-" + p.no);
-        if (pel) pel.scrollIntoView({block: "center"});
-        break;
-      }
-    }
-  }
 }
 function syncScroll(i){
   i = parseInt(i, 10) || 0;
