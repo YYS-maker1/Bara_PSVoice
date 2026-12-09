@@ -214,6 +214,13 @@ def build(ch):
             if cur is None or abs(r - s["rec"]) < abs(cur[0] - s["rec"]):
                 best[key] = (r, h[1])
         prs = sorted(v[0] for v in best.values())
+        # 左栏按"落点"排序（= PC 顺序），这样和右栏从同一处开始，而不是按 rec 排
+        def rank(r):
+            if r in hits:
+                return (hits[r][0], r)
+            prev = [hits[x][0] for x in prs if x < r and x in hits]
+            return (prev[-1] + 0.5 if prev else 10 ** 9, r)
+        prs.sort(key=rank)
         # 头尾若落在"余量区"（严格区间之外）就切掉：那是邻场漏进来的。中间的一句不动。
         while prs and prs[0] in hits and not (lo <= hits[prs[0]][0] < hi):
             prs.pop(0)
