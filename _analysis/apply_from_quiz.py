@@ -39,7 +39,9 @@ def main():
     tab = qb.ps_records()
     names = qb.ps_speakers(tab)
     units = qb.pc_units(ch, names)
-    nat = qb.native_map(ch, units, tab, loose=True)   # PC 本来就有语音的行
+    # 与问卷页保持一致：问卷用的是**严格**原生判定（quiz_full.py 里没加 loose），
+    # 这里用 loose 会多判出一批"原生"，把用户明明填了的行丢掉。
+    nat = qb.native_map(ch, units, tab)
     nat_by_text = {}
     for i, nvid in nat.items():
         if 0 <= i < len(units):
