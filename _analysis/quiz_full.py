@@ -100,6 +100,24 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
     pos = {id(r): i for i, r in enumerate(ps)}
     vid2n = {r["vid"]: r["n"] for r in ps if r["n"] and r["vid"]}
 
+    # 第一遍：全章范围内"文本完全相同"的直接配上（不受场景块的限制）。
+    # 这一遍能盖住绝大多数"一眼就能看出来"的行，DP 只补剩下的。
+    pre = {}
+    bykey = collections.defaultdict(list)
+    for r in ps:
+        if r["n"]:
+            bykey[qb.norm(r["text"])].append(r)
+    taken_n = set()
+    for u in units:
+        if u["kind"] not in ("line", "psych") or not u["key"]:
+            continue
+        for r in bykey.get(u["key"], ()):
+            if r["n"] in taken_n:
+                continue
+            pre[str(u["no"])] = [r["n"], 1.0]
+            taken_n.add(r["n"])
+            break
+
     nat = qb.native_map(ch, units, tab)
     mapdict = {}
     for line in open(os.path.join(qb.ROOT, "JPVoice.map"), encoding="utf-8"):
@@ -142,8 +160,7 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
     scenes.sort(key=lambda s: (s["pc_at"], s["rec"]))
     for i, s in enumerate(scenes):
         s["pc_end"] = scenes[i + 1]["pc_at"] if i + 1 < len(scenes) else len(units)
-    # 预填：场景内做单调对齐（Needleman-Wunsch），并把 JPVoice.map 里已知的 ID 当强锚点
-    pre = {}
+    # 预填（第二遍）：场景内做单调对齐（Needleman-Wunsch），补第一遍没盖住的
     for s in scenes:
         sub = [r for r in ps if r["n"] and s["ps_at"] is not None
                and s["ps_at"] <= pos[id(r)] < s["ps_end"]]
@@ -156,10 +173,11 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
                 anchors[u["no"]] = vid2n[mp]
         got = qb.align(sub_pc, sub_ps, anchors)
         for k, v in got.items():
-            pre[str(k)] = [v[0], round(v[1], 3)]
+            if str(k) not in pre:          # 第一遍（文本完全相同）的优先级更高
+                pre[str(k)] = [v[0], round(v[1], 3)]
         # DP 没排上的、但补丁里已经有 ID 的，照样按 ID 反查编号补上
         for u in sub_pc:
-            if u["no"] in got:
+            if u["no"] in got or str(u["no"]) in pre:
                 continue
             mp = mapdict.get(u["key"])
             if mp and mp in vid2n:
