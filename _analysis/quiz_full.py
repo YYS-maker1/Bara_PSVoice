@@ -167,7 +167,10 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  .sc{font-size:11px;color:#8a949f}
  tr.narr td{color:#9aa4ae;background:#fcfcfd}
  tr.narr .txt{font-size:12.5px}
- tr.voiced td{color:#6b7f6b;background:#f7faf7}
+ tr.nativo td{color:#5b7a5b;background:#f2faf2}
+ tr.nativo .spk{color:#6f8f6f}
+ tr.maprow td{background:#fffbeb}
+ input.mapped{background:#fef3c7;border-color:#f59e0b}
  .vf{font-size:11px;color:#4d7c4d;background:#eef7ee;border:1px solid #cfe3cf;border-radius:8px;padding:0 5px}
  tr.div td{background:#e8eefc;border-top:2px solid #93b4f8;border-bottom:2px solid #93b4f8;font-weight:700;color:#1e40af;position:relative;scroll-margin-top:60px}
  tr.div small{font-weight:400;color:#3b5bab}
@@ -238,17 +241,20 @@ function render(){
            '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small></td></tr>';
     }
     let cell;
+    const isNar = p.kind === "nar";
     if (p.mapped) {
       const v = ans[p.no];
       const st = DATA.pre && DATA.pre[p.no];
-      const cls = (v === undefined || v === "") ? "" : (st && st[1] >= 0.9 ? "ok" : "weak");
-      cell = '<input id="in-' + p.no + '" type="number" min="1" value="' + (v || '') + '" class="' + cls +
+      const cls = (p.state === "map") ? "mapped" : ((v === undefined || v === "") ? "" : (st && st[1] >= 0.9 ? "ok" : "weak"));
+      cell = '<input id="in-' + p.no + '" type="text" value="' + (v || '') + '" class="' + cls +
              '" oninput="setv(' + p.no + ',this.value)">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
-      cell = p.voiced ? '<span class="vf">已有语音</span>' : '<span class="sc">（叙述）</span>';
+      cell = isNar ? '<span class="sc">（叙述）</span>'
+                   : '<span class="vf">原生语音</span>' + (p.nvid ? ' <span class="sc">' + p.nvid + '</span>' : '');
     }
-    h += '<tr class="' + (p.mapped ? '' : (p.voiced ? 'voiced' : 'narr')) + '" id="pc-' + p.no + '"><td class="sc">' +
+    const rowCls = isNar ? "narr" : (p.state === "native" ? "nativo" : (p.state === "map" ? "maprow" : ""));
+    h += '<tr class="' + rowCls + '" id="pc-' + p.no + '"><td class="sc">' +
          (p.no + 1) + '</td><td class="txt">' + (p.spk ? '<span class="spk">' + esc(p.spk) + '</span>' : '') +
          esc(p.text) + '</td><td>' + cell + '</td></tr>';
   });
@@ -259,7 +265,8 @@ function render(){
     '<option value="' + i + '">' + (i + 1) + '. ' + esc(s.title) + '　' + esc(s.pair) + '</option>').join("");
 }
 function setv(no, v){
-  if (v === "") delete ans[no]; else ans[no] = parseInt(v, 10);
+  v = (v || "").trim().toUpperCase();
+  if (v === "") delete ans[no]; else ans[no] = v;
   const inp = document.getElementById("in-" + no);
   if (inp) {
     const st = DATA.pre && DATA.pre[no];
@@ -337,7 +344,7 @@ def write_tsv(ch, data):
     """对齐记录：一行一个 PC 台词/心理，带上目前配到的 PS 记录（rec + 语音 ID）。"""
     by_num = {r["n"]: r for r in data["ps"] if r["n"]}
     div = {s["pc_at"]: s for s in data["scenes"]}
-    out = ["chapter\tscene\tpair\tpc_no\tpc_kind\tpc_speaker\tpc_text\tpc_voiced"
+    out = ["chapter\tscene\tpair\tpc_no\tpc_kind\tpc_speaker\tpc_text\tpc_state\tnative_vid"
            "\tps_num\tps_rec\tps_vid\tps_speaker\tps_text\tscore"]
     cur = ("", "")
     for i, p in enumerate(data["pc"]):
@@ -350,7 +357,8 @@ def write_tsv(ch, data):
         r = by_num.get(num) or {}
         out.append("\t".join(str(x).replace("\t", " ") for x in [
             ch, cur[0], cur[1], p["no"] + 1, p["kind"], p["spk"],
-            p["text"].replace("\n", "⏎"), "1" if p["voiced"] else "0",
+            p["text"].replace("\n", "⏎"),
+            p.get("state", "native" if p.get("voiced") else "todo"), p.get("nvid", ""),
             num or "", r.get("rec", ""), r.get("vid", ""), r.get("spk", "") or "",
             (r.get("text") or "").replace("\n", "⏎"), pre[1] if pre else ""]))
     os.makedirs(os.path.join(A, "align"), exist_ok=True)

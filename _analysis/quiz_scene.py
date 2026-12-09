@@ -11,7 +11,9 @@
 输出: _analysis/quiz4/<章>.html + _analysis/align/<章>.tsv
 """
 import collections
+import difflib
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +21,74 @@ import quiz_build as qb
 import quiz_full as qf
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+VID = re.compile(rb"[a-z]{2}[0-9]{6}")
+
+
+def spt_ids(ch):
+    b = bytes(v ^ 0xFF for v in open(os.path.join(qb.SPT, ch + ".spt"), "rb").read())
+    return [m.group().decode() for m in VID.finditer(b)]
+
+
+def native_map(ch, units, tab):
+    """spt 里的语音 ID 序列 → PC 行号。返回 {line_no: vid}。
+
+    先用「ID ↔ PS 文本 ↔ PC 行」的完全相同当锚点（实测单调、无逆序），
+    再在相邻锚点之间用模糊匹配把剩下的 ID 分配掉；实在分不掉的按顺序补。
+    """
+    ids = spt_ids(ch)
+    ps_text = {}
+    for rec, vid, text in tab.get(ch, []):
+        if vid:
+            ps_text.setdefault(vid, []).append(qb.ps_info(text)[1])
+    idx = collections.defaultdict(list)
+    for u in units:
+        if u["kind"] in ("line", "psych") and u["key"]:
+            idx[u["key"]].append(u["no"])
+    anchors = []
+    for i, vid in enumerate(ids):
+        for t in ps_text.get(vid, []):
+            k = qb.norm(t)
+            if len(k) >= 6 and len(idx.get(k, [])) == 1:
+                anchors.append((idx[k][0], i, vid))
+                break
+    anchors.sort()
+    out = {a[0]: a[2] for a in anchors}
+    taken = set(out)
+
+    bounds = [(-1, -1)] + [(a[0], a[1]) for a in anchors] + [(len(units), len(ids))]
+    for (l0, i0), (l1, i1) in zip(bounds, bounds[1:]):
+        gap_ids = [ids[k] for k in range(i0 + 1, i1)]
+        if not gap_ids:
+            continue
+        cand = [u for u in units if l0 < u["no"] < l1
+                and u["kind"] in ("line", "psych") and u["no"] not in taken]
+        if not cand:
+            continue
+        j = 0
+        for vid in gap_ids:
+            texts = [qb.norm(t) for t in ps_text.get(vid, [])]
+            best = None
+            if texts:
+                for c in cand[j:]:
+                    r = max(difflib.SequenceMatcher(None, c["key"], t).ratio() for t in texts)
+                    if r >= 0.55 and (best is None or r > best[0]):
+                        best = (r, c)
+                    if best and r >= 0.95:
+                        break
+            if best:
+                out[best[1]["no"]] = vid
+                taken.add(best[1]["no"])
+                j = cand.index(best[1]) + 1
+            else:
+                # 没有 PS 文本（复刻版自己加的录音）：按顺序落到下一个空行上
+                while j < len(cand) and cand[j]["no"] in taken:
+                    j += 1
+                if j < len(cand):
+                    out[cand[j]["no"]] = vid
+                    taken.add(cand[j]["no"])
+                    j += 1
+    return out
 
 
 def build(ch):
@@ -29,6 +99,12 @@ def build(ch):
     mapkeys = qb.load_map_keys()
     units = qb.pc_units(ch, names)
     hits = qf.best_hits(ch, units, tab)
+    nat = native_map(ch, units, tab)
+    mapdict = {}
+    for line in open(os.path.join(qb.ROOT, "JPVoice.map"), encoding="utf-8"):
+        p = line.rstrip("\n").split("\t")
+        if len(p) >= 5 and p[0]:
+            mapdict[p[0]] = p[1]
     recs = sorted(r[0] for r in tab.get(ch, []))
     by_rec = {r[0]: r for r in tab.get(ch, [])}
 
@@ -71,7 +147,7 @@ def build(ch):
             slots[i]["hi"] = slots[i]["lo"] + 1
 
     ps_all, pc_all, out_scenes = [], [], []
-    for s in slots:
+    for si, s in enumerate(slots):
         lo, hi = s["lo"], s["hi"]
         pc_blk = units[lo:hi]
         prs = [recs_r for recs_r in recs
@@ -80,6 +156,7 @@ def build(ch):
         if not ps_blk or not pc_blk:
             continue
         ps_at = len(ps_all)
+        tag = chr(65 + si) if si < 26 else "A" + chr(65 + si - 26)
         num = 0
         rows = []
         for rec, vid, text in ps_blk:
@@ -89,20 +166,32 @@ def build(ch):
             n = None
             if vid and not vid.startswith("!"):
                 num += 1
-                n = num
+                n = "%s%d" % (tag, num)
             rows.append({"rec": rec, "vid": vid, "spk": sp, "text": body, "kind": kind, "n": n})
         if not rows:
             continue
         ps_all.extend(rows)
         pc_at = len(pc_all)
+        by_vid = {}
+        for r in rows:
+            if r["n"] and r["vid"]:
+                by_vid.setdefault(r["vid"], r["n"])
         for u in pc_blk:
-            voiced = u["key"] in mapkeys
+            nid = nat.get(u["no"])
+            mp = mapdict.get(u["key"])
+            state = "native" if nid else ("map" if mp else "todo")
             pc_all.append({"no": u["no"], "spk": u["speaker"] or "", "text": u["text"],
-                           "kind": u["kind"], "voiced": voiced,
-                           "mapped": u["kind"] in ("line", "psych") and not voiced,
+                           "kind": u["kind"], "state": state, "nvid": nid or "",
+                           "mps": by_vid.get(mp, "") if mp else "",
+                           "native": state == "native",
+                           "mapped": u["kind"] in ("line", "psych") and state != "native",
                            "key": u["key"]})
         psn = [(r["n"], r["spk"], r["text"], r["kind"]) for r in rows if r["n"]]
         pre = qb.prefill(pc_blk, psn)
+        # 补丁已经配过的，直接用 map 里的 ID 反查场景内的编号（比文本模糊匹配准）
+        for e in pc_all[pc_at:]:
+            if e["state"] == "map" and e["mps"]:
+                pre[e["no"]] = (e["mps"], 1.0)
         for m in s["metas"]:
             out_scenes.append({"title": "PC%02d %s" % (m["pc_index"], m["pc_title"]),
                                "pair": m["pair"], "ps_title": m["ps_title"], "rec": s["rec"],
