@@ -330,25 +330,34 @@ static void *MakeTramp(BYTE *target, int len)
     return mem;
 }
 
-static int PatchEntry(BYTE *target, void *stub, const BYTE *sig, int sigLen)
+/* len 必须正好落在指令边界上：跳跃板会原样重放这 len 个字节，
+   切在指令中间（比如 sub esp,160h 只抄了一半）就会让 ESP 被垃圾值减掉。 */
+static int PatchEntryN(BYTE *target, void *stub, const BYTE *sig, int sigLen, int len)
 {
     DWORD old = 0;
     BYTE *p;
     INT32 rel;
+    int i;
 
+    if (len < 5) len = 5;
     if (!SameBytes(target, sig, sigLen)) return 0;
-    if (!VirtualProtect(target, PATCH_LEN, PAGE_EXECUTE_READWRITE, &old))
+    if (!VirtualProtect(target, (SIZE_T)len, PAGE_EXECUTE_READWRITE, &old))
         return 0;
 
     p = target;
     rel = (INT32)((BYTE *)stub - (p + 5));
     p[0] = 0xE9;
     *(INT32 *)(p + 1) = rel;
-    p[5] = 0x90;
+    for (i = 5; i < len; i++) p[i] = 0x90;
 
-    VirtualProtect(target, PATCH_LEN, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), target, PATCH_LEN);
+    VirtualProtect(target, (SIZE_T)len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), target, (SIZE_T)len);
     return 1;
+}
+
+static int PatchEntry(BYTE *target, void *stub, const BYTE *sig, int sigLen)
+{
+    return PatchEntryN(target, stub, sig, sigLen, PATCH_LEN);
 }
 
 /* raw callers: they run the original prologue through the trampoline */
@@ -1198,6 +1207,11 @@ static int  g_safe;
 /* -1 = auto (install when probe/native wants them); 0 = never; 1 = always.
    Lets us test 'DS hooks only, no playback' without a new build. */
 static int  g_dshook = -1;
+/* 三个入口钩子可以单独关（默认都开）：用来二分到底是哪一个把游戏弄崩的 */
+static int  g_hookPV = 1, g_hookLP = 1, g_hookPC = 1;
+/* 观察用的 VoiceCmd 钩子：默认关。它们对功能没有任何贡献，
+   而且 0x30200 那个函数的前序指令刚好 9 字节，以前按 6 字节打补丁会切坏。 */
+static int  g_vcprobe = 0;
 static int  g_minLen = 10;              /* bytes of key needed before playing */
 static int  g_window = 80;              /* how far ahead a line may be */
 static int  g_forcedDry;                /* self test: log instead of play */
@@ -2668,6 +2682,10 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "probe"))      g_probe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "safe"))       { g_safe = (int)strtol(val, NULL, 0); if (g_safe) g_native = 0; }
     else if (TrimCmp(key, "dshook"))     g_dshook = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "hookpv"))     g_hookPV = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "hooklp"))     g_hookLP = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "hookpc"))     g_hookPC = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "vcprobe"))    g_vcprobe = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "loose"))      g_loose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "minlen"))     g_minLen = (int)strtol(val, NULL, 0);
@@ -3678,26 +3696,27 @@ static void InstallHooks(void)
 
     if (g_tgPV) {
         g_trPV = MakeTramp(g_tgPV, PATCH_LEN);
-        if (g_trPV && PatchEntry(g_tgPV, (void *)JV_HookPV, sigPV, 12)) mask |= 1;
+        if (g_trPV && g_hookPV && PatchEntry(g_tgPV, (void *)JV_HookPV, sigPV, 12)) mask |= 1;
     }
     if (g_tgLP) {
         g_trLP = MakeTramp(g_tgLP, PATCH_LEN);
-        if (g_trLP && PatchEntry(g_tgLP, (void *)JV_HookLP, sigLP, 12)) mask |= 2;
+        if (g_trLP && g_hookLP && PatchEntry(g_tgLP, (void *)JV_HookLP, sigLP, 12)) mask |= 2;
     }
     if (g_tgPC) {
         g_trPC = MakeTramp(g_tgPC, PATCH_LEN);
-        if (g_trPC && PatchEntry(g_tgPC, (void *)JV_HookPC, sigPC, 12)) mask |= 4;
+        if (g_trPC && g_hookPC && PatchEntry(g_tgPC, (void *)JV_HookPC, sigPC, 12)) mask |= 4;
     }
-    if (RVA_VOICECMD2 + 16 < img) {
+    if (g_vcprobe && RVA_VOICECMD2 + 16 < img) {
         g_tgVC2 = base + RVA_VOICECMD2;
         if (SameBytes(g_tgVC2, sigVC2, 12)) {
-            g_trVC2 = MakeTramp(g_tgVC2, PATCH_LEN);
-            if (g_trVC2 && PatchEntry(g_tgVC2, (void *)JV_HookVC2, sigVC2, 12)) mask |= 16;
+            /* push ebp; mov ebp,esp; sub esp,160h = 9 字节，必须整条抄走 */
+            g_trVC2 = MakeTramp(g_tgVC2, 9);
+            if (g_trVC2 && PatchEntryN(g_tgVC2, (void *)JV_HookVC2, sigVC2, 12, 9)) mask |= 16;
         } else {
             QLog("MISMATCH", RVA_VOICECMD2, "VoiceCmd2");
         }
     }
-    if (RVA_VOICECMD + 16 < img) {
+    if (g_vcprobe && RVA_VOICECMD + 16 < img) {
         g_tgVC = base + RVA_VOICECMD;
         if (SameBytes(g_tgVC, sigVC, 12)) {
             g_trVC = MakeTramp(g_tgVC, PATCH_LEN);
