@@ -189,9 +189,18 @@ def build(ch):
     ps_all, pc_all, out_scenes = [], [], []
     for si, s in enumerate(slots):
         lo, hi = s["lo"], s["hi"]
-        prs = [recs_r for recs_r in recs
-               if abs(recs_r - s["rec"]) <= 280
-               and lo <= hits.get(recs_r, (10 ** 9, 0))[0] < hi]
+        # 先按锚点 ±420 条 rec 收；如果收进来的有语音句相对 PC 行太少（<0.45），
+        # 说明这个场景跨度更大，再用 ±700 收一次。
+        def collect(radius):
+            got = [recs_r for recs_r in recs
+                   if abs(recs_r - s["rec"]) <= radius
+                   and lo - 15 <= hits.get(recs_r, (10 ** 9, 0))[0] < hi + 15]
+            return got
+        prs = collect(420)
+        if len(prs) < 0.45 * max(1, hi - lo):
+            wide = collect(700)
+            if len(wide) > len(prs):
+                prs = wide
         # 同一句文本在本章别处也出现（同一句录了两遍），会同时命中同一个 PC 行 →
         # 只在「落点 + 文本都相同」时去重，留离本场锚点最近的那条；
         # 落点相同但文本不同的（不同句被模糊到同一行）都保留。
@@ -288,5 +297,7 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
 
 
