@@ -172,6 +172,8 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  tr.maprow td{background:#fffbeb}
  input.mapped{background:#fef3c7;border-color:#f59e0b}
  input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
+ tr.hit td{background:#fff3b0 !important}
+ tr.hit.cur td{background:#fde68a !important}
  .vf{font-size:11px;color:#4d7c4d;background:#eef7ee;border:1px solid #cfe3cf;border-radius:8px;padding:0 5px}
  tr.div td{background:#e8eefc;border-top:2px solid #93b4f8;border-bottom:2px solid #93b4f8;font-weight:700;color:#1e40af;position:relative;scroll-margin-top:60px}
  tr.div small{font-weight:400;color:#3b5bab}
@@ -190,6 +192,10 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
   <button class="primary" onclick="exportTSV()">导出 TSV</button>
   <button onclick="resetPre()">恢复预填</button>
   <button onclick="clearAll()">清空</button>
+  <input id="find" type="text" placeholder="查 PS 台词…（输入即跳，Enter＝下一处）"
+         style="width:230px;height:24px;padding:2px 6px;border:1px solid #9aa4b1;border-radius:6px;text-align:left;font-size:13px"
+         oninput="doFind(0)" onkeydown="if(event.key==='Enter'){event.preventDefault();doFind(1)}">
+  <span id="findinfo" class="prog"></span>
   <label style="font-size:12px;color:#555"><input type="checkbox" id="onlyTodo" onchange="toggleOnly()" style="width:auto">只看没填的</label>
  </div>
 </header>
@@ -207,6 +213,8 @@ const KEY = "quiz3:" + DATA.chapter;
 let ans = {};
 try { ans = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch(e){ ans = {}; }
 let curScene = -1;
+let PSROWS = [];
+let findHits = [], findIdx = -1, findQ = "";
 const PS_DIV = {}, PC_DIV = {};
 DATA.scenes.forEach((s, i) => {
   if (s.ps_at !== null && s.ps_at !== undefined) PS_DIV[s.ps_at] = i;
@@ -244,6 +252,7 @@ function render(){
          (r.spk ? '<span class="spk">' + esc(r.spk) + '</span>' : '') + esc(r.text) + '</td></tr>';
   });
   document.getElementById("tb-ps").innerHTML = h;
+  PSROWS = Array.prototype.slice.call(document.querySelectorAll('#tb-ps tr[id^="ps-"]'));
 
   h = "";
   DATA.pc.forEach((p, i) => {
@@ -295,6 +304,38 @@ function setv(no, v){
   save();
 }
 function scTag(i){ const s = DATA.scenes[i]; return (s && s.tag) ? s.tag : ""; }
+function doFind(step){
+  const q = (document.getElementById("find").value || "").trim();
+  const info = document.getElementById("findinfo");
+  if (q !== findQ) {
+    findQ = q; findIdx = -1; findHits = [];
+    document.querySelectorAll("tr.hit").forEach(e => e.classList.remove("hit"));
+    if (q) DATA.ps.forEach((r, i) => { if ((r.text || "").indexOf(q) >= 0) findHits.push(i); });
+    findHits.forEach(i => { if (PSROWS[i]) PSROWS[i].classList.add("hit"); });
+    if (!findHits.length) { info.textContent = q ? "没找到" : ""; return; }
+    findIdx = 0;
+  } else {
+    if (!findHits.length) { info.textContent = q ? "没找到" : ""; return; }
+    findIdx = (findIdx + (step || 1)) % findHits.length;
+  }
+  const i = findHits[findIdx];
+  const el = PSROWS[i];
+  if (el) el.scrollIntoView({block: "center"});
+  const r = DATA.ps[i];
+  info.textContent = (findIdx + 1) + "/" + findHits.length + (r.n ? "　编号 " + r.n : "");
+  // 右边跟着跳到引用了这条编号的 PC 行
+  if (r.n) {
+    for (const p of DATA.pc) {
+      if (!p.mapped) continue;
+      const v = ans[p.no] || (DATA.pre[p.no] && DATA.pre[p.no][0]);
+      if (v === r.n) {
+        const pel = document.getElementById("pc-" + p.no);
+        if (pel) pel.scrollIntoView({block: "center"});
+        break;
+      }
+    }
+  }
+}
 function syncScroll(i){
   i = parseInt(i, 10) || 0;
   curScene = i;
