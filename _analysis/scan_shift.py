@@ -23,7 +23,11 @@ def flat(s):
 
 def body(s):
     k = (s or "").find("「")
-    return flat(s[k:] if k >= 0 else s)
+    t = flat(s[k:] if k >= 0 else s)
+    # 「」『』 只是引号样式：PS 里同一句会同时存在两种写法，别当成不同台词
+    for c in "「」『』":
+        t = t.replace(c, "")
+    return t
 
 
 def sim(a, b):
@@ -49,8 +53,12 @@ def main():
     if "--fix" in sys.argv:
         fix = sys.argv[sys.argv.index("--fix") + 1]
     byn = load(ch)
+    # 全文索引：同一句台词在 PS 里是哪个编号（用于发现"编号填到十万八千里"那种）
+    idx = {}
+    for r in byn.values():
+        idx.setdefault(body(r["text"]), []).append(r["n"])
     lines = open(src, encoding="utf-8").read().split("\n")
-    out, flags = [], []
+    out, flags, far = [], [], []
     for line in lines:
         c = line.split("\t")
         if len(c) > 8 and c[0] == ch and c[5].strip().isdigit():
@@ -63,6 +71,9 @@ def main():
                     for k in (n - 2, n - 1, n + 1, n + 2):
                         q = byn.get(k)
                         if not q:
+                            continue
+                        # 太短的候选（「？」「……」那种）相似度会虚高，不算数
+                        if len(body(q["text"])) < 0.5 * len(body(c[4])):
                             continue
                         s2 = sim(c[4], q["text"])
                         if s2 > s + 0.15 and (best is None or s2 > best[1]):
@@ -77,12 +88,29 @@ def main():
                             c[8] = q["text"]
                             c[9] = "1"
                             line = "\t".join(c)
+                    elif s < 0.60:
+                        # 选了完全不像的一句，但同一句在别处有编号 → 多半填错位
+                        same = [k for k in idx.get(body(c[4]), []) if k != n]
+                        if same:
+                            q = byn[same[0]]
+                            far.append((c[3], c[4], n, p["text"], same[0], q))
+                            if fix:
+                                c[5] = str(same[0])
+                                c[6] = str(q["rec"])
+                                c[7] = q["vid"]
+                                c[8] = q["text"]
+                                c[9] = "1"
+                                line = "\t".join(c)
         out.append(line)
-    print("疑似差一位/选错：%d 处" % len(flags))
+    print("疑似差一位/选错：%d 处" % (len(flags) + len(far)))
     for pc, pc_t, n, ps_t, best in flags:
         print("  PC%-5s %s" % (pc, pc_t[:40]))
         print("     现在 #%-4d %s" % (n, ps_t[:40]))
         print("     更像 #%-4d %s (%.2f)" % (best[0], best[2]["text"][:40], best[1]))
+    for pc, pc_t, n, ps_t, k, q in far:
+        print("  PC%-5s %s" % (pc, pc_t[:40]))
+        print("     现在 #%-4d %s   ← 完全不像" % (n, ps_t[:36]))
+        print("     同一句在 #%-4d %s" % (k, q["text"][:40]))
     if fix:
         open(fix, "w", encoding="utf-8", newline="\n").write("\n".join(out))
         print("已写出修正版 %s" % fix)
