@@ -174,6 +174,9 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
  tr.hit td{background:#fff3b0 !important}
  tr.hit.cur td{background:#fde68a !important}
+ tr.pshl td{background:#dbeafe !important;box-shadow:inset 3px 0 0 #2563eb}
+ .mini{font-size:11px;padding:0 6px;border-radius:10px;border:1px solid #93b4f8;background:#fff;color:#1e40af;cursor:pointer;font-weight:400}
+ .mini:hover{background:#e8eefc}
  .vf{font-size:11px;color:#4d7c4d;background:#eef7ee;border:1px solid #cfe3cf;border-radius:8px;padding:0 5px}
  tr.div td{background:#e8eefc;border-top:2px solid #93b4f8;border-bottom:2px solid #93b4f8;font-weight:700;color:#1e40af;position:relative;scroll-margin-top:60px}
  tr.div small{font-weight:400;color:#3b5bab}
@@ -253,6 +256,8 @@ function render(){
   });
   document.getElementById("tb-ps").innerHTML = h;
   PSROWS = Array.prototype.slice.call(document.querySelectorAll('#tb-ps tr[id^="ps-"]'));
+  NUMREC = {};
+  DATA.ps.forEach(r => { if (r.n) NUMREC[r.n] = r.rec; });
 
   h = "";
   DATA.pc.forEach((p, i) => {
@@ -260,7 +265,8 @@ function render(){
       const s = DATA.scenes[pcDiv[i]];
       h += '<tr class="div" id="dpc-'+pcDiv[i]+'" ondblclick="syncScroll('+pcDiv[i]+')" title="双击：左边跳到同一场景"><td colspan="3">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
            '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small>' +
-           (s.tag ? '　<b class="tagbadge">编号 ' + s.tag + '*</b>' : '') + '</td></tr>';
+           (s.tag ? '　<b class="tagbadge">编号 ' + s.tag + '*</b>' : '') +
+           '　<button class="mini" onclick="event.stopPropagation();resetScene('+pcDiv[i]+')" title="把这一场的编号恢复成自动预填">恢复预填</button></td></tr>';
     }
     let cell;
     const isNar = p.kind === "nar";
@@ -270,7 +276,8 @@ function render(){
       let cls = (p.state === "map") ? "mapped" : ((v === undefined || v === "") ? "" : (st && st[1] >= 0.9 ? "ok" : "weak"));
       if (v && /^[A-Z]/.test(v) && scTag(pcDiv[i]) && v[0] !== scTag(pcDiv[i])) cls += " xs";
       cell = '<input id="in-' + p.no + '" type="text" size="4" value="' + (v || '') + '" class="' + cls +
-             '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)">' +
+             '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)"' +
+             ' onfocus="hlPS(this.value)" onblur="hlPS(\'\')">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
       cell = isNar ? '<span class="sc">（叙述）</span>'
@@ -300,10 +307,46 @@ function setv(no, v){
       if (/^[A-Z]/.test(v) && tag && v[0] !== tag) cls += " xs";
     }
     inp.className = cls;
+    if (document.activeElement === inp) hlPS(v);
   }
   save();
 }
 function scTag(i){ const s = DATA.scenes[i]; return (s && s.tag) ? s.tag : ""; }
+let NUMREC = {};
+function hlPS(v){
+  document.querySelectorAll("tr.pshl").forEach(e => e.classList.remove("pshl"));
+  v = (v || "").trim().toUpperCase();
+  if (!v) return;
+  const rec = NUMREC[v];
+  if (rec === undefined) return;
+  const el = document.getElementById("ps-" + rec);
+  if (el) el.classList.add("pshl");
+}
+function resetScene(i){
+  const sc = DATA.scenes[i];
+  if (!sc) return;
+  if (!confirm("把「" + sc.title + "」这一场的编号恢复成自动预填？")) return;
+  for (let k = sc.pc_at; k < sc.pc_end && k < DATA.pc.length; k++) {
+    const p = DATA.pc[k];
+    if (!p.mapped) continue;
+    delete ans[p.no];
+    const d = DATA.pre[p.no];
+    if (d) ans[p.no] = d[0];
+  }
+  save();
+  for (let k = sc.pc_at; k < sc.pc_end && k < DATA.pc.length; k++) {
+    const p = DATA.pc[k];
+    if (!p.mapped) continue;
+    const inp = document.getElementById("in-" + p.no);
+    if (!inp) continue;
+    const v = ans[p.no] || "";
+    inp.value = v;
+    const st = DATA.pre[p.no];
+    let cls = (p.state === "map") ? "mapped" : (v === "" ? "" : (st && st[1] >= 0.9 ? "ok" : "weak"));
+    if (v && /^[A-Z]/.test(v) && sc.tag && v[0] !== sc.tag) cls += " xs";
+    inp.className = cls;
+  }
+}
 function doFind(step){
   const q = (document.getElementById("find").value || "").trim();
   const info = document.getElementById("findinfo");
