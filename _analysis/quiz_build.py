@@ -424,6 +424,47 @@ def scene_windows(chapter, scenes, units, tab):
 
 
 # ---------------------------------------------------------------- 预填
+def align_global(units, ps, th=0.5):
+    """整章范围的单调对齐：先用"文本完全相同"的点做骨架（取最长递增子序列），
+    再在骨架之间的空档里做小规模 DP。返回 {pc_no: (ps_num, score)}。
+
+    比"按场景块各自对齐"稳得多——场景块的划分本身是猜的。
+    """
+    import bisect
+    text2nums = collections.defaultdict(list)
+    for r in ps:
+        if r.get("n"):
+            text2nums[norm(r["text"])].append(r["n"])
+    idx_of = {r["n"]: i for i, r in enumerate(ps) if r.get("n")}
+
+    cand = []
+    last = 0
+    for u in units:
+        if u["kind"] not in ("line", "psych") or not u["key"]:
+            continue
+        ns = [n for n in text2nums.get(u["key"], ()) if n > last]
+        if ns:
+            last = min(ns)
+            cand.append((u["no"], last))
+    cand.sort()
+    # 已按 pc 顺序贪心取到单调递增，直接当骨架
+    chain = cand
+
+    out = {}
+    # 骨架本身
+    anchors = [(-1, 0)] + chain + [(len(units), 10 ** 9)]
+    for (pc1, n1), (pc2, n2) in zip(anchors, anchors[1:]):
+        if pc1 >= 0:
+            out[pc1] = (n1, 1.0)
+        pcs = [u for u in units if pc1 < u["no"] < pc2 and u["kind"] in ("line", "psych")]
+        pss = [(r["n"], r["spk"], r["text"], r["kind"]) for r in ps
+               if r.get("n") and n1 < r["n"] < n2]
+        if pcs and pss:
+            for k2, v in align(pcs, pss).items():
+                out[k2] = v
+    return out
+
+
 def align(pcs, ps_rows, anchors=None, th=0.5, gap=0.28):
     """场景内单调对齐（Needleman-Wunsch）。返回 {pc_no: (ps_num, score)}。
 

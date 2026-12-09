@@ -1,4 +1,4 @@
-"""quiz_full.py — 按「章」出完整剧本问卷：左右两栏都是**整章全文**，不再截窗口。
+﻿"""quiz_full.py — 按「章」出完整剧本问卷：左右两栏都是**整章全文**，不再截窗口。
 
 为什么改：窗口切分只要偏一点，两边就都不全、还会错位。现在把整章 PS 记录和整章 PC 单元
 全部写进 HTML，场景只在两栏里插分隔行 + 高亮，用户能自己上下翻着找。
@@ -100,23 +100,38 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
     pos = {id(r): i for i, r in enumerate(ps)}
     vid2n = {r["vid"]: r["n"] for r in ps if r["n"] and r["vid"]}
 
-    # 第一遍：全章范围内"文本完全相同"的直接配上（不受场景块的限制）。
-    # 这一遍能盖住绝大多数"一眼就能看出来"的行，DP 只补剩下的。
+    # 预填第一遍：全章范围内"文本完全相同"的配对（这一遍是文本验证过的，最可靠）。
+    # 同一文本出现多次时（「え？」这种），用左右邻居的位置估一个期望值，挑最近的。
     pre = {}
     bykey = collections.defaultdict(list)
     for r in ps:
         if r["n"]:
-            bykey[qb.norm(r["text"])].append(r)
+            bykey[qb.norm(r["text"])].append(r["n"])
     taken_n = set()
+    dups = []
     for u in units:
         if u["kind"] not in ("line", "psych") or not u["key"]:
             continue
-        for r in bykey.get(u["key"], ()):
-            if r["n"] in taken_n:
-                continue
-            pre[str(u["no"])] = [r["n"], 1.0]
-            taken_n.add(r["n"])
-            break
+        nums = bykey.get(u["key"], ())
+        if len(nums) == 1:
+            pre[str(u["no"])] = [nums[0], 1.0]
+            taken_n.add(nums[0])
+        elif len(nums) > 1:
+            dups.append(u)
+    for u in dups:
+        nums = [n for n in bykey[u["key"]] if n not in taken_n]
+        if not nums:
+            continue
+        left = [v[0] for k, v in pre.items() if int(k) < u["no"]]
+        right = [v[0] for k, v in pre.items() if int(k) > u["no"]]
+        lo = max(left) if left else 0
+        hi = min(right) if right else 10 ** 9
+        inside = [n for n in nums if lo < n < hi]
+        if not inside:
+            continue                      # 都在邻居之外 → 不硬填
+        pick = min(inside, key=lambda n: abs(n - (lo + hi) // 2))
+        pre[str(u["no"])] = [pick, 1.0]
+        taken_n.add(pick)
 
     nat = qb.native_map(ch, units, tab)
     mapdict = {}
@@ -160,28 +175,23 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
     scenes.sort(key=lambda s: (s["pc_at"], s["rec"]))
     for i, s in enumerate(scenes):
         s["pc_end"] = scenes[i + 1]["pc_at"] if i + 1 < len(scenes) else len(units)
-    # 预填（第二遍）：场景内做单调对齐（Needleman-Wunsch），补第一遍没盖住的
-    for s in scenes:
-        sub = [r for r in ps if r["n"] and s["ps_at"] is not None
-               and s["ps_at"] <= pos[id(r)] < s["ps_end"]]
-        sub_ps = [(r["n"], r["spk"], r["text"], r["kind"]) for r in sub]
-        sub_pc = [u for u in units if s["pc_at"] <= u["no"] < s["pc_end"]]
-        anchors = {}
-        for u in sub_pc:
-            mp = mapdict.get(u["key"])
-            if mp and mp in vid2n:
-                anchors[u["no"]] = vid2n[mp]
-        got = qb.align(sub_pc, sub_ps, anchors)
-        for k, v in got.items():
-            if str(k) not in pre:          # 第一遍（文本完全相同）的优先级更高
-                pre[str(k)] = [v[0], round(v[1], 3)]
-        # DP 没排上的、但补丁里已经有 ID 的，照样按 ID 反查编号补上
-        for u in sub_pc:
-            if u["no"] in got or str(u["no"]) in pre:
-                continue
-            mp = mapdict.get(u["key"])
-            if mp and mp in vid2n:
-                pre[str(u["no"])] = [vid2n[mp], 1.0]
+    # 补丁里已经配过、但第一遍没配上的：按 map 里的 ID 反查编号，
+    # 只有落在左右邻居之间才补（不破坏顺序），否则留空。
+    seq = sorted((int(k), v[0]) for k, v in pre.items())
+    for u in units:
+        key = str(u["no"])
+        if key in pre:
+            continue
+        mp = mapdict.get(u["key"])
+        if not (mp and mp in vid2n):
+            continue
+        n = vid2n[mp]
+        i = sum(1 for pcn, _ in seq if pcn < u["no"])
+        lo = seq[i - 1][1] if i > 0 else 0
+        hi = seq[i][1] if i < len(seq) else 10 ** 9
+        if lo < n < hi:
+            pre[key] = [n, 1.0]
+            seq.insert(i, (u["no"], n))
     for e in pc:
         e.pop("key", None)
     for s in scenes:
@@ -621,3 +631,4 @@ th{background:#f0f3f7}a{color:#2563eb}small{color:#666}</style></head><body>
 
 if __name__ == "__main__":
     sys.exit(main())
+
