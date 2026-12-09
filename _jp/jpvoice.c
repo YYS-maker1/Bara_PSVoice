@@ -1192,6 +1192,12 @@ static char g_voiceExt[16] = "ogg";
 static int  g_autoVoice = 1;
 static int  g_hooks;                    /* opt-in: the entry hooks are diagnostics only */
 static int  g_probe;                    /* opt-in: log back traces of every waveOutWrite */
+/* 1 = only match text, never touch the engine (no DS hooks, no chara seed,
+   no native channel).  Used to bisect 'is the crash ours at all'. */
+static int  g_safe;
+/* -1 = auto (install when probe/native wants them); 0 = never; 1 = always.
+   Lets us test 'DS hooks only, no playback' without a new build. */
+static int  g_dshook = -1;
 static int  g_minLen = 10;              /* bytes of key needed before playing */
 static int  g_window = 80;              /* how far ahead a line may be */
 static int  g_forcedDry;                /* self test: log instead of play */
@@ -1719,7 +1725,10 @@ static void RestoreSlot(int force)
 
 static int NativePlay(int entry)
 {
-    void *obj = GameObj();
+    void *obj;
+
+    if (g_safe) return 0;
+    obj = GameObj();
     char pz[16];
     char *slot;
     int ch;
@@ -2492,7 +2501,9 @@ static DWORD WINAPI Worker(LPVOID param)
                     t0 = nowt;
                 }
                 if (g_curFile < 0 && nowt - t0 > 700) {
-                    SeedOneChara();
+                    /* 角色音量预热只服务于"我们自己播放时的音量补偿"，native=0 时永远用不到，
+       而且它会往引擎通道槽里写东西 —— 关掉原生通道就一并不做。 */
+    if (!g_safe && g_native) SeedOneChara();
                     t0 = nowt;
                 }
             }
@@ -2655,6 +2666,8 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "autovoice"))  g_autoVoice = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hooks"))      g_hooks = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "probe"))      g_probe = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "safe"))       { g_safe = (int)strtol(val, NULL, 0); if (g_safe) g_native = 0; }
+    else if (TrimCmp(key, "dshook"))     g_dshook = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "loose"))      g_loose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "minlen"))     g_minLen = (int)strtol(val, NULL, 0);
@@ -3586,7 +3599,9 @@ static void InstallDsProbe(void)
     IMAGE_NT_HEADERS *nt;
     IMAGE_IMPORT_DESCRIPTOR *imp;
 
-    if (!g_probe && !g_native) return;   /* native 也要 DS 钩子：给自己的缓冲补音量 */
+    if (g_safe) { QLog("SAFE", 0, "ds hooks skipped"); return; }
+    if (g_dshook == 0) { QLog("DSHOOK", 0, "off"); return; }
+    if (g_dshook < 0 && !g_probe && !g_native) return;
     if (!base) return;
     dos = (IMAGE_DOS_HEADER *)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
