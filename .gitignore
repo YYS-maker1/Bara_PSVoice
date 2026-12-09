@@ -79,3 +79,7 @@ _dist/packtest/
 /_dist/
 /_analysis/psp_voices/
 /_tmp_pc/
+
+# 运行时日志（几十 MB，不入库）
+/JPVoice.unmatched.tsv
+/JPVoice.log*
