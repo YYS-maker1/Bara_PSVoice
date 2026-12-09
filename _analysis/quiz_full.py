@@ -356,6 +356,8 @@ function fillToActive(num){
   if (!inp) return;
   inp.value = num;
   setv(parseInt(lastInputId.replace("in-", ""), 10), num);
+  inp.focus();
+  inp.select();
   inp.classList.add("flash");
   setTimeout(() => inp.classList.remove("flash"), 500);
   hlPS(num, parseInt(lastInputId.replace("in-", ""), 10));
