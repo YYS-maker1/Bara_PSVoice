@@ -195,6 +195,7 @@ def build(ch):
         for m in s["metas"]:
             out_scenes.append({"title": "PC%02d %s" % (m["pc_index"], m["pc_title"]),
                                "pair": m["pair"], "ps_title": m["ps_title"], "rec": s["rec"],
+                               "tag": tag,
                                "ps_at": ps_at, "ps_end": len(ps_all),
                                "pc_at": pc_at, "pc_end": len(pc_all),
                                "pre": {str(k): [v[0], round(v[1], 3)] for k, v in pre.items()}})

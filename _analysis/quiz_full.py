@@ -161,7 +161,7 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  .num{display:inline-block;min-width:26px;text-align:center;font-weight:700;color:#fff;background:#2563eb;border-radius:5px;padding:0 4px;font-variant-numeric:tabular-nums;font-size:12px}
  .num.off{background:transparent;color:#c2c9d2}
  .spk{color:#0f766e;font-weight:600;margin-right:3px}
- input{width:52px;padding:2px 3px;border:1px solid #b8c0cc;border-radius:5px;font-size:13px;text-align:center;font-variant-numeric:tabular-nums}
+ input{width:62px;padding:2px 3px;border:1px solid #b8c0cc;border-radius:5px;font-size:13px;text-align:center;font-variant-numeric:tabular-nums}
  input.ok{background:#dcfce7;border-color:#4ade80}
  input.weak{background:#fef9c3;border-color:#facc15}
  .sc{font-size:11px;color:#8a949f}
@@ -171,6 +171,7 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  tr.nativo .spk{color:#6f8f6f}
  tr.maprow td{background:#fffbeb}
  input.mapped{background:#fef3c7;border-color:#f59e0b}
+ input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
  .vf{font-size:11px;color:#4d7c4d;background:#eef7ee;border:1px solid #cfe3cf;border-radius:8px;padding:0 5px}
  tr.div td{background:#e8eefc;border-top:2px solid #93b4f8;border-bottom:2px solid #93b4f8;font-weight:700;color:#1e40af;position:relative;scroll-margin-top:60px}
  tr.div small{font-weight:400;color:#3b5bab}
@@ -197,8 +198,8 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  <div class="col right"><table><colgroup><col style="width:46px"><col><col style="width:90px"></colgroup>
   <thead><tr><th>行</th><th>PC 剧本</th><th>对应 PS 编号</th></tr></thead><tbody id="tb-pc"></tbody></table></div>
 </div>
-<div class="foot">左栏只有「有语音」的行才有蓝色编号；右栏台词/心理活动的输入框里填左边编号，留空=不对应。
- 灰色=旁白，浅绿=PC 已有语音。<span class="kbd">Alt+↑/↓</span> 跳场景。</div>
+<div class="foot">左栏编号带场景字母（A1、B2…）；右栏填编号时可只填数字（=本场景），也可填别的字母去引用**其它场景**的语音（会变成紫色）。
+ 灰色=旁白，绿=PC 原生有语音，黄框=补丁已配待你核对，白框=待填。<b>双击场景标题</b>左右同步跳转；<span class="kbd">Alt+↑/↓</span> 换场景。</div>
 <script>
 const DATA = __DATA__;
 const KEY = "quiz3:" + DATA.chapter;
@@ -224,7 +225,7 @@ function render(){
   DATA.ps.forEach((r, i) => {
     if (i in psDiv) {
       const s = DATA.scenes[psDiv[i]];
-      h += '<tr class="div" id="dps-'+psDiv[i]+'"><td colspan="2">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
+      h += '<tr class="div" id="dps-'+psDiv[i]+'" ondblclick="syncScroll('+psDiv[i]+')" title="双击：右边跳到同一场景"><td colspan="2">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
            '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small></td></tr>';
     }
     const num = r.n ? '<span class="num">' + r.n + '</span>' : '<span class="num off">·</span>';
@@ -237,7 +238,7 @@ function render(){
   DATA.pc.forEach((p, i) => {
     if (i in pcDiv) {
       const s = DATA.scenes[pcDiv[i]];
-      h += '<tr class="div" id="dpc-'+pcDiv[i]+'"><td colspan="3">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
+      h += '<tr class="div" id="dpc-'+pcDiv[i]+'" ondblclick="syncScroll('+pcDiv[i]+')" title="双击：左边跳到同一场景"><td colspan="3">▼ ' + esc(s.title) + ' — ' + esc(s.pair) +
            '　<small>PS ' + esc(s.ps_title || '') + ' (rec ' + s.rec + ')</small></td></tr>';
     }
     let cell;
@@ -245,9 +246,10 @@ function render(){
     if (p.mapped) {
       const v = ans[p.no];
       const st = DATA.pre && DATA.pre[p.no];
-      const cls = (p.state === "map") ? "mapped" : ((v === undefined || v === "") ? "" : (st && st[1] >= 0.9 ? "ok" : "weak"));
-      cell = '<input id="in-' + p.no + '" type="text" value="' + (v || '') + '" class="' + cls +
-             '" oninput="setv(' + p.no + ',this.value)">' +
+      let cls = (p.state === "map") ? "mapped" : ((v === undefined || v === "") ? "" : (st && st[1] >= 0.9 ? "ok" : "weak"));
+      if (v && /^[A-Z]/.test(v) && scTag(pcDiv[i]) && v[0] !== scTag(pcDiv[i])) cls += " xs";
+      cell = '<input id="in-' + p.no + '" type="text" size="4" value="' + (v || '') + '" class="' + cls +
+             '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
       cell = isNar ? '<span class="sc">（叙述）</span>'
@@ -269,10 +271,27 @@ function setv(no, v){
   if (v === "") delete ans[no]; else ans[no] = v;
   const inp = document.getElementById("in-" + no);
   if (inp) {
-    const st = DATA.pre && DATA.pre[no];
-    inp.className = (v === "") ? "" : (st && st[1] >= 0.9 ? "ok" : "weak");
+    const tag = inp.dataset.tag || "";
+    let cls = "";
+    if (v !== "") {
+      const st = DATA.pre && DATA.pre[no];
+      cls = st && st[1] >= 0.9 ? "ok" : "weak";
+      if (/^[A-Z]/.test(v) && tag && v[0] !== tag) cls += " xs";
+    }
+    inp.className = cls;
   }
   save();
+}
+function scTag(i){ const s = DATA.scenes[i]; return (s && s.tag) ? s.tag : ""; }
+function syncScroll(i){
+  i = parseInt(i, 10) || 0;
+  curScene = i;
+  document.querySelectorAll("tr.div.cur").forEach(e => e.classList.remove("cur"));
+  ["dps-", "dpc-"].forEach(p => {
+    const el = document.getElementById(p + i);
+    if (el) { el.classList.add("cur"); el.scrollIntoView({block: "start"}); }
+  });
+  document.getElementById("sel").value = i;
 }
 function prog(){
   let done = 0, total = 0;
@@ -337,6 +356,10 @@ document.addEventListener("keydown", e => {
   if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); jumpNext(-1); }
 });
 boot(); render(); prog();
+(function(){
+  const m = /#(\d+)/.exec(location.hash || "");
+  if (m) setTimeout(() => syncScroll(parseInt(m[1], 10) - 1), 80);
+})();
 </script></body></html>"""
 
 
