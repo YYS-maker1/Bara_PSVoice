@@ -91,6 +91,46 @@ def native_map(ch, units, tab):
     return out
 
 
+def hits_local(ch, units, tab):
+    """每条 PS 记录保留多个候选落点，再用"邻居的中位位置"做一次一致性平滑。
+
+    同一句在别处也出现时（如「ええ、ありがとうございます」），原来会跳到很远的同名句上；
+    这里要求落点要和前后句的落点保持一致。
+    """
+    m = qb.Matcher(units)
+    multi = {}
+    for rec, vid, text in tab.get(ch, []):
+        sp, body, kind = qb.ps_info(text)
+        k = qb.norm(body)
+        if len(k) < 6:
+            continue
+        cands = []
+        for n, ratio in m.find(k, topk=8):
+            u = units[n]
+            sc = ratio
+            if sp and u["speaker"]:
+                sc = sc + 0.12 if sp == u["speaker"] else sc * 0.6
+            if u["kind"] != kind:
+                sc *= 0.8
+            if ratio >= 0.62:
+                cands.append((sc, n, ratio))
+        if cands:
+            cands.sort(key=lambda x: -x[0])
+            multi[rec] = [(n, r) for _s, n, r in cands[:5]]
+    pos = {r: max(c, key=lambda x: x[1])[0] for r, c in multi.items()}
+    rs = sorted(pos)
+    for r in rs:
+        near = [pos[x] for x in rs if x != r and abs(x - r) <= 25]
+        if not near:
+            continue
+        med = sorted(near)[len(near) // 2]
+        best = min(multi[r], key=lambda c: abs(c[0] - med))
+        if abs(best[0] - med) <= 80:
+            pos[r] = best[0]
+    ratio = {r: max(c, key=lambda x: x[1])[1] for r, c in multi.items()}
+    return {r: (pos[r], ratio[r]) for r in pos}
+
+
 def build(ch):
     tab = qb.ps_records()
     names = qb.ps_speakers(tab)
@@ -98,7 +138,7 @@ def build(ch):
     anchor = qb.load_anchor()
     mapkeys = qb.load_map_keys()
     units = qb.pc_units(ch, names)
-    hits = qf.best_hits(ch, units, tab)
+    hits = hits_local(ch, units, tab)
     nat = native_map(ch, units, tab)
     mapdict = {}
     for line in open(os.path.join(qb.ROOT, "JPVoice.map"), encoding="utf-8"):
@@ -151,6 +191,19 @@ def build(ch):
         lo, hi = s["lo"], s["hi"]
         prs = [recs_r for recs_r in recs
                if lo <= hits.get(recs_r, (10 ** 9, 0))[0] < hi]
+        # 同一句文本在本章别处也出现（同一句录了两遍），会同时命中同一个 PC 行 →
+        # 只在「落点 + 文本都相同」时去重，留离本场锚点最近的那条；
+        # 落点相同但文本不同的（不同句被模糊到同一行）都保留。
+        best = {}
+        for r in prs:
+            h = hits.get(r)
+            if not h:
+                continue
+            key = (h[0], qb.norm(by_rec[r][2]))
+            cur = best.get(key)
+            if cur is None or abs(r - s["rec"]) < abs(cur[0] - s["rec"]):
+                best[key] = (r, h[1])
+        prs = sorted(v[0] for v in best.values())
         ps_blk = [by_rec[r] for r in prs if by_rec[r][2].strip()]
         # 用**本场景这批 PS 记录**的落点来收紧 PC 区间：
         # 左边 PS 是对的，PC 头尾多出来的就是"没被本场任何一句命中"的部分
