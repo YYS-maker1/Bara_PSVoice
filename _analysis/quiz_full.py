@@ -59,6 +59,8 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
         sp, body, kind = qb.ps_info(text)
         if not body:
             continue
+        if re.match(r"^[a-z]{2,4}[0-9]{3,}[a-z]?$", body.strip()):
+            continue          # 事件 ID / 内部标记，不是台词
         if re.match(r"^bg[\u3040-\u30ff\u4e00-\u9fff_A-Za-z0-9]+$", body):
             continue        # 背景切换指令，不是台词
         rows.append({"rec": rec, "vid": vid, "spk": sp, "text": body, "kind": kind})
@@ -85,7 +87,8 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
                 rank[i] = rank[nxt[0]] - (nxt[0] - i) * 0.6
     else:
         rank = list(range(len(rows)))
-    order = sorted(range(len(rows)), key=lambda i: (rank[i], rows[i]["rec"]))
+    # 左栏保持 PS 自己的顺序：按 rec（记录号）排，不做任何重排
+    order = sorted(range(len(rows)), key=lambda i: rows[i]["rec"])
     ps = [rows[i] for i in order]
     num = 0
     for r in ps:
@@ -128,10 +131,14 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
             pc_at = min((hits[r][0] for r in mn if r in hits), default=0)
         scenes.append({"title": "PC%02d %s" % (meta["pc_index"], meta["pc_title"]),
                        "pair": meta["pair"], "ps_title": meta.get("ps_title", ""),
-                       "rec": rec, "ps_at": ps_at, "pc_at": pc_at})
+                       "rec": rec, "ps_at": ps_at, "pc_at": pc_at,
+                       "recs": set(mn)})
     scenes.sort(key=lambda s: (s["ps_at"] if s["ps_at"] is not None else 10 ** 9, s["rec"]))
-    for i, s in enumerate(scenes):
-        s["ps_end"] = scenes[i + 1]["ps_at"] if i + 1 < len(scenes) else len(ps)
+    for s in scenes:
+        own = [pos[id(r)] for r in ps if r["rec"] in s["recs"]]
+        s["ps_end"] = (max(own) + 1) if own else None
+        if s["ps_at"] is None or s["ps_end"] is None:
+            s["ps_at"] = s["ps_end"] = None
     scenes.sort(key=lambda s: (s["pc_at"], s["rec"]))
     for i, s in enumerate(scenes):
         s["pc_end"] = scenes[i + 1]["pc_at"] if i + 1 < len(scenes) else len(units)
@@ -157,25 +164,10 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
             mp = mapdict.get(u["key"])
             if mp and mp in vid2n:
                 pre[str(u["no"])] = [vid2n[mp], 1.0]
-    # 按对齐结果重排左栏：同一句在 PS 里录了两遍时（如「どうしました？」），
-    # 让第二条落到它真正对应的 PC 位置，而不是两句挤在一起。
-    rev = {}
-    for k, v in pre.items():
-        rev.setdefault(str(v[0]), int(k))
-    new_ps, new_bands = [], []
-    for s in scenes:
-        if s["ps_at"] is None:
-            new_bands.append((None, None))
-            continue
-        chunk = ps[s["ps_at"]:s["ps_end"]]
-        chunk.sort(key=lambda r: (rev.get(str(r["n"]), 10 ** 9) if r["n"] else 10 ** 9, r["rec"]))
-        new_bands.append((len(new_ps), len(new_ps) + len(chunk)))
-        new_ps.extend(chunk)
-    ps = new_ps
-    for s, (a, b) in zip(scenes, new_bands):
-        s["ps_at"], s["ps_end"] = a, b
     for e in pc:
         e.pop("key", None)
+    for s in scenes:
+        s.pop("recs", None)
     return {"chapter": ch, "ps": ps, "pc": pc, "scenes": scenes, "pre": pre}
 
 
