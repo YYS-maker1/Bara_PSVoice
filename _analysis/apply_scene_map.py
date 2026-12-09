@@ -100,19 +100,20 @@ def main():
                 except (IndexError, ValueError):
                     return False
 
-            # 只有"本章"的原生记录才拦：同一句话在别的章是原生，不代表这句也别补
-            if any(len(f) >= 3 and f[2] == "0" and same_chapter(f) for f in fields):
-                skip_native += 1
-                continue
-            # 这条记录已经在了（同 key/同章/同 rec/同语音）：别重复写
+            # 只有"本章同一个位置"的原生记录才拦。以前是"本章只要有一条 play=0 就
+            # 整句不动"，结果把同一句话在别处的位置也一起压住了（0305 有 22 条：
+            # PC404「え？」该配 rec 1016，而 map 里的原生记录在 rec 412，是另一处）。
             if any(len(f) >= 5 and same_chapter(f) and f[1] == r["vid"] and f[4] == r["rec"]
                    for f in fields):
                 skip_same += 1
                 continue
-            # 同章同 rec 但语音不同：用户改过，覆盖
             same_pos = [i for i, f in zip(hits, fields)
                         if len(f) >= 5 and same_chapter(f) and f[4] == r["rec"]]
             if same_pos:
+                if lines[same_pos[0]].split("\t")[2] == "0":
+                    # 该位置本来就是 PC 原生语音：不覆盖、也不另加
+                    skip_native += 1
+                    continue
                 lines[same_pos[0]] = "%s\t%s" % (k, val)
                 upd += 1
                 changed.append(("~", k, "\t".join(fields[hits.index(same_pos[0])][1:]), val))
