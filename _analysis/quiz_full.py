@@ -256,7 +256,7 @@ function render(){
     const rowCls = isNar ? "narr" : (p.state === "native" ? "nativo" : (p.state === "map" ? "maprow" : ""));
     h += '<tr class="' + rowCls + '" id="pc-' + p.no + '"><td class="sc">' +
          (p.no + 1) + '</td><td class="txt">' + (p.spk ? '<span class="spk">' + esc(p.spk) + '</span>' : '') +
-         esc(p.text) + '</td><td>' + cell + '</td></tr>';
+         esc(p.text.replace(/\n/g, "")) + '</td><td>' + cell + '</td></tr>';
   });
   document.getElementById("tb-pc").innerHTML = h;
 
