@@ -94,24 +94,22 @@ def main():
             hits = idx.get(k, [])
             fields = [lines[i].split("\t") for i in hits]
 
-            # PC 原生有语音：这条 key 任何一条是 play=0 就不再动
-            if any(len(f) >= 3 and f[2] == "0" for f in fields):
-                skip_native += 1
-                continue
-            # 同一个录音已经挂过（同一句话在别的场景也用它）：不重复写
-            if any(len(f) >= 2 and f[1] == r["vid"] for f in fields):
-                skip_same += 1
-                continue
-            # 同一句话在本章第二个位置出现：map 允许多条同 key 记录，
-            # 运行时按光标取"当前句之后最近的一条"，所以这里要**再加一条**，
-            # 不能只留第一处（那会让后半句拿到前半句的录音）。
-            # 章列按数值比，别被 "0105" 这种前导零骗过去。
             def same_chapter(f):
                 try:
                     return int(f[3]) == int(chcol)
                 except (IndexError, ValueError):
                     return False
 
+            # 只有"本章"的原生记录才拦：同一句话在别的章是原生，不代表这句也别补
+            if any(len(f) >= 3 and f[2] == "0" and same_chapter(f) for f in fields):
+                skip_native += 1
+                continue
+            # 这条记录已经在了（同 key/同章/同 rec/同语音）：别重复写
+            if any(len(f) >= 5 and same_chapter(f) and f[1] == r["vid"] and f[4] == r["rec"]
+                   for f in fields):
+                skip_same += 1
+                continue
+            # 同章同 rec 但语音不同：用户改过，覆盖
             same_pos = [i for i, f in zip(hits, fields)
                         if len(f) >= 5 and same_chapter(f) and f[4] == r["rec"]]
             if same_pos:
@@ -119,6 +117,8 @@ def main():
                 upd += 1
                 changed.append(("~", k, "\t".join(fields[hits.index(same_pos[0])][1:]), val))
                 continue
+            # 同一句话在本章另一个位置出现：map 允许多条同 key 记录，
+            # 运行时按光标取"当前句之后最近的一条"，所以这里要**再加一条**。
             lines.append("%s\t%s" % (k, val))
             idx[k].append(len(lines) - 1)
             add += 1
