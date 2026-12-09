@@ -95,13 +95,23 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
         else:
             r["n"] = None
     pos = {id(r): i for i, r in enumerate(ps)}
+    vid2n = {r["vid"]: r["n"] for r in ps if r["n"] and r["vid"]}
 
+    nat = qb.native_map(ch, units, tab)
+    mapdict = {}
+    for line in open(os.path.join(qb.ROOT, "JPVoice.map"), encoding="utf-8"):
+        q = line.rstrip("\n").split("\t")
+        if len(q) >= 5 and q[0]:
+            mapdict[q[0]] = q[1]
     pc = []
     for u in units:
-        voiced = u["key"] in mapkeys
+        nid = nat.get(u["no"])
+        mp = mapdict.get(u["key"])
+        state = "native" if nid else ("map" if mp else "todo")
         pc.append({"no": u["no"], "spk": u["speaker"] or "", "text": u["text"],
-                   "kind": u["kind"], "voiced": voiced,
-                   "mapped": u["kind"] in ("line", "psych") and not voiced,
+                   "kind": u["kind"], "state": state, "nvid": nid or "", "mps": mp or "",
+                   "native": state == "native", "voiced": state != "todo",
+                   "mapped": u["kind"] in ("line", "psych") and state != "native",
                    "key": u["key"]})
 
     # 场景分隔：PS 侧取该场景记录在左栏里的位置，PC 侧取它的匹配窗口起点
@@ -128,12 +138,18 @@ def build_chapter(ch, units, tab, scenes_meta, mapkeys):
     # 预填：只在各自的 PC 区间 / PS 区间里找
     pre = {}
     for s in scenes:
-        sub_ps = [(r["n"], r["spk"], r["text"], r["kind"]) for r in ps
-                  if r["n"] and s["ps_at"] is not None and s["ps_at"] <= pos[id(r)] < s["ps_end"]]
+        sub = [r for r in ps if r["n"] and s["ps_at"] is not None
+               and s["ps_at"] <= pos[id(r)] < s["ps_end"]]
+        sub_ps = [(r["n"], r["spk"], r["text"], r["kind"]) for r in sub]
         sub_pc = [u for u in units if s["pc_at"] <= u["no"] < s["pc_end"]]
         got = qb.prefill(sub_pc, sub_ps)
         for k, v in got.items():
             pre[str(k)] = [v[0], round(v[1], 3)]
+        # 补丁已经配过的：直接用 JPVoice.map 里的语音 ID 反查编号（整章编号是连续的）
+        for u in sub_pc:
+            mp = mapdict.get(u["key"])
+            if mp and mp in vid2n:
+                pre[str(u["no"])] = [vid2n[mp], 1.0]
     for e in pc:
         e.pop("key", None)
     return {"chapter": ch, "ps": ps, "pc": pc, "scenes": scenes, "pre": pre}

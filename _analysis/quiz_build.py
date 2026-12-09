@@ -181,6 +181,70 @@ def pc_units(chapter, names):
 
 
 # ---------------------------------------------------------------- PS 剧本
+def native_map(ch, units, tab):
+    """spt 里的语音 ID 序列 → PC 行号（= PC 原生有语音的行，带原生 ID）。
+
+    先用「ID ↔ PS 文本 ↔ PC 行」完全相同的句子当锚点（实测单调、无逆序），
+    再在相邻锚点之间用模糊匹配把剩下的 ID 分配掉；复刻版自己加的录音按顺序补位。
+    """
+    ids = spt_ids(ch)
+    ps_text = {}
+    for rec, vid, text in tab.get(ch, []):
+        if vid:
+            ps_text.setdefault(vid, []).append(ps_info(text)[1])
+    idx = collections.defaultdict(list)
+    for u in units:
+        if u["kind"] in ("line", "psych") and u["key"]:
+            idx[u["key"]].append(u["no"])
+    anchors = []
+    for i, vid in enumerate(ids):
+        for t in ps_text.get(vid, []):
+            k = norm(t)
+            if len(k) >= 6 and len(idx.get(k, [])) == 1:
+                anchors.append((idx[k][0], i, vid))
+                break
+    anchors.sort()
+    out = {a[0]: a[2] for a in anchors}
+    taken = set(out)
+    bounds = [(-1, -1)] + [(a[0], a[1]) for a in anchors] + [(len(units), len(ids))]
+    for (l0, i0), (l1, i1) in zip(bounds, bounds[1:]):
+        gap_ids = [ids[k] for k in range(i0 + 1, i1)]
+        if not gap_ids:
+            continue
+        cand = [u for u in units if l0 < u["no"] < l1
+                and u["kind"] in ("line", "psych") and u["no"] not in taken]
+        if not cand:
+            continue
+        j = 0
+        for vid in gap_ids:
+            texts = [norm(t) for t in ps_text.get(vid, [])]
+            best = None
+            if texts:
+                for c in cand[j:]:
+                    r = max(difflib.SequenceMatcher(None, c["key"], t).ratio() for t in texts)
+                    if r >= 0.55 and (best is None or r > best[0]):
+                        best = (r, c)
+                    if best and r >= 0.95:
+                        break
+            if best:
+                out[best[1]["no"]] = vid
+                taken.add(best[1]["no"])
+                j = cand.index(best[1]) + 1
+            else:
+                while j < len(cand) and cand[j]["no"] in taken:
+                    j += 1
+                if j < len(cand):
+                    out[cand[j]["no"]] = vid
+                    taken.add(cand[j]["no"])
+                    j += 1
+    return out
+
+
+def spt_ids(ch):
+    b = bytes(v ^ 0xFF for v in open(os.path.join(SPT, ch + ".spt"), "rb").read())
+    return [m.group().decode() for m in re.finditer(rb"[a-z]{2}[0-9]{6}", b)]
+
+
 def ps_records():
     tab = collections.defaultdict(list)
     for line in open(os.path.join(A, "vmc_pairs.tsv"), encoding="utf-8"):
