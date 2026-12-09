@@ -1221,53 +1221,57 @@ static int IsStripped(int cp)
     return 0;
 }
 
-/* The engine drops the leading 「……」 run when it draws a line, so the script's
-   「……はっ」 reaches us as 「…はっ」 or 「はっ」 and neither is the map key.  The
-   remake also trimmed the run on some lines and kept it on others, so the two
-   sides can disagree in either direction: never trust the run, compare bodies.
-   A speaker prefix ("要") is kept out of the body but still has to agree when
-   both sides carry one - otherwise 花's line could answer 要's name plate.
-   Sets *outPrefix (bytes before 「) and *outHad (a run was cut); returns the
-   offset of the body. */
-static int LeadRunBody(const char *s, int n, int *outPrefix, int *outHad)
+/* 引擎画台词时会把「……」那一段吃掉 —— 不只是行首：脚本里的
+   「ええ。……キッス、買いませんか？」在屏幕上就是「ええ。キッス、買いませんか？」。
+   重制版自己也是有的句子留、有的句子删，所以两边谁多谁少都不固定。
+   这里把 …/―/—/‐ 的连续段在**两边任意位置**都跳过再逐字节比，只要一侧真有段落
+   就算"省略号无关的相等"。名字牌（要「…」）也照常参与比较，天然要求同一个人。 */
+static int EllipEq(const char *a, int alen, const char *b, int blen, int *outHad)
 {
-    const unsigned char *u = (const unsigned char *)s;
-    int i = 0, had = 0, prefix = 0;
-
-    /* find the opening bracket, but only in a short speaker prefix */
-    while (i + 2 < n && !(u[i] == 0xE3 && u[i + 1] == 0x80 &&
-                          (u[i + 2] == 0x8C || u[i + 2] == 0x8E))) {
-        if (i >= 18) break;
-        i++;
-    }
-    if (i + 2 < n && u[i] == 0xE3 && u[i + 1] == 0x80 &&
-        (u[i + 2] == 0x8C || u[i + 2] == 0x8E)) {
-        prefix = i;
-        i += 3;
-    } else {
-        i = 0;                          /* no bracket: run starts the string */
-    }
+    const unsigned char *pa = (const unsigned char *)a;
+    const unsigned char *pb = (const unsigned char *)b;
+    int i = 0, j = 0, had = 0;
 
     for (;;) {
-        int cp, len;
-
-        if (i >= n) break;
-        if (u[i] < 0x80) { cp = u[i]; len = 1; }
-        else if ((u[i] & 0xE0) == 0xC0 && i + 1 < n) {
-            cp = ((u[i] & 0x1F) << 6) | (u[i + 1] & 0x3F); len = 2;
-        } else if ((u[i] & 0xF0) == 0xE0 && i + 2 < n) {
-            cp = ((u[i] & 0x0F) << 12) | ((u[i + 1] & 0x3F) << 6) | (u[i + 2] & 0x3F);
-            len = 3;
-        } else break;
-
-        if (cp != 0x2026 && cp != 0x2015 && cp != 0x2014 && cp != 0x2010 &&
-            cp != 0xFF0D) break;
-        i += len;
-        had = 1;
+        /* 跳过 a 侧的一段省略号/破折号 */
+        while (i < alen) {
+            int cp, len;
+            if (pa[i] < 0x80) { cp = pa[i]; len = 1; }
+            else if ((pa[i] & 0xE0) == 0xC0 && i + 1 < alen) {
+                cp = ((pa[i] & 0x1F) << 6) | (pa[i + 1] & 0x3F); len = 2;
+            } else if ((pa[i] & 0xF0) == 0xE0 && i + 2 < alen) {
+                cp = ((pa[i] & 0x0F) << 12) | ((pa[i + 1] & 0x3F) << 6) |
+                     (pa[i + 2] & 0x3F);
+                len = 3;
+            } else break;
+            if (cp != 0x2026 && cp != 0x2015 && cp != 0x2014 && cp != 0x2010 &&
+                cp != 0xFF0D) break;
+            i += len;
+            had = 1;
+        }
+        /* 跳过 b 侧的一段 */
+        while (j < blen) {
+            int cp, len;
+            if (pb[j] < 0x80) { cp = pb[j]; len = 1; }
+            else if ((pb[j] & 0xE0) == 0xC0 && j + 1 < blen) {
+                cp = ((pb[j] & 0x1F) << 6) | (pb[j + 1] & 0x3F); len = 2;
+            } else if ((pb[j] & 0xF0) == 0xE0 && j + 2 < blen) {
+                cp = ((pb[j] & 0x0F) << 12) | ((pb[j + 1] & 0x3F) << 6) |
+                     (pb[j + 2] & 0x3F);
+                len = 3;
+            } else break;
+            if (cp != 0x2026 && cp != 0x2015 && cp != 0x2014 && cp != 0x2010 &&
+                cp != 0xFF0D) break;
+            j += len;
+            had = 1;
+        }
+        if (i >= alen || j >= blen) break;
+        if (pa[i] != pb[j]) { *outHad = had; return 0; }
+        i++;
+        j++;
     }
-    *outPrefix = prefix;
     *outHad = had;
-    return i;
+    return i >= alen && j >= blen;
 }
 
 /* strip blanks and the punctuation above from a utf-8 string */
@@ -1518,35 +1522,26 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
     return chosen >= 0;
 }
 
-/* Last-resort scan: compare ignoring the leading ellipsis run.  Used only after
-   every exact pass has failed, so a plain 「はっ」 still prefers its own key. */
+/* Last-resort scan: compare ignoring the …/―/—/‐ runs on both sides.  Used only
+   after every exact pass has failed, so a plain 「はっ」 still prefers its own key. */
 static int ScanStripped(const char *cand, int clen, int mode, int ahead,
                         int allowWild, int *outEntry, int *outDistinct)
 {
-    int ci, chad, cpre, cbody, i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
+    int i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
     char ids[12][9];
 
     *outEntry = -1;
     *outDistinct = 0;
     if (clen <= 0) return 0;
-    ci = LeadRunBody(cand, clen, &cpre, &chad);
-    cbody = clen - ci;
-    if (cbody <= 0) return 0;
 
     for (i = 0; i < g_mapN; i++) {
         MAPENT *e = &g_map[i];
         int wild = (e->file < 0);
-        int ki, khad, kpre, kbody, rec;
+        int had = 0, rec;
 
         if (wild && !allowWild) continue;
-        ki = LeadRunBody(e->key, e->klen, &kpre, &khad);
-        if (!chad && !khad) continue;             /* the exact pass owns this one */
-        /* a name plate that both sides carry has to be the same person */
-        if (cpre > 0 && kpre > 0 &&
-            (cpre != kpre || memcmp(cand, e->key, (size_t)cpre) != 0)) continue;
-        kbody = e->klen - ki;
-        if (kbody != cbody) continue;
-        if (memcmp(e->key + ki, cand + ci, (size_t)cbody) != 0) continue;
+        if (!EllipEq(cand, clen, e->key, e->klen, &had)) continue;
+        if (!had) continue;                       /* 完全一样：精确匹配那一步已经管了 */
 
         if (!wild && mode >= 1) {
             if (e->file != g_curFile) continue;

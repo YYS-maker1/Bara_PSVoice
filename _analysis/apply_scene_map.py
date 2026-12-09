@@ -105,8 +105,15 @@ def main():
             # 同一句话在本章第二个位置出现：map 允许多条同 key 记录，
             # 运行时按光标取"当前句之后最近的一条"，所以这里要**再加一条**，
             # 不能只留第一处（那会让后半句拿到前半句的录音）。
+            # 章列按数值比，别被 "0105" 这种前导零骗过去。
+            def same_chapter(f):
+                try:
+                    return int(f[3]) == int(chcol)
+                except (IndexError, ValueError):
+                    return False
+
             same_pos = [i for i, f in zip(hits, fields)
-                        if len(f) >= 5 and f[3] == chcol and f[4] == r["rec"]]
+                        if len(f) >= 5 and same_chapter(f) and f[4] == r["rec"]]
             if same_pos:
                 lines[same_pos[0]] = "%s\t%s" % (k, val)
                 upd += 1
