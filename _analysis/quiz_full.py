@@ -172,8 +172,8 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  tr.maprow td{background:#fffbeb}
  input.mapped{background:#fef3c7;border-color:#f59e0b}
  input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
- tr.hit td{background:#fff3b0 !important}
- tr.hit.cur td{background:#fde68a !important}
+ tr.hit td{box-shadow:inset 0 0 0 2px #f59e0b}
+ tr.pshl td, tr.pcsel td{background:#fff59d !important}
  tr.pshl td{background:#dbeafe !important;box-shadow:inset 3px 0 0 #2563eb}
  .mini{font-size:11px;padding:0 6px;border-radius:10px;border:1px solid #93b4f8;background:#fff;color:#1e40af;cursor:pointer;font-weight:400}
  .mini:hover{background:#e8eefc}
@@ -277,7 +277,7 @@ function render(){
       if (v && /^[A-Z]/.test(v) && scTag(pcDiv[i]) && v[0] !== scTag(pcDiv[i])) cls += " xs";
       cell = '<input id="in-' + p.no + '" type="text" size="4" value="' + (v || '') + '" class="' + cls +
              '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)"' +
-             ' onfocus="hlPS(this.value)" onblur="hlPS(\'\')">' +
+             ' onfocus="hlPS(this.value,' + p.no + ')" onblur="hlPS(\'\',\'\')">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
       cell = isNar ? '<span class="sc">（叙述）</span>'
@@ -307,14 +307,18 @@ function setv(no, v){
       if (/^[A-Z]/.test(v) && tag && v[0] !== tag) cls += " xs";
     }
     inp.className = cls;
-    if (document.activeElement === inp) hlPS(v);
+    if (document.activeElement === inp) hlPS(v, no);
   }
   save();
 }
 function scTag(i){ const s = DATA.scenes[i]; return (s && s.tag) ? s.tag : ""; }
 let NUMREC = {};
-function hlPS(v){
-  document.querySelectorAll("tr.pshl").forEach(e => e.classList.remove("pshl"));
+function hlPS(v, no){
+  document.querySelectorAll("tr.pshl, tr.pcsel").forEach(e => e.classList.remove("pshl", "pcsel"));
+  if (no !== undefined && no !== null && no !== "") {
+    const pr = document.getElementById("pc-" + no);
+    if (pr) pr.classList.add("pcsel");
+  }
   v = (v || "").trim().toUpperCase();
   if (!v) return;
   const rec = NUMREC[v];
