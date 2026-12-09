@@ -214,6 +214,25 @@ def build(ch):
             if cur is None or abs(r - s["rec"]) < abs(cur[0] - s["rec"]):
                 best[key] = (r, h[1])
         prs = sorted(v[0] for v in best.values())
+        # 再按"rec 连续"把这块补全：从锚点往两侧走，遇到 3 条以上连续空记录才停
+        # （空记录是场景之间的填充）。这样不会因为某句落点跑偏而把整块切短。
+        j0 = recs.index(s["rec"]) if s["rec"] in recs else None
+        if j0 is not None:
+            keep = set(prs) | {recs[j0]}
+            for step in (1, -1):
+                j = j0 + step
+                gap = 0
+                while 0 <= j < len(recs) and len(keep) < 260:
+                    r = recs[j]
+                    if not by_rec[r][2].strip():
+                        gap += 1
+                        if gap >= 3:
+                            break
+                    else:
+                        gap = 0
+                    keep.add(r)
+                    j += step
+            prs = sorted(keep)
         # 左栏按"落点"排序（= PC 顺序），这样和右栏从同一处开始，而不是按 rec 排
         def rank(r):
             if r in hits:
