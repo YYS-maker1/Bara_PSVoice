@@ -149,10 +149,19 @@ def build(ch):
     ps_all, pc_all, out_scenes = [], [], []
     for si, s in enumerate(slots):
         lo, hi = s["lo"], s["hi"]
-        pc_blk = units[lo:hi]
         prs = [recs_r for recs_r in recs
                if lo <= hits.get(recs_r, (10 ** 9, 0))[0] < hi]
         ps_blk = [by_rec[r] for r in prs if by_rec[r][2].strip()]
+        # 用**本场景这批 PS 记录**的落点来收紧 PC 区间：
+        # 左边 PS 是对的，PC 头尾多出来的就是"没被本场任何一句命中"的部分
+        pos = [hits[r][0] for r in prs if r in hits]
+        if pos:
+            m0, m1 = min(pos), max(pos)
+            lo = max(lo, m0 - 1)
+            hi = min(hi, m1 + 2)
+            if hi <= lo:
+                hi = lo + 1
+        pc_blk = units[lo:hi]
         if not ps_blk or not pc_blk:
             continue
         ps_at = len(ps_all)
