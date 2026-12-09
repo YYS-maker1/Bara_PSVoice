@@ -204,6 +204,9 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  tr.maprow td{background:#fffbeb}
  input.mapped{background:#fef3c7;border-color:#f59e0b}
  input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
+ input.flash{background:#bbf7d0 !important;border-color:#16a34a !important}
+ tr.fillable{cursor:pointer}
+ tr.fillable:hover td{background:#f0f7ff}
  tr.hit td{box-shadow:inset 0 0 0 2px #f59e0b}
  tr.pshl td, tr.pcsel td{background:#fff59d !important}
  .mini{font-size:11px;padding:0 6px;border-radius:10px;border:1px solid #93b4f8;background:#fff;color:#1e40af;cursor:pointer;font-weight:400}
@@ -282,7 +285,9 @@ function render(){
            (s.tag ? '　<b class="tagbadge">编号 ' + s.tag + '*</b>' : '') + '</td></tr>';
     }
     const num = r.n ? '<span class="num">' + r.n + '</span>' : '<span class="num off">·</span>';
-    h += '<tr class="' + (r.n ? '' : 'narr') + '" id="ps-' + r.rec + '"><td>' + num + '</td><td class="txt">' +
+    h += '<tr class="' + (r.n ? 'fillable' : 'narr') + '" id="ps-' + r.rec + '"' +
+         (r.n ? ' ondblclick="fillToActive(\'' + r.n + '\')" title="双击：填到刚才那个输入框"' : '') +
+         '><td>' + num + '</td><td class="txt">' +
          (r.spk ? '<span class="spk">' + esc(r.spk) + '</span>' : '') + esc(r.text) + '</td></tr>';
   });
   document.getElementById("tb-ps").innerHTML = h;
@@ -308,7 +313,7 @@ function render(){
       if (v && /^[A-Z]/.test(v) && scTag(pcDiv[i]) && v[0] !== scTag(pcDiv[i])) cls += " xs";
       cell = '<input id="in-' + p.no + '" type="text" size="4" value="' + (v || '') + '" class="' + cls +
              '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)"' +
-             ' onfocus="hlPS(this.value,' + p.no + ')" onblur="hlPS(\'\',\'\')">' +
+             ' onfocus="hlPS(this.value,' + p.no + ');lastInputId=this.id" onblur="hlPS(\'\',\'\')">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
       cell = isNar ? '<span class="sc">（叙述）</span>'
@@ -341,6 +346,17 @@ function setv(no, v){
     if (document.activeElement === inp) hlPS(v, no);
   }
   save();
+}
+let lastInputId = null;
+function fillToActive(num){
+  if (!lastInputId) return;
+  const inp = document.getElementById(lastInputId);
+  if (!inp) return;
+  inp.value = num;
+  setv(parseInt(lastInputId.replace("in-", ""), 10), num);
+  inp.classList.add("flash");
+  setTimeout(() => inp.classList.remove("flash"), 500);
+  hlPS(num, parseInt(lastInputId.replace("in-", ""), 10));
 }
 function scTag(i){ const s = DATA.scenes[i]; return (s && s.tag) ? s.tag : ""; }
 let NUMREC = {};
