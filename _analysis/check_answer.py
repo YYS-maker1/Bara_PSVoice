@@ -58,7 +58,7 @@ def main():
     ch = sys.argv[1] if len(sys.argv) > 1 else "0103"
     th = float(sys.argv[2]) if len(sys.argv) > 2 else 0.55
     d, by_num, scene_of = load_quiz(ch)
-    ans = os.path.join(ROOT, "_answer", "scene_%s.tsv" % ch)
+    ans = sys.argv[3] if len(sys.argv) > 3 else os.path.join(ROOT, "_answer", "scene_%s.tsv" % ch)
     raw = open(ans, encoding="utf-8").read().split("\n")
     recs, cur = [], None
     for line in raw:
@@ -109,5 +109,6 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 
