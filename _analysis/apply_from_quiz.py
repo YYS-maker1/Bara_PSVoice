@@ -31,6 +31,10 @@ def main():
     src = sys.argv[2]
     dry = "--dry" in sys.argv
     byn = load_quiz(ch)
+    tab = qb.ps_records()
+    names = qb.ps_speakers(tab)
+    units = qb.pc_units(ch, names)
+    nat = qb.native_map(ch, units, tab, loose=True)   # PC 本来就有语音的行
     raw = open(src, encoding="utf-8").read().split("\n")
     recs, cur = [], None
     for line in raw:
@@ -45,6 +49,7 @@ def main():
 
     out = ["chapter\tscene\tpair\tpc_no\tpc_text\tps_num\tps_rec\tps_vid\tps_text\tscore\tspeaker"]
     miss = 0
+    skip_native = 0
     filled = 0
     for line in recs:
         p = line.split("\t")
@@ -54,6 +59,12 @@ def main():
         if not num:
             continue
         filled += 1
+        try:
+            if int(p[3]) - 1 in nat:
+                skip_native += 1
+                continue
+        except Exception:
+            pass
         r = byn.get(num)
         if not r:
             miss += 1
@@ -64,7 +75,7 @@ def main():
         out.append("\t".join(x.replace("\t", " ") for x in row))
     tmp = os.path.join(A, "_apply_%s.tsv" % ch)
     open(tmp, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
-    print("答案 %d 行（填了 %d），编号查不到 %d 条 → 生成 %s" % (len(recs) - 1, filled, miss, os.path.basename(tmp)))
+    print("答案 %d 行（填了 %d），跳过原生语音 %d 条，编号查不到 %d 条 → 生成 %s" % (len(recs) - 1, filled, skip_native, miss, os.path.basename(tmp)))
     cmd = [sys.executable, os.path.join(A, "apply_scene_map.py"), ch, tmp]
     if dry:
         cmd.append("--dry")
@@ -74,4 +85,5 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
 

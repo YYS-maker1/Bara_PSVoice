@@ -1,4 +1,4 @@
-"""quiz_build.py — 场景切片（PC 侧按 PS 首末句定位）+ 台词级预填 + 生成 HTML 问卷。
+﻿"""quiz_build.py — 场景切片（PC 侧按 PS 首末句定位）+ 台词级预填 + 生成 HTML 问卷。
 
 用法:
   python _analysis/quiz_build.py                 # 只出诊断表 scene_slice.tsv
@@ -181,7 +181,7 @@ def pc_units(chapter, names):
 
 
 # ---------------------------------------------------------------- PS 剧本
-def native_map(ch, units, tab):
+def native_map(ch, units, tab, loose=False):
     """spt 里的语音 ID 序列 → PC 行号（= PC 原生有语音的行，带原生 ID）。
 
     先用「ID ↔ PS 文本 ↔ PC 行」完全相同的句子当锚点（实测单调、无逆序），
@@ -205,8 +205,42 @@ def native_map(ch, units, tab):
                 break
     anchors.sort()
     out = {a[0]: a[2] for a in anchors}
-    # 只认"文本完全一致"的锚点。之前还会用「模糊相似 + 按顺序硬塞」补位，
-    # 那会把没有原生语音的行误标成原生，所以取消。
+    if not loose:
+        return out
+    # loose=True：实装时用的"宁可多判"版本。锚点之间用模糊匹配 + 按顺序补位，
+    # 目的是尽量别把"游戏本来就有语音"的句子也写进 map（否则会双声）。
+    taken = set(out)
+    bounds = [(-1, -1)] + [(a[0], a[1]) for a in anchors] + [(len(units), len(ids))]
+    for (l0, i0), (l1, i1) in zip(bounds, bounds[1:]):
+        gap = [ids[k] for k in range(i0 + 1, i1)]
+        if not gap:
+            continue
+        cand = [u for u in units if l0 < u["no"] < l1
+                and u["kind"] in ("line", "psych") and u["no"] not in taken]
+        if not cand:
+            continue
+        j = 0
+        for vid in gap:
+            texts = [norm(t) for t in ps_text.get(vid, [])]
+            best = None
+            if texts:
+                for c in cand[j:]:
+                    r = max(difflib.SequenceMatcher(None, c["key"], t).ratio() for t in texts)
+                    if r >= 0.85 and (best is None or r > best[0]):
+                        best = (r, c)
+                    if best and r >= 0.98:
+                        break
+            if best:
+                out[best[1]["no"]] = vid
+                taken.add(best[1]["no"])
+                j = cand.index(best[1]) + 1
+            else:
+                while j < len(cand) and cand[j]["no"] in taken:
+                    j += 1
+                if j < len(cand):
+                    out[cand[j]["no"]] = vid
+                    taken.add(cand[j]["no"])
+                    j += 1
     return out
 
 
@@ -965,3 +999,4 @@ th{background:#f0f3f7}a{color:#2563eb}small{color:#666}</style></head><body>
 
 if __name__ == "__main__":
     sys.exit(main())
+
