@@ -1259,31 +1259,48 @@ static int RecKeyExists(unsigned h, int chap, int rec, int off)
     return 0;
 }
 
-/* 候选挑法：本章里"条号比上一条大"的里挑最小的一条（只能往后走）；
-   本章只有一条就直接用；本章没有、全局只有一条（换章）就用；
-   其余一律放弃（闸①）。 */
-static int RecPick(int cand[][2], int n, int prefer, int *chap, int *rec)
+/* 只看一个章里的候选。返回 1 = 选中，0 = 本章有条目但分不出来，-1 = 本章没有。
+   exact=1 表示"全文精确档"：候选的文本完全一样，只是同一条台词在脚本里出现了
+   两次（0107 的 2870/2901、2871/2902 就是宪実编走两遍），这种时候挑哪条播放的
+   都是同一句话，所以本章多条又都不在游标前方时，退而取本章最靠前的一条，
+   总比整句哑掉好。前缀档（exact=0）仍然严格放弃 —— 那里的候选文本并不相同。 */
+static int RecPickIn(int cand[][2], int n, int pch, int exact, int *chap, int *rec)
 {
-    int i, npref = 0, only = -1, fwd = -1, fwdRec = 0, last;
+    int i, npref = 0, best = -1, bestRec = 0, fwd = -1, fwdRec = 0, last;
 
-    if (prefer > 0) {
-        last = LastRecOf(prefer);
-        for (i = 0; i < n; i++)
-            if (cand[i][0] == prefer) {
-                npref++;
-                only = i;
-                if (last < 0 || cand[i][1] > last)
-                    if (fwd < 0 || cand[i][1] < fwdRec) { fwd = i; fwdRec = cand[i][1]; }
-            }
-        if (npref == 1) {
-            *chap = cand[only][0]; *rec = cand[only][1];
-            return 1;
+    if (pch <= 0) return -1;
+    last = LastRecOf(pch);
+    for (i = 0; i < n; i++)
+        if (cand[i][0] == pch) {
+            npref++;
+            if (best < 0 || cand[i][1] < bestRec) { best = i; bestRec = cand[i][1]; }
+            if (last < 0 || cand[i][1] > last)
+                if (fwd < 0 || cand[i][1] < fwdRec) { fwd = i; fwdRec = cand[i][1]; }
         }
-        if (fwd >= 0) {
-            *chap = cand[fwd][0]; *rec = cand[fwd][1];
-            return 1;
-        }
-        if (npref > 1) return 0;        /* 本章有多条、又都不在前方 → 放弃 */
+    if (!npref) return -1;
+    if (fwd >= 0) { *chap = cand[fwd][0]; *rec = cand[fwd][1]; return 1; }
+    if (npref == 1 || exact) { *chap = cand[best][0]; *rec = cand[best][1]; return 1; }
+    return 0;
+}
+
+/* 候选挑法：本章里"条号比上一条大"的里挑最小的一条（只能往后走）；
+    本章只有一条就直接用；本章没有、全局只有一条（换章）就用；
+    其余一律放弃（闸①）。
+    prefer = 上一句认出来的章；hint = 这次打开的 spt 章号。
+    prefer 只是"上一句在哪章认出来的"，换章之后它会过期（104 → 107 时整段
+    旁白都被当成"本章没有"而哑掉），所以 prefer 章里查不到时要再试 hint 章。 */
+static int RecPick(int cand[][2], int n, int prefer, int hint, int exact,
+                   int *chap, int *rec)
+{
+    int r;
+
+    r = RecPickIn(cand, n, prefer, exact, chap, rec);
+    if (r > 0) return 1;
+    if (r == 0) return 0;
+    if (hint > 0 && hint != prefer) {
+        r = RecPickIn(cand, n, hint, exact, chap, rec);
+        if (r > 0) return 1;
+        if (r == 0) return 0;
     }
     if (n == 1) {
         *chap = cand[0][0]; *rec = cand[0][1];
@@ -1295,7 +1312,7 @@ static int RecPick(int cand[][2], int n, int prefer, int *chap, int *rec)
 /* 一档：整条文本完全相同。
    同一句在多章/同一章的多条记录里都可能出现（「え？」在一章里就有十几条），
    交给 RecPick 按"只能往后走"去挑；分不出来就放弃。 */
-static int RecFindFull(unsigned h, int prefer, int *chap, int *rec)
+static int RecFindFull(unsigned h, int prefer, int hint, int *chap, int *rec)
 {
     int lo, hi, i, n = 0, cand[32][2];
 
@@ -1314,7 +1331,7 @@ static int RecFindFull(unsigned h, int prefer, int *chap, int *rec)
         n++;
     }
     if (!n) return 0;
-    return RecPick(cand, n, prefer, chap, rec);
+    return RecPick(cand, n, prefer, hint, 1, chap, rec);
 }
 
 /* 二档：整段拼接文本必须连续出现在同一条记录里。
@@ -1322,7 +1339,7 @@ static int RecFindFull(unsigned h, int prefer, int *chap, int *rec)
    off + (n-16) 处 —— 两条记录各拼一半的文本过不了这一关。
    拼接不足 16 字（闸②）直接不查。 */
 static int RecFindSeg(const unsigned char *u8, const int *off, int n, int prefer,
-                      int *chap, int *rec)
+                      int hint, int *chap, int *rec)
 {
     unsigned h0, h1;
     int lo, hi, i, want, nc = 0, cand[32][2];
@@ -1346,7 +1363,7 @@ static int RecFindSeg(const unsigned char *u8, const int *off, int n, int prefer
         nc++;
     }
     if (!nc) return 0;
-    return RecPick(cand, nc, prefer, chap, rec);
+    return RecPick(cand, nc, prefer, hint, 0, chap, rec);
 }
 
 static const char *VoiceOfRec(int chap, int rec)
@@ -1444,11 +1461,11 @@ static void RecProbe(const char *src)
             lstrcatA(buf, src);
         n = NormSeg(buf, (int)lstrlenA(buf), u8, (int)sizeof(u8), off, MAXTXTCHARS, NULL);
         if (n <= 0) continue;
-        if (RecFindFull(Fnv1a(u8, off[n]), prefer, &chap, &rec)) {
+        if (RecFindFull(Fnv1a(u8, off[n]), prefer, g_chapterHint, &chap, &rec)) {
             hit = 1;
             break;
         }
-        if (RecFindSeg(u8, off, n, prefer, &chap, &rec)) {
+        if (RecFindSeg(u8, off, n, prefer, g_chapterHint, &chap, &rec)) {
             hit = 1;
             break;
         }
@@ -3949,7 +3966,7 @@ static void EmitFrame(void)
                     /* 原生盾：这一句刚刚被 PC 原生语音认领过（map 通道 play=0），
                        记录号通道不许再补一句 —— 问卷填了也压不过原生语音。 */
                     if (NativeVeto(cur[i])) {
-                        QLog("NATGUARD-REC", g_recId, cur[i]);
+                        QLog("NATGUARD-REC", g_recRec, cur[i]);
                     } else {
                         PlayMapped(g_recId, -1, -1);
                     }
