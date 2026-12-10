@@ -612,14 +612,19 @@ static int   g_lastCmpSrc;
 static DWORD g_lastCmpTick;
 
 #define CMPHIST 8
-static struct { unsigned src; DWORD t; } g_cmpH[CMPHIST];
+/* 去重按 (指针, 内容哈希)：引擎会反复重用同一块行缓冲（每 1024 字节一格），
+   以前只按指针去重，同一格里换了新台词也会被吞掉 —— 那正是 compose 流
+   "一半的行根本没进来"的原因。现在指针相同但内容变了照样记。 */
+static struct { unsigned src; unsigned h; DWORD t; } g_cmpH[CMPHIST];
 static int g_cmpI;
 
-static int CmpRecent(unsigned src, DWORD now)
+static int CmpRecent(unsigned src, unsigned h, DWORD now)
 {
     int i;
     for (i = 0; i < CMPHIST; i++)
-        if (g_cmpH[i].src == src && (DWORD)(now - g_cmpH[i].t) < 5000) return 1;
+        if (g_cmpH[i].src == src && g_cmpH[i].h == h &&
+            (DWORD)(now - g_cmpH[i].t) < 5000)
+            return 1;
     return 0;
 }
 
@@ -664,6 +669,7 @@ static void __cdecl JV_OnMsgWin(void *win)
 /* 文本合成：arg5 = 原始台词。记指针、与上一行的差、算出来的格号、4 个整数参数 */
 static void Cp932ToUtf8(const char *s, int len, char *out, int cap);   /* 在下面定义 */
 static void RecProbe(const char *src);                                 /* 在下面定义 */
+static unsigned Fnv1a(const unsigned char *p, int n);                  /* 在下面定义 */
 
 /* 对白用的不是那张 128 字节的表：进 compose 之前引擎先把文本拷进 1024 字节的
    缓冲（实测 0x4827C558 / C958 / CD58，彼此差 1024），指针本身不再带记录信息。
@@ -741,12 +747,18 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
                                  int a3, int a4, unsigned ret)
 {
     char b[120], txt[72];
-    int slot = -1;
+    int slot = -1, tl;
+    unsigned chash = 0;
     DWORD now = GetTickCount();
 
     if (!src || !PlausiblePtr((void *)src)) return;
-    if (CmpRecent(src, now)) return;      /* 同一条每帧都会重合成，去重 */
+    /* 内容哈希（最多 72 字节，和下面 SafeCopy 的上限一致） */
+    tl = (int)lstrlenA((const char *)src);
+    if (tl > (int)sizeof(txt) - 1) tl = (int)sizeof(txt) - 1;
+    if (tl > 0) chash = Fnv1a((const unsigned char *)src, tl);
+    if (CmpRecent(src, chash, now)) return;   /* 同一条每帧都会重合成，去重 */
     g_cmpH[g_cmpI % CMPHIST].src = src;
+    g_cmpH[g_cmpI % CMPHIST].h = chash;
     g_cmpH[g_cmpI % CMPHIST].t = now;
     g_cmpI++;
 
@@ -924,10 +936,22 @@ static int IpCmp(const void *a, const void *b)
    JPVoice.recvoice 章<TAB>条号<TAB>语音ID       （由问卷答案 + recs 生成）
    运行时把 compose 得到的原文（cp932）归一化后算 FNV 哈希，到 recs 里二分，
    命中就拿到条号；再用 (章,条号) 到 recvoice 里查语音。
-   只观察：recplay=1 才让结果参与播放，默认 0 只打 REC2 日志。 */
-#define RECS_MAX 200000
-#define PREFIXCHARS 16
-typedef struct { unsigned h; int chap, rec; } RECENT2;
+   只观察：recplay=1 才让结果参与播放，默认 0 只打 REC2 日志。
+
+   键分两种（同一张表，按 h 排序；off 用来区分）：
+     off = 0xFFFF  整条文本键（原文整条 == 记录整条）
+     off = 0..     锚点窗键：记录文本里"第 off 个字起 16 个字"的窗口
+   匹配时先试整条键；不中就试锚点窗——但**整段拼接文本都必须在同一条记录里**
+   （头 16 字窗口 + 尾 16 字窗口落在同一行、且相对偏移对得上），
+   所以"两条记录的开头各拼一半"这种误配进不来。三道闸：
+     ① 命中多条不同记录 → 放弃
+     ② 拼接文本不足 16 字 → 不查锚点窗
+     ③ 前缀不再是固定 16 字，而是"整段拼接文本"（通常 20~30 字，最长 160） */
+#define RECS_MAX 1100000
+#define ANCHORCHARS 16      /* 锚点窗字数（闸②的下限，也是索引的窗宽） */
+#define MAXTXTCHARS 160
+#define OFF_FULL 0xFFFF
+typedef struct { unsigned h; unsigned short chap, off; int rec; } RECENT2;
 static RECENT2 *g_recs;
 static int g_recsN;
 typedef struct { int chap, rec; char id[9]; } RECV2;
@@ -947,79 +971,58 @@ static unsigned Fnv1a(const unsigned char *p, int n)
     return h;
 }
 
-/* cp932 原文 → 归一化 UTF-8（去掉空白和 …/破折号）→ 算哈希 */
-static unsigned NormHash(const char *cp932, int len)
+/* cp932 原文 → 归一化 UTF-8（去掉空白和 …/破折号）。
+   同时把每个"字符"的字节偏移填进 off[]：off[0]=0，off[c]=第 c 个字之后的字节位置。
+   返回字符数（off[n] 即归一化后的总字节数）。 */
+static int NormSeg(const char *cp932, int len, unsigned char *out, int cap,
+                   int *off, int maxChars)
 {
     WCHAR w[512];
-    int n, i, k = 0;
-    unsigned char out[1024];
+    int n, i, k = 0, c = 0;
 
     if (len <= 0) len = (int)lstrlenA(cp932);
-    if (len > 400) len = 400;
+    if (len > 800) len = 800;
     n = MultiByteToWideChar(932, 0, cp932, len, w, 512);
     if (n <= 0) return 0;
-    for (i = 0; i < n && k < (int)sizeof(out) - 4; i++) {
-        WCHAR c = w[i];
-        if (c == 0x20 || c == 0x09 || c == 0x0D || c == 0x0A || c == 0x3000 ||
-            c == 0x2026 || c == 0x2015 || c == 0x2014 || c == 0x2010 || c == 0xFF0D)
+    off[0] = 0;
+    for (i = 0; i < n && c < maxChars; i++) {
+        WCHAR ch = w[i];
+        if (ch == 0x20 || ch == 0x09 || ch == 0x0D || ch == 0x0A || ch == 0x3000 ||
+            ch == 0x2026 || ch == 0x2015 || ch == 0x2014 || ch == 0x2010 || ch == 0xFF0D)
             continue;
-        if (c < 0x80) {
-            out[k++] = (unsigned char)c;
-        } else if (c < 0x800) {
-            out[k++] = (unsigned char)(0xC0 | (c >> 6));
-            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
+        if (k + 4 > cap) break;
+        if (ch < 0x80) {
+            out[k++] = (unsigned char)ch;
+        } else if (ch < 0x800) {
+            out[k++] = (unsigned char)(0xC0 | (ch >> 6));
+            out[k++] = (unsigned char)(0x80 | (ch & 0x3F));
         } else {
-            out[k++] = (unsigned char)(0xE0 | (c >> 12));
-            out[k++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
-            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
+            out[k++] = (unsigned char)(0xE0 | (ch >> 12));
+            out[k++] = (unsigned char)(0x80 | ((ch >> 6) & 0x3F));
+            out[k++] = (unsigned char)(0x80 | (ch & 0x3F));
         }
-    }
-    return k ? Fnv1a(out, k) : 0;
-}
-
-/* 只算前 maxChars 个字符的 FNV（折行片段用前缀匹配时用） */
-static unsigned HashChars(const unsigned char *p, int n, int maxChars)
-{
-    int i = 0, c = 0;
-    while (i < n && c < maxChars) {
-        int adv = 1;
-        if (p[i] >= 0xF0) adv = 4;
-        else if (p[i] >= 0xE0) adv = 3;
-        else if (p[i] >= 0xC0) adv = 2;
-        i += adv;
         c++;
+        off[c] = k;
     }
-    if (i > n) i = n;
-    return i ? Fnv1a(p, i) : 0;
+    off[c] = k;
+    return c;
 }
 
-/* cp932 原文 → 归一化后取前 maxChars 个字符的哈希 */
-static unsigned NormHashPrefix(const char *cp932, int len, int maxChars)
+/* recs 文件里的文本已经是归一化 UTF-8 了，这里只算每个字的字节偏移 */
+static int Utf8Offsets(const char *t, int *off, int maxChars)
 {
-    WCHAR w[512];
-    int n, i, k = 0;
-    unsigned char out[1024];
+    int i = 0, c = 0, n = (int)lstrlenA(t);
 
-    if (len <= 0) len = (int)lstrlenA(cp932);
-    if (len > 400) len = 400;
-    n = MultiByteToWideChar(932, 0, cp932, len, w, 512);
-    if (n <= 0) return 0;
-    for (i = 0; i < n && k < (int)sizeof(out) - 4; i++) {
-        WCHAR c = w[i];
-        if (c == 0x20 || c == 0x09 || c == 0x0D || c == 0x0A || c == 0x3000 ||
-            c == 0x2026 || c == 0x2015 || c == 0x2014 || c == 0x2010 || c == 0xFF0D)
-            continue;
-        if (c < 0x80) out[k++] = (unsigned char)c;
-        else if (c < 0x800) {
-            out[k++] = (unsigned char)(0xC0 | (c >> 6));
-            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
-        } else {
-            out[k++] = (unsigned char)(0xE0 | (c >> 12));
-            out[k++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
-            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
-        }
+    off[0] = 0;
+    while (i < n && c < maxChars) {
+        int b = (unsigned char)t[i];
+        int adv = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+        i += adv;
+        if (i > n) i = n;
+        c++;
+        off[c] = i;
     }
-    return k ? HashChars(out, k, maxChars) : 0;
+    return c;
 }
 
 static int RecHashCmp(const void *a, const void *b)
@@ -1027,7 +1030,29 @@ static int RecHashCmp(const void *a, const void *b)
     const RECENT2 *x = (const RECENT2 *)a, *y = (const RECENT2 *)b;
     if (x->h < y->h) return -1;
     if (x->h > y->h) return 1;
-    return 0;
+    if (x->chap != y->chap) return (int)x->chap - (int)y->chap;
+    if (x->rec != y->rec) return x->rec - y->rec;
+    return (int)x->off - (int)y->off;
+}
+
+/* 给第 idx 条记录（已经写进 g_recs[idx]）补上锚点窗键 */
+static void AddSegKeys(const char *t, int idx)
+{
+    int off[MAXTXTCHARS + 1];
+    int n = Utf8Offsets(t, off, MAXTXTCHARS);
+    int c;
+
+    if (n < ANCHORCHARS) return;
+    for (c = 0; c + ANCHORCHARS <= n && g_recsN < RECS_MAX; c++) {
+        unsigned h = Fnv1a((const unsigned char *)t + off[c],
+                           off[c + ANCHORCHARS] - off[c]);
+        if (!h) continue;
+        g_recs[g_recsN].h = h;
+        g_recs[g_recsN].chap = g_recs[idx].chap;
+        g_recs[g_recsN].rec = g_recs[idx].rec;
+        g_recs[g_recsN].off = (unsigned short)c;
+        g_recsN++;
+    }
 }
 
 static void LoadRecs(void)
@@ -1071,21 +1096,15 @@ static void LoadRecs(void)
                     hh = Fnv1a((const unsigned char *)t3, (int)lstrlenA(t3));
                     if (hh) {
                         g_recs[g_recsN].h = hh;
-                        g_recs[g_recsN].chap = (int)strtol(t1, NULL, 10);
+                        g_recs[g_recsN].chap = (unsigned short)strtol(t1, NULL, 10);
                         g_recs[g_recsN].rec = (int)strtol(t2, NULL, 10);
+                        g_recs[g_recsN].off = OFF_FULL;
                         g_recsN++;
-                        /* 再存一路"前 PREFIXCHARS 个字"的前缀键：
-                           引擎按 24 字折行，片段常常只是整条的前半段 */
-                        {
-                            unsigned hp = HashChars((const unsigned char *)t3,
-                                                    (int)lstrlenA(t3), PREFIXCHARS);
-                            if (hp && g_recsN < RECS_MAX) {
-                                g_recs[g_recsN].h = hp;
-                                g_recs[g_recsN].chap = g_recs[g_recsN - 1].chap;
-                                g_recs[g_recsN].rec = g_recs[g_recsN - 1].rec;
-                                g_recsN++;
-                            }
-                        }
+                        /* 再给这条记录建"锚点窗"键：每个字起 16 个字的窗口。
+                           运行时用拼接文本的**头 16 字**和**尾 16 字**两个窗口
+                           一起验证（偏移要对得上），所以整段文本必须真的在同一条
+                           记录里连续出现，只共享个开头是过不了的。 */
+                        AddSegKeys((const char *)t3, g_recsN - 1);
                     }
                 }
             }
@@ -1160,12 +1179,11 @@ static void LoadRecVoice(void)
 static const char *VoiceOfRec(int chap, int rec);   /* 在下面定义 */
 static int RecHasVoice(int chap, int rec) { return VoiceOfRec(chap, rec) != NULL; }
 
-/* 用文本哈希查条号；命中返回 1。
-   同一句在多章都可能出现，所以优先选 prefer 那一章（章号已知时用它，
-   否则用本局上一次命中的章）——不然会把别的章的条号配错语音。 */
-static int LookupRec(unsigned h, int prefer, int *chap, int *rec)
+/* 在 h 的等值区间 [lo2,hi2] 里按 (chap,rec,off) 精确找 —— 区间一般只有几条 */
+static int RecRangeOf(unsigned h, int *lo2, int *hi2)
 {
-    int lo = 0, hi = g_recsN - 1, found = -1, i;
+    int lo = 0, hi = g_recsN - 1, found = -1;
+
     if (!g_recsN || !h) return 0;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
@@ -1174,35 +1192,141 @@ static int LookupRec(unsigned h, int prefer, int *chap, int *rec)
         else hi = mid - 1;
     }
     if (found < 0) return 0;
-    /* 同一句可能出现在好几章（序章和正章共用台词）。挑法：
-       ① 偏好章里有语音的 ② 任何有语音的 ③ 偏好章 ④ 第一个 */
-    {
-        int lo2 = found, hi2 = found;
-        while (lo2 > 0 && g_recs[lo2 - 1].h == h) lo2--;
-        while (hi2 < g_recsN - 1 && g_recs[hi2 + 1].h == h) hi2++;
-        for (i = lo2; i <= hi2; i++)
-            if (prefer > 0 && g_recs[i].chap == prefer &&
-                RecHasVoice(g_recs[i].chap, g_recs[i].rec)) {
-                *chap = g_recs[i].chap;
-                *rec = g_recs[i].rec;
-                return 1;
-            }
-        for (i = lo2; i <= hi2; i++)
-            if (RecHasVoice(g_recs[i].chap, g_recs[i].rec)) {
-                *chap = g_recs[i].chap;
-                *rec = g_recs[i].rec;
-                return 1;
-            }
-        for (i = lo2; i <= hi2; i++)
-            if (prefer > 0 && g_recs[i].chap == prefer) {
-                *chap = g_recs[i].chap;
-                *rec = g_recs[i].rec;
-                return 1;
-            }
-    }
-    *chap = g_recs[found].chap;
-    *rec = g_recs[found].rec;
+    *lo2 = found; *hi2 = found;
+    while (*lo2 > 0 && g_recs[*lo2 - 1].h == h) (*lo2)--;
+    while (*hi2 < g_recsN - 1 && g_recs[*hi2 + 1].h == h) (*hi2)++;
     return 1;
+}
+
+static int RecKeyExists(unsigned h, int chap, int rec, int off)
+{
+    int lo, hi, i;
+
+    if (!RecRangeOf(h, &lo, &hi)) return 0;
+    for (i = lo; i <= hi; i++)
+        if (g_recs[i].chap == (unsigned short)chap && g_recs[i].rec == rec &&
+            (int)g_recs[i].off == off)
+            return 1;
+    return 0;
+}
+
+/* 候选挑法（闸①在这里）：偏好章里有语音的 > 唯一有语音的 > 唯一候选
+   多条不同记录又分不出高下 → 返回 0，放弃 */
+static int RecPick(int cand[][2], int n, int prefer, int *chap, int *rec)
+{
+    int i, npref = 0, pv = -1, nv = 0, v = -1;
+
+    if (prefer > 0) {
+        for (i = 0; i < n; i++)
+            if (cand[i][0] == prefer) { npref++; pv = i; }
+        if (npref == 1) {
+            *chap = cand[pv][0]; *rec = cand[pv][1];
+            return 1;
+        }
+        if (npref > 1) {
+            int k = -1;
+            for (i = 0; i < n; i++)
+                if (cand[i][0] == prefer && RecHasVoice(cand[i][0], cand[i][1])) {
+                    if (k >= 0) return 0;
+                    k = i;
+                }
+            if (k < 0) return 0;
+            *chap = cand[k][0]; *rec = cand[k][1];
+            return 1;
+        }
+    }
+    if (n == 1) {
+        *chap = cand[0][0]; *rec = cand[0][1];
+        return 1;
+    }
+    for (i = 0; i < n; i++)
+        if (RecHasVoice(cand[i][0], cand[i][1])) { nv++; v = i; }
+    if (nv == 1) {
+        *chap = cand[v][0]; *rec = cand[v][1];
+        return 1;
+    }
+    return 0;
+}
+
+/* 一档：整条文本完全相同。
+   同一句在多章都可能出现（序章和正章共用台词），所以优先选 prefer 那一章
+   （章号已知时用它，否则用本局上一次命中的章）——不然会把别的章的条号配错语音。 */
+static int RecFindFull(unsigned h, int prefer, int *chap, int *rec)
+{
+    int lo, hi, i, n = 0, cand[32][2];
+
+    if (!RecRangeOf(h, &lo, &hi)) return 0;
+    for (i = lo; i <= hi && n < 32; i++) {
+        int j, dup = 0;
+        if (g_recs[i].off != OFF_FULL) continue;
+        for (j = 0; j < n; j++)
+            if (cand[j][0] == g_recs[i].chap && cand[j][1] == g_recs[i].rec) {
+                dup = 1;
+                break;
+            }
+        if (dup) continue;
+        cand[n][0] = g_recs[i].chap;
+        cand[n][1] = g_recs[i].rec;
+        n++;
+    }
+    if (!n) return 0;
+    /* 整条文本相同的话，章号挑错也只是"同一句选错章"，所以还是按老规矩兜底：
+       偏好章里有语音的 > 任何有语音的 > 偏好章 > 第一个 */
+    {
+        int j;
+        if (prefer > 0)
+            for (j = 0; j < n; j++)
+                if (cand[j][0] == prefer && RecHasVoice(cand[j][0], cand[j][1])) {
+                    *chap = cand[j][0]; *rec = cand[j][1];
+                    return 1;
+                }
+        for (j = 0; j < n; j++)
+            if (RecHasVoice(cand[j][0], cand[j][1])) {
+                *chap = cand[j][0]; *rec = cand[j][1];
+                return 1;
+            }
+        if (prefer > 0)
+            for (j = 0; j < n; j++)
+                if (cand[j][0] == prefer) {
+                    *chap = cand[j][0]; *rec = cand[j][1];
+                    return 1;
+                }
+    }
+    *chap = cand[0][0];
+    *rec = cand[0][1];
+    return 1;
+}
+
+/* 二档：整段拼接文本必须连续出现在同一条记录里。
+   头 16 字窗口给出候选（记录里第 off 个字起），尾 16 字窗口要求落在同一条记录的
+   off + (n-16) 处 —— 两条记录各拼一半的文本过不了这一关。
+   拼接不足 16 字（闸②）直接不查。 */
+static int RecFindSeg(const unsigned char *u8, const int *off, int n, int prefer,
+                      int *chap, int *rec)
+{
+    unsigned h0, h1;
+    int lo, hi, i, want, nc = 0, cand[32][2];
+
+    if (n < ANCHORCHARS) return 0;
+    want = n - ANCHORCHARS;
+    h0 = Fnv1a(u8 + off[0], off[ANCHORCHARS] - off[0]);
+    h1 = Fnv1a(u8 + off[want], off[n] - off[want]);
+    if (!h0 || !h1) return 0;
+    if (!RecRangeOf(h0, &lo, &hi)) return 0;
+    for (i = lo; i <= hi && nc < 32; i++) {
+        int off0 = (int)g_recs[i].off, j, dup = 0;
+        int ch = g_recs[i].chap, rc = g_recs[i].rec;
+        if (off0 == OFF_FULL) continue;
+        for (j = 0; j < nc; j++)
+            if (cand[j][0] == ch && cand[j][1] == rc) { dup = 1; break; }
+        if (dup) continue;
+        if (!RecKeyExists(h1, ch, rc, off0 + want)) continue;
+        cand[nc][0] = ch;
+        cand[nc][1] = rc;
+        nc++;
+    }
+    if (!nc) return 0;
+    return RecPick(cand, nc, prefer, chap, rec);
 }
 
 static const char *VoiceOfRec(int chap, int rec)
@@ -1215,13 +1339,15 @@ static const char *VoiceOfRec(int chap, int rec)
 }
 
 /* 引擎把一条记录折成 1~3 行交给 compose，所以这里保留最近几段原文，
-   依次试"这一段"“上一段+这一段”“上两段+…”；命中就说明整条都在。 */
+   拼成 3 段 / 2 段 / 1 段依次去认（**长优先**：拼得越长越不可能撞车）。
+   认出来就直接按记录号播，同一条记录折出来的几行只播一次。 */
 #define ACCN 3
 static char g_acc[ACCN][256];
 static int  g_recLastChap;
-/* 上一次 compose 是否把整条记录认出来了；认出来就直接按记录号播，
-   并且这一条记录折出来的几行只播一次、不再走文本匹配。 */
 static int  g_recHit, g_recHitPlayed;
+static int  g_recPlayNow;                 /* 这次的命中是"新的一条记录" → 该播 */
+static int  g_playedChap = -1, g_playedRec = -1;   /* 上一次真的播过的记录 */
+static int  g_lastHitChap, g_lastHitRec;  /* 最近一次认得的那条（重复 compose 用） */
 static char g_recId[9];
 static int  g_recChap, g_recRec;
 static int  g_accN;
@@ -1229,15 +1355,38 @@ static int  g_accN;
 static void RecProbe(const char *src)
 {
     char buf[900];
-    int k, j, chap = 0, rec = 0, hit = 0;
+    unsigned char u8[1024];
+    int off[MAXTXTCHARS + 1];
+    int k, j, chap = 0, rec = 0, n, hit = 0;
 
     if (!g_recsN || !src || !src[0]) return;
+    /* 同一行被重复 compose（引擎每 5 秒会重新合一次）：
+       照样记一条 REC2（日志口径不变），但不再重识别、也不再重播 */
+    if (g_accN > 0 && lstrcmpA(g_acc[(g_accN - 1) % ACCN], src) == 0) {
+        if (g_lastHitChap > 0) {
+            const char *vid = VoiceOfRec(g_lastHitChap, g_lastHitRec);
+            char b[112];
+            g_recHit = vid ? 1 : 0;
+            if (vid) {
+                g_recChap = g_lastHitChap;
+                g_recRec = g_lastHitRec;
+                SafeCopy(g_recId, vid, ID_MAX, ID_MAX);
+            }
+            g_recPlayNow = 0;
+            wsprintfA(b, "chap=%d rec=%d vid=%s dup=1",
+                      g_lastHitChap, g_lastHitRec, vid ? vid : "-");
+            QLog("REC2", g_lastHitRec, b);
+        }
+        return;
+    }
+
     g_recHit = 0;                 /* 每次 compose 先清，命中再置位 */
     g_recHitPlayed = 0;
+    g_recPlayNow = 0;
 
-    for (k = 1; k <= ACCN; k++) {
+    for (k = ACCN; k >= 1; k--) {
         int base = g_accN - (k - 1);        /* 最早那一段的序号 */
-        if (base < 0) break;
+        if (base < 0) continue;
         buf[0] = 0;
         for (j = 0; j < k - 1; j++) {
             const char *p = g_acc[(base + j) % ACCN];
@@ -1246,38 +1395,86 @@ static void RecProbe(const char *src)
         }
         if (lstrlenA(buf) + lstrlenA(src) < (int)sizeof(buf) - 2)
             lstrcatA(buf, src);
-        if (LookupRec(NormHash(buf, (int)lstrlenA(buf)), g_recLastChap,
-                      &chap, &rec)) {
+        n = NormSeg(buf, (int)lstrlenA(buf), u8, (int)sizeof(u8), off, MAXTXTCHARS);
+        if (n <= 0) continue;
+        if (RecFindFull(Fnv1a(u8, off[n]), g_recLastChap, &chap, &rec)) {
             hit = 1;
             break;
         }
-        /* 二档：整条没对上就按"前 PREFIXCHARS 个字"找 —— 引擎 24 字折行，
-           片段往往只是整条的前半段 */
-        if (lstrlenA(buf) >= PREFIXCHARS * 2) {
-            if (LookupRec(NormHashPrefix(buf, (int)lstrlenA(buf), PREFIXCHARS),
-                          g_recLastChap, &chap, &rec)) {
-                hit = 1;
-                break;
-            }
+        if (RecFindSeg(u8, off, n, g_recLastChap, &chap, &rec)) {
+            hit = 1;
+            break;
         }
     }
 
     if (hit) {
         const char *vid = VoiceOfRec(chap, rec);
-        char b[96];
-        wsprintfA(b, "chap=%d rec=%d vid=%s", chap, rec, vid ? vid : "-");
+        char b[112];
+        wsprintfA(b, "chap=%d rec=%d vid=%s k=%d",
+                  chap, rec, vid ? vid : "-", k < 1 ? 1 : k > ACCN ? ACCN : k);
         QLog("REC2", rec, b);
+        g_lastHitChap = chap;
+        g_lastHitRec = rec;
         g_recLastChap = chap;
         if (vid) {
             g_recHit = 1;
             g_recChap = chap;
             g_recRec = rec;
             SafeCopy(g_recId, vid, ID_MAX, ID_MAX);
+            if (chap != g_playedChap || rec != g_playedRec) {
+                g_recPlayNow = 1;          /* 换了一条记录 → 播 */
+                g_playedChap = chap;
+                g_playedRec = rec;
+            }
         }
+    } else {
+        g_lastHitChap = 0;
     }
 
     lstrcpynA(g_acc[g_accN % ACCN], src, (int)sizeof(g_acc[0]));
     g_accN++;
+}
+
+/* 离线自测：把一份 cp932 文本（一行一段 compose 原文）喂给 RecProbe，
+   看 (章,条号) 认得对不对。JpVoice_RecTest(path) 返回行数。 */
+__declspec(dllexport) int JpVoice_RecTest(const char *path)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p;
+    int n = 0;
+
+    if (!g_recsN) { QLog("RECTEST", 0, "recs not loaded"); return 0; }
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("RECTEST", 0, "no file"); return 0; }
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > (4u << 20)) {
+        CloseHandle(h);
+        return 0;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    if (!buf) { CloseHandle(h); return 0; }
+    ReadFile(h, buf, size, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+
+    p = buf;
+    while (p && *p) {
+        char *nl = p;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        if (*nl) { *nl = 0; nl++; }
+        if (*p) { RecProbe(p); n++; }
+        p = nl;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    {
+        char b[48];
+        wsprintfA(b, "lines=%d", n);
+        QLog("RECTEST", n, b);
+    }
+    FlushLog();                     /* 进程马上就退，别等 worker 线程 */
+    return n;
 }
 static void LoadIpMap(void)
 {
@@ -3587,8 +3784,9 @@ static void EmitFrame(void)
             g_blSeq++;
             frameLines++;
             if (g_recPlay && g_recHit) {
-                /* 整条记录认出来了：按记录号直接播，几行只播一次 */
-                if (!g_recHitPlayed) {
+                /* 记录认出来了：按记录号播，一条记录折出来的几行只播一次，
+                   同一条记录被重复 compose 也不再重播 */
+                if (g_recPlayNow && !g_recHitPlayed) {
                     PlayMapped(g_recId, g_recChap, g_recRec);
                     g_recHitPlayed = 1;
                 }
