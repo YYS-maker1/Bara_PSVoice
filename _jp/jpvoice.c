@@ -143,6 +143,7 @@ static volatile LONG g_seedTick;
 static char g_seedIds[CHARA_MAX][9];
 static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
+static DWORD g_ourBytes;            /* 它创建时声明的字节数（用来判断地址有没有被复用） */
 static void *g_prevBuf;             /* 上一条我们播过的缓冲（换句时要停掉） */
 /* ---- DirectSound 缓冲登记表（按"创建序号"识别，不能只看指针）---------------
    引擎会复用缓冲地址：44.1k 立体声混音流的缓冲释放后，我们自己的语音缓冲可能
@@ -3214,6 +3215,10 @@ static HRESULT __stdcall ProbeStop(void *self)
         QLog("DSTOPREG", (int)(GetTickCount() - (DWORD)g_watchTick), ms);
     }
     if (!f) return (HRESULT)0x80004005L;
+    /* 引擎停掉我们那块缓冲后就别再碰它了：延时快照是后台线程做的，
+       拿一个已回收的指针去解引用会直接崩（实机踩过：
+       _SnapshotOurBuffer+0x35 / 0xc0000005）。 */
+    if (self == g_ourBuf) g_ourBuf = NULL;
     return f(self);
 }
 
@@ -3584,15 +3589,25 @@ static void PzDump(const void *p, DWORD len)
    延时快照就能看到尾巴上最终是什么；如果一直是上一条的残留，那就是真的没写。 */
 static void SnapshotOurBuffer(const char *suffix)
 {
-    PFN_LOCK lk = (PFN_LOCK)OrigOf(g_ourBuf, 11);
-    void **bvt = g_ourBuf ? *(void ***)g_ourBuf : NULL;
-    PFN_UNLOCK ul = (bvt && bvt[19]) ? (PFN_UNLOCK)bvt[19] : NULL;
-    BUFREG *r = RegFind(g_ourBuf);
-    DWORD bytes = (r && r->bytes) ? r->bytes : 0;
+    PFN_LOCK lk;
+    void **bvt;
+    PFN_UNLOCK ul;
+    BUFREG *r;
+    DWORD bytes;
     void *p1 = NULL, *p2 = NULL;
     DWORD l1 = 0, l2 = 0;
 
-    if (!g_pzDump || !g_ourBuf || !lk || !bytes) return;
+    if (!g_pzDump || !g_ourBuf) return;
+    /* 先问登记表，再去解引用：地址可能已经被引擎回收/复用。
+       登记表里最新一条的字节数必须还是我们那次看到的，否则不碰。 */
+    r = RegFind(g_ourBuf);
+    if (!r || !r->bytes || r->bytes != (DWORD)g_ourBytes) { g_ourBuf = NULL; return; }
+    bytes = r->bytes;
+    lk = (PFN_LOCK)OrigOf(g_ourBuf, 11);
+    if (!lk) return;
+    bvt = *(void ***)g_ourBuf;
+    ul = (bvt && bvt[19]) ? (PFN_UNLOCK)bvt[19] : NULL;
+
     if (SUCCEEDED(lk(g_ourBuf, 0, bytes, &p1, &l1, &p2, &l2, 0))) {
         g_pzSuffix = suffix;
         if (p1 && l1) PzDump(p1, l1);
@@ -3820,6 +3835,7 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
                 wsprintfA(m2, "set hr=%X readback=%d buf=%p", (unsigned)hr2, (int)back, *buf);
                 QLog("PZVOLCHK", (int)back, m2);
                 g_ourBuf = *buf;      /* 记住：等引擎填完数据后（Lock）再设一次 */
+                g_ourBytes = d[2];
                 g_prevBuf = *buf;
                 g_ourTick = (LONG)GetTickCount();
 
