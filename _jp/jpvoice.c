@@ -1523,7 +1523,9 @@ static int LoadMap(void)
                     while (*t && *t != '\t') t++;
                     e->rec = (*t == '\t') ? atoi(t + 1) : -1;
                 } else e->rec = -1;
-                if (e->id[0]) g_mapN++;
+                /* id 为空的条目照收：那是问卷"留空 = 静音"的标记（play=2），
+                   靠它做 (章, 键) 否决。 */
+                if (e->id[0] || e->play == 2) g_mapN++;
             }
             *nl = save;
         }
@@ -1546,10 +1548,66 @@ static int IdxCmp(const void *a, const void *b)
 /* exact 1: only keys of exactly this length - a short line must not match
    a longer line that merely starts with it (that is the "one line late"
    voice: 「なるほど」 picking 「……なるほど、それは土田君の力？……」) */
+/* ---- 本章"明确静音"的键集合（map 第三列 = 2）---------------------------
+   问卷里留空的行在 map 里记成 play=2。位置锚不可靠 —— 同名台词在剧本里出现
+   多次时，匹配器的光标和问卷记的位置会分叉（实测漂到 341 / 2851 / 3001）。
+   所以改成按 (章, 键) 否决：某文本在本章被标过静音，就不再允许任何有声条目
+   配到它。代价：同章里该文本的其它合法出现也会静音 —— 有意的取舍，
+   宁可少一句，也不要张冠李戴。 */
+static unsigned __int64 *g_silHash;
+static int g_silN;
+
+static unsigned __int64 SilHash(int chapter, const char *s)
+{
+    unsigned __int64 h = 1469598103934665603ULL ^ (unsigned)(chapter + 1);
+    while (s && *s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; }
+    return h;
+}
+
+static int SilCmp(const void *a, const void *b)
+{
+    unsigned __int64 x = *(const unsigned __int64 *)a;
+    unsigned __int64 y = *(const unsigned __int64 *)b;
+    return (x < y) ? -1 : (x > y) ? 1 : 0;
+}
+
+static void SilentInit(void)
+{
+    int i, n = 0;
+    if (g_silHash) return;
+    g_silHash = (unsigned __int64 *)HeapAlloc(GetProcessHeap(), 0,
+                                              sizeof(unsigned __int64) * (size_t)(g_mapN + 1));
+    if (!g_silHash) return;
+    for (i = 0; i < g_mapN; i++) {
+        MAPENT *e = &g_map[i];
+        if (e->play != 2 || e->file < 0) continue;
+        g_silHash[n++] = SilHash(e->file, e->key);
+    }
+    if (n > 1) qsort(g_silHash, (size_t)n, sizeof(unsigned __int64), SilCmp);
+    g_silN = n;
+    QLog("SILENTSET", n, "chapter-key pairs");
+}
+
+static int IsSilent(int chapter, const char *key)
+{
+    unsigned __int64 h;
+    int lo = 0, hi;
+    if (chapter < 0 || !key || !key[0]) return 0;
+    SilentInit();
+    if (g_silN <= 0) return 0;
+    h = SilHash(chapter, key);
+    hi = g_silN - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        if (g_silHash[mid] == h) return 1;
+        if (g_silHash[mid] < h) lo = mid + 1; else hi = mid - 1;
+    }
+    return 0;
+}
+
 static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
                     int allowWild, int *outEntry, int *outDistinct)
-{
-    int i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
+{    int i, distinct = 0, chosen = -1, chosenRec = 0x7fffffff;
     char ids[12][9];
 
     *outEntry = -1;
@@ -1590,6 +1648,9 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
                 e->rec < g_curRec - 40)
                 continue;
         }
+        /* 否决：本章这个文本被问卷标过"留空" → 有声条目一律不许配它。
+           不依赖位置，也不依赖窗口宽窄。 */
+        if (!wild && e->play == 1 && IsSilent(e->file, e->key)) continue;
         if (distinct < 12) {
             int j, dup = 0;
             for (j = 0; j < distinct; j++)
