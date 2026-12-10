@@ -46,12 +46,17 @@ def main():
     idx = load_recs()
     print("JPVoice.recs 索引 %d 条" % len(idx))
 
+    # 可选：答案目录（默认 _answer，quiz5 用 _scene5_answer，文件名 scene5_*.tsv）
+    ansdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "_answer")
+    pat = re.compile(r"^scene5?_?(\d{4})\.tsv$")
+
     rows = []
     tot = hit = amb = 0
-    for f in sorted(glob.glob(ROOT + r"\_answer\scene_*.tsv")):
-        if not re.match(r"scene_\d{4}\.tsv$", os.path.basename(f)):
+    for f in sorted(glob.glob(os.path.join(ansdir, "*.tsv"))):
+        m = pat.match(os.path.basename(f))
+        if not m:
             continue
-        ch = int(os.path.basename(f)[6:10])
+        ch = int(m.group(1))
         with open(f, encoding="utf-8", errors="replace") as fh:
             fh.readline()
             for line in fh:
