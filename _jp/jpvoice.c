@@ -4025,6 +4025,8 @@ static void InitOnce(void)
     }
 
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
+    /* 探针开着就直接说一声：不然一旦 ini 没读到，实机那一趟就白测了 */
+    if (g_blProbe) QLog("BLPROBE", 1, "no audio; log LINE/LP/FR only");
     {
         char b[300];
         wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d mixdump=%d pzdump=%d",
