@@ -663,6 +663,7 @@ static void __cdecl JV_OnMsgWin(void *win)
 
 /* 文本合成：arg5 = 原始台词。记指针、与上一行的差、算出来的格号、4 个整数参数 */
 static void Cp932ToUtf8(const char *s, int len, char *out, int cap);   /* 在下面定义 */
+static void RecProbe(const char *src);                                 /* 在下面定义 */
 
 /* 对白用的不是那张 128 字节的表：进 compose 之前引擎先把文本拷进 1024 字节的
    缓冲（实测 0x4827C558 / C958 / CD58，彼此差 1024），指针本身不再带记录信息。
@@ -768,6 +769,7 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
         char u8[80];
         Cp932ToUtf8(txt, (int)lstrlenA(txt), u8, (int)sizeof(u8));
         QLog("CMPTXT", slot, u8);
+        RecProbe(txt);                      /* B 方案：原文 → (章,条号) → 语音 */
     }
 
     if (slot < 0) {
@@ -917,6 +919,253 @@ static int IpCmp(const void *a, const void *b)
     return x->ip - y->ip;
 }
 
+/* ---- B 方案：(章, 条号) 查表 ------------------------------------------
+   JPVoice.recs    章<TAB>条号<TAB>归一化文本   （由 spt 生成，38,000 条）
+   JPVoice.recvoice 章<TAB>条号<TAB>语音ID       （由问卷答案 + recs 生成）
+   运行时把 compose 得到的原文（cp932）归一化后算 FNV 哈希，到 recs 里二分，
+   命中就拿到条号；再用 (章,条号) 到 recvoice 里查语音。
+   只观察：recplay=1 才让结果参与播放，默认 0 只打 REC2 日志。 */
+#define RECS_MAX 60000
+typedef struct { unsigned h; int chap, rec; } RECENT2;
+static RECENT2 *g_recs;
+static int g_recsN;
+typedef struct { int chap, rec; char id[9]; } RECV2;
+static RECV2 *g_recVoice;
+static int g_recVoiceN;
+static int  g_recPlay;                       /* 0 = 只记日志 */
+static char g_recsPath[MAX_PATH], g_recVoicePath[MAX_PATH];
+
+static unsigned Fnv1a(const unsigned char *p, int n)
+{
+    unsigned h = 2166136261u;
+    int i;
+    for (i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* cp932 原文 → 归一化 UTF-8（去掉空白和 …/破折号）→ 算哈希 */
+static unsigned NormHash(const char *cp932, int len)
+{
+    WCHAR w[512];
+    int n, i, k = 0;
+    unsigned char out[1024];
+
+    if (len <= 0) len = (int)lstrlenA(cp932);
+    if (len > 400) len = 400;
+    n = MultiByteToWideChar(932, 0, cp932, len, w, 512);
+    if (n <= 0) return 0;
+    for (i = 0; i < n && k < (int)sizeof(out) - 4; i++) {
+        WCHAR c = w[i];
+        if (c == 0x20 || c == 0x09 || c == 0x0D || c == 0x0A || c == 0x3000 ||
+            c == 0x2026 || c == 0x2015 || c == 0x2014 || c == 0x2010 || c == 0xFF0D)
+            continue;
+        if (c < 0x80) {
+            out[k++] = (unsigned char)c;
+        } else if (c < 0x800) {
+            out[k++] = (unsigned char)(0xC0 | (c >> 6));
+            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
+        } else {
+            out[k++] = (unsigned char)(0xE0 | (c >> 12));
+            out[k++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
+            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
+        }
+    }
+    return k ? Fnv1a(out, k) : 0;
+}
+
+static int RecHashCmp(const void *a, const void *b)
+{
+    const RECENT2 *x = (const RECENT2 *)a, *y = (const RECENT2 *)b;
+    if (x->h < y->h) return -1;
+    if (x->h > y->h) return 1;
+    return 0;
+}
+
+static void LoadRecs(void)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p;
+
+    if (!g_recsPath[0]) return;
+    h = CreateFileA(g_recsPath, GENERIC_READ, FILE_SHARE_READ, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("RECS", 0, "no file"); return; }
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > (16u << 20)) {
+        CloseHandle(h);
+        return;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    if (!buf) { CloseHandle(h); return; }
+    ReadFile(h, buf, size, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+    g_recs = (RECENT2 *)HeapAlloc(GetProcessHeap(), 0, sizeof(RECENT2) * RECS_MAX);
+    if (!g_recs) { HeapFree(GetProcessHeap(), 0, buf); return; }
+
+    p = buf;
+    while (p && *p && g_recsN < RECS_MAX) {
+        char *nl = p, *t1, *t2, *t3;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        if (*nl) { *nl = 0; nl++; }
+        if (*p && *p != '#') {
+            t1 = p; t2 = t1;
+            while (*t2 && *t2 != '\t') t2++;
+            if (*t2 == '\t') {
+                *t2++ = 0;
+                t3 = t2;
+                while (*t3 && *t3 != '\t') t3++;
+                if (*t3 == '\t') {
+                    unsigned hh;
+                    *t3++ = 0;
+                    hh = Fnv1a((const unsigned char *)t3, (int)lstrlenA(t3));
+                    if (hh) {
+                        g_recs[g_recsN].h = hh;
+                        g_recs[g_recsN].chap = (int)strtol(t1, NULL, 10);
+                        g_recs[g_recsN].rec = (int)strtol(t2, NULL, 10);
+                        g_recsN++;
+                    }
+                }
+            }
+        }
+        p = nl;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    qsort(g_recs, (size_t)g_recsN, sizeof(RECENT2), RecHashCmp);
+    {
+        char b[48];
+        wsprintfA(b, "entries=%d", g_recsN);
+        QLog("RECS", g_recsN, b);
+    }
+}
+
+static void LoadRecVoice(void)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p;
+
+    if (!g_recVoicePath[0]) return;
+    h = CreateFileA(g_recVoicePath, GENERIC_READ, FILE_SHARE_READ, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("RECVOICE", 0, "no file"); return; }
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > (4u << 20)) {
+        CloseHandle(h);
+        return;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    if (!buf) { CloseHandle(h); return; }
+    ReadFile(h, buf, size, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+    g_recVoice = (RECV2 *)HeapAlloc(GetProcessHeap(), 0, sizeof(RECV2) * 40000);
+    if (!g_recVoice) { HeapFree(GetProcessHeap(), 0, buf); return; }
+
+    p = buf;
+    while (p && *p && g_recVoiceN < 40000) {
+        char *nl = p, *t1, *t2, *t3;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        if (*nl) { *nl = 0; nl++; }
+        if (*p && *p != '#') {
+            t1 = p; t2 = t1;
+            while (*t2 && *t2 != '\t') t2++;
+            if (*t2 == '\t') {
+                *t2++ = 0;
+                t3 = t2;
+                while (*t3 && *t3 != '\t') t3++;
+                if (*t3 == '\t') {
+                    *t3++ = 0;
+                    if (t3[0]) {
+                        g_recVoice[g_recVoiceN].chap = (int)strtol(t1, NULL, 10);
+                        g_recVoice[g_recVoiceN].rec = (int)strtol(t2, NULL, 10);
+                        SafeCopy(g_recVoice[g_recVoiceN].id, t3, ID_MAX, ID_MAX);
+                        g_recVoiceN++;
+                    }
+                }
+            }
+        }
+        p = nl;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    {
+        char b[48];
+        wsprintfA(b, "entries=%d", g_recVoiceN);
+        QLog("RECVOICE", g_recVoiceN, b);
+    }
+}
+
+/* 用文本哈希查条号；命中返回 1 */
+static int LookupRec(unsigned h, int *chap, int *rec)
+{
+    int lo = 0, hi = g_recsN - 1, found = -1;
+    if (!g_recsN || !h) return 0;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (g_recs[mid].h == h) { found = mid; break; }
+        if (g_recs[mid].h < h) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    if (found < 0) return 0;
+    *chap = g_recs[found].chap;
+    *rec = g_recs[found].rec;
+    return 1;
+}
+
+static const char *VoiceOfRec(int chap, int rec)
+{
+    int i;
+    for (i = 0; i < g_recVoiceN; i++)
+        if (g_recVoice[i].chap == chap && g_recVoice[i].rec == rec)
+            return g_recVoice[i].id;
+    return NULL;
+}
+
+/* 引擎把一条记录折成 1~3 行交给 compose，所以这里保留最近几段原文，
+   依次试"这一段"“上一段+这一段”“上两段+…”；命中就说明整条都在。 */
+#define ACCN 3
+static char g_acc[ACCN][256];
+static int  g_accN;
+
+static void RecProbe(const char *src)
+{
+    char buf[900];
+    int k, j, chap = 0, rec = 0, hit = 0;
+
+    if (!g_recsN || !src || !src[0]) return;
+
+    for (k = 1; k <= ACCN; k++) {
+        int base = g_accN - (k - 1);        /* 最早那一段的序号 */
+        if (base < 0) break;
+        buf[0] = 0;
+        for (j = 0; j < k - 1; j++) {
+            const char *p = g_acc[(base + j) % ACCN];
+            if (lstrlenA(buf) + lstrlenA(p) < (int)sizeof(buf) - 2)
+                lstrcatA(buf, p);
+        }
+        if (lstrlenA(buf) + lstrlenA(src) < (int)sizeof(buf) - 2)
+            lstrcatA(buf, src);
+        if (LookupRec(NormHash(buf, (int)lstrlenA(buf)), &chap, &rec)) {
+            hit = 1;
+            break;
+        }
+    }
+
+    if (hit) {
+        const char *vid = VoiceOfRec(chap, rec);
+        char b[96];
+        wsprintfA(b, "chap=%d rec=%d vid=%s", chap, rec, vid ? vid : "-");
+        QLog("REC2", rec, b);
+        if (vid && g_recPlay) { /* 预留：接进播放路径 */ }
+    }
+
+    lstrcpynA(g_acc[g_accN % ACCN], src, (int)sizeof(g_acc[0]));
+    g_accN++;
+}
 static void LoadIpMap(void)
 {
     HANDLE h;
@@ -3755,6 +4004,9 @@ static void ReadConfig(void)
     /* (章, IP) 查表观察：ipvoice=1 时读 ipmap= 指定的文件（默认 JPVoice.ipmap） */
     else if (TrimCmp(key, "ipvoice"))    g_ipVoice = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "ipmap"))      SafeCopy(g_ipMapPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "recs"))       SafeCopy(g_recsPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "recvoice"))   SafeCopy(g_recVoicePath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "recplay"))    g_recPlay = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -3792,6 +4044,11 @@ static void ReadConfig(void)
     ResolveRel(g_pakPath, MAX_PATH);
     if (!g_ipMapPath[0]) lstrcpynA(g_ipMapPath, "JPVoice.ipmap", MAX_PATH);
     ResolveRel(g_ipMapPath, MAX_PATH);
+    /* B 方案的两张表：剧本整句表 / (章,条号)→语音 */
+    if (!g_recsPath[0]) lstrcpynA(g_recsPath, "JPVoice.recs", MAX_PATH);
+    ResolveRel(g_recsPath, MAX_PATH);
+    if (!g_recVoicePath[0]) lstrcpynA(g_recVoicePath, "JPVoice.recvoice", MAX_PATH);
+    ResolveRel(g_recVoicePath, MAX_PATH);
 
     /* 履历探针：整局都不发声，只把每行怎么画的记下来 */
     if (g_blProbe) g_forcedDry = 1;
@@ -4912,6 +5169,8 @@ static void InitOnce(void)
         FlushLog();
         LoadPak();
         LoadIpMap();
+        LoadRecs();
+        LoadRecVoice();
         QLog("STEP", 4, "done");
         FlushLog();
         {
