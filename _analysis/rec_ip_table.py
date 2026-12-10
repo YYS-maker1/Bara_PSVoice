@@ -87,9 +87,11 @@ def load_map():
     return idx
 
 
-def load_log(path):
-    """返回按时间顺序的 [(ip, text)]。同一个 IP 会连续出现好几行 —— 那是
-    同一条记录被折成几行画出来（VM 停在同一条指令上），所以调用方要按 IP 分组。"""
+def load_log(path, want_end=0):
+    """返回按时间顺序的 [((end, ip), text)]。
+    - VMIP：旧格式（只看"最后进过的那个 VM"），end 记 0；
+    - VMSTATE：新格式，一行里每台 VM 一条，带 end —— 用 want_end 挑出"跑剧情的那台"。
+    同一个 (end, ip) 会连续出现好几行（同一条记录折成几行画），调用方按它分组。"""
     rows = []
     cur = None
     for s in open(path, encoding="utf-8", errors="replace"):
@@ -100,7 +102,17 @@ def load_log(path):
         if k == "LINE":
             cur = rest
         elif k == "VMIP" and cur is not None:
-            rows.append((arg, cur))
+            if not want_end:
+                rows.append(((0, arg), cur))
+            cur = None
+        elif k == "VMSTATE" and cur is not None:
+            dd = dict(re.findall(r"(\w+)=(\S+)", rest))
+            if dd.get("end") is None:
+                continue
+            e = int(dd["end"], 16)
+            if e != want_end:
+                continue
+            rows.append(((e, arg), cur))
             cur = None
     return rows
 
@@ -138,19 +150,22 @@ def group_by_ip(rows):
 def main():
     log = sys.argv[1] if len(sys.argv) > 1 else ROOT + r"\_analysis\记录号_VM日志_run3.log"
     out = ROOT + r"\_analysis\rec_ip_map.tsv"
+    want_end = 0
     for i, a in enumerate(sys.argv):
         if a == "--out" and i + 1 < len(sys.argv):
             out = sys.argv[i + 1]
+        if a == "--end" and i + 1 < len(sys.argv):
+            want_end = int(sys.argv[i + 1], 0)
 
     idx = load_map()
     print("剧本整句索引 %d 条" % len(idx))
-    rows = load_log(log)
+    rows = load_log(log, want_end)
     recs = group_by_ip(rows)
-    print("日志里的 (IP, 行) %d 条 → 按 IP 归并成 %d 条记录" % (len(rows), len(recs)))
+    print("日志里的 (end,IP, 行) %d 条 → 按 (end,IP) 归并成 %d 条记录" % (len(rows), len(recs)))
 
     table = []
     miss = 0
-    for ip, joined in recs:
+    for (e, ip), joined in recs:
         k = norm(joined)
         cands = idx.get(k)
         if not cands and len(joined) > 8:
