@@ -3807,7 +3807,11 @@ static void EmitFrame(void)
                 /* 记录认出来了：按记录号播，一条记录折出来的几行只播一次，
                    同一条记录被重复 compose 也不再重播 */
                 if (g_recPlayNow && !g_recHitPlayed) {
-                    PlayMapped(g_recId, g_recChap, g_recRec);
+                    /* 记录号通道播的时候**不要**动 map 的游标：
+                       它的"条号"来自 recs（PC 剧本记录号，动辄 2600+），
+                       而 map 里的 rec 是 PS 剧本记录号（同一场景才 1000 上下）。
+                       两种编号混在一起，游标一写就把本章后面的 map 匹配全挡死。 */
+                    PlayMapped(g_recId, -1, -1);
                     g_recHitPlayed = 1;
                 }
             } else if (g_autoVoice) {
