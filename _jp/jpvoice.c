@@ -949,6 +949,27 @@ static void PakWaveFormat(WAVEFORMATEX *wfx)
     wfx->nAvgBytesPerSec = (DWORD)g_pakRate * 2;
 }
 
+/* 自播（native=0）的音量：waveOut 没有"每块缓冲音量"，只能把引擎那套
+   「音声滑条 / 静音 / 登場人物別音声」折算成增益乘到样本上。
+   DesiredPzVol() 已经把这三样合成一个"百分之一分贝"值（-10000 = 静音）。 */
+static void ApplySelfGain(short *pcm, int n)
+{
+    LONG db = DesiredPzVol();
+    double g;
+    int i;
+
+    if (n <= 0) return;
+    if (db <= -10000) { memset(pcm, 0, (size_t)n * sizeof(short)); return; }
+    if (db == 0) return;
+    g = pow(10.0, (double)db / 2000.0);
+    for (i = 0; i < n; i++) {
+        int v = (int)(pcm[i] * g);
+        if (v > 32767) v = 32767;
+        if (v < -32768) v = -32768;
+        pcm[i] = (short)v;
+    }
+}
+
 static int PlayPakEntry(int entry)
 {
     const BYTE *src;
@@ -966,6 +987,7 @@ static int PlayPakEntry(int entry)
     n = DecodeIma(src, len, g_pakOrder, pcm, (int)(len * 2));
     if (n <= 0) { HeapFree(GetProcessHeap(), 0, pcm); return 0; }
 
+    ApplySelfGain(pcm, n);      /* 音量 / 静音 / 人物个别音量 */
     PakWaveFormat(&wfx);
     return PlayPcm((BYTE *)pcm, (DWORD)n * 2, &wfx, 1, "pak");
 }
@@ -2122,8 +2144,9 @@ static void AutoLine(const char *line)
                       g_prevBuf ? "y" : "n", stop);
             QLog("VSTOPCHK", raw, vm);
         }
-        if (g_prevBuf && stop) {
+        if (stop && (g_prevBuf || g_hwo)) {
             StopPrevVoice();
+            StopWave();          /* 自播（native=0）时上一条在我们的 waveOut 上 */
             QLog("VSTOP", 0, "advance");
         }
     }
