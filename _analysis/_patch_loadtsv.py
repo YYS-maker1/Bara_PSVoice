@@ -1,19 +1,24 @@
 """给问卷页面加「载入 TSV」：把之前导出的 scene_XXXX.tsv 灌回页面。
 
-问卷（quiz3 / quiz4）把答案存在 `ans` 里：键是 `DATA.pc[i].no`，值是 `"A1"` 这种
-"场景字母 + 本场景编号"。导出时 `pc_no` 写成 `p.no + 1`，所以载入就是把这个映射
-反过来写回 `ans`。
+问卷（quiz3 / quiz4）把答案存在 `ans` 里：键是 `DATA.pc[i].no`，值是 `DATA.ps[?].n`
+**本身**（注意是原始类型：本章页面的 n 是数字，如 1463/1464，不是 "A1" 字符串）。
+导出时 `pc_no` 写成 `p.no + 1`，所以载入就是把这个映射反过来写回 `ans`。
 
-本脚本是**幂等**的：已经打过的文件直接跳过。
+⚠ 类型必须保留：导出/渲染里用的是 `DATA.ps.find(r => r.n === v)` 这种严格相等。
+把数字存成字符串会让 find 全部失配（ps_rec / ps_vid / ps_text 变空）——踩过。
+
+本脚本**幂等且可升级**：已打过的文件会把旧的载入代码整段换成本文件里的最新版本。
 
 用法：
     python _analysis/_patch_loadtsv.py _analysis/quiz3 _analysis/quiz4
+    python _analysis/_patch_loadtsv.py _analysis/quiz_full.py
 
-注意：同一份模板也存在于 `scene_quiz.py`（生成器），改完这里记得同步那里，
+注意：同一个模板在生成器 `quiz_full.py` 的 TPL 里也有一份，两处都要打，
 否则以后重新生成页面会把按钮冲掉。
 """
 import io
 import os
+import re
 import sys
 
 BTN_ANCHOR = '<button class="primary" onclick="exportTSV()">导出 TSV</button>'
@@ -22,9 +27,9 @@ BTN_NEW = (BTN_ANCHOR +
            'title="把之前导出的 scene_XXXX.tsv 灌回来">载入 TSV</button>')
 
 JS_ANCHOR = "\nboot(); render(); prog();"
+MARK = "/* ---- 载入之前导出的 TSV（把答案灌回来） ---"
 
-JS_NEW = r"""
-/* ---- 载入之前导出的 TSV（把答案灌回来） ----------------------------- */
+JS_NEW = MARK + r"""-------------------------- */
 function pickTSV(){
   const el = document.createElement("input");
   el.type = "file";
@@ -55,9 +60,12 @@ function applyTSV(text, name){
   // pc_no 是 p.no + 1，按它反查 pc 行
   const byNo = {};
   DATA.pc.forEach(p => { byNo[p.no + 1] = p; });
-  // 本章可用的 PS 编号（r.n，形如 "A1"）
+  // 本章可用的 PS 编号：String(r.n) -> r.n。**保留 r.n 的原始类型**，
+  // 因为导出和渲染都用 === 比 r.n；存成字符串会让 find 全部失配。
   const valid = {};
-  DATA.ps.forEach(r => { if (r.n) valid[r.n] = 1; });
+  DATA.ps.forEach(r => {
+    if (r.n !== null && r.n !== undefined) valid[String(r.n)] = r.n;
+  });
   // 老数据兼容：纯数字补上场景字母（和 boot() 里的迁移规则一致）
   const tagOf = {};
   DATA.scenes.forEach(sc => {
@@ -76,8 +84,9 @@ function applyTSV(text, name){
     if (!p || !p.mapped) { badRow++; continue; }
     if (!v) { set[p.no] = ""; blank++; continue; }
     if (/^\d+$/.test(v) && tagOf[p.no]) v = tagOf[p.no] + v;
-    if (!valid[v]) { badNum++; continue; }
-    set[p.no] = v; hit++;
+    const hitv = valid[v];
+    if (hitv === undefined) { badNum++; continue; }
+    set[p.no] = hitv; hit++;
   }
 
   if (chap && chap !== DATA.chapter &&
@@ -90,31 +99,42 @@ function applyTSV(text, name){
   msg += "\n\n会覆盖当前页面的填写，继续吗？";
   if (!confirm(msg)) return;
 
-  for (const k in set) { if (set[k]) ans[k] = set[k]; else delete ans[k]; }
+  for (const k in set) { if (set[k] !== "") ans[k] = set[k]; else delete ans[k]; }
   save(); render(); prog();
   const info = document.getElementById("findinfo");
   if (info) info.textContent = "已载入 " + hit + " 条（" + name + "）";
 }
 """
 
+# 已经打过补丁时，用这段正则把旧的载入代码整段换掉（可升级）
+_OLD = re.compile(re.escape(MARK) + r".*?(?=" + re.escape(JS_ANCHOR) + ")", re.S)
+
+
+def patch_text(s):
+    """-> (new_text, status)"""
+    if s.count(JS_ANCHOR) != 1:
+        return s, "js-anchor-count=%d" % s.count(JS_ANCHOR)
+    if MARK in s:
+        s2 = _OLD.sub(lambda m: JS_NEW, s, count=1)
+        return s2, ("upgraded" if s2 != s else "skip")
+    if BTN_ANCHOR not in s:
+        return s, "no-button-anchor"
+    s = s.replace(BTN_ANCHOR, BTN_NEW, 1)
+    s = s.replace(JS_ANCHOR, "\n" + JS_NEW + JS_ANCHOR, 1)
+    return s, "patched"
+
 
 def patch_file(path):
     raw = open(path, "rb").read()
     bom = raw.startswith(b"\xef\xbb\xbf")
     s = raw.decode("utf-8-sig")
-    if "function pickTSV" in s:
-        return "skip"
-    if BTN_ANCHOR not in s:
-        return "no-button-anchor"
-    if JS_ANCHOR not in s:
-        return "no-js-anchor"
-    s = s.replace(BTN_ANCHOR, BTN_NEW, 1)
-    s = s.replace(JS_ANCHOR, "\n" + JS_NEW + JS_ANCHOR, 1)
-    out = s.encode("utf-8")
-    if bom:
-        out = b"\xef\xbb\xbf" + out
-    open(path, "wb").write(out)
-    return "patched"
+    s2, status = patch_text(s)
+    if s2 != s:
+        out = s2.encode("utf-8")
+        if bom:
+            out = b"\xef\xbb\xbf" + out
+        open(path, "wb").write(out)
+    return status
 
 
 def main():
@@ -122,14 +142,21 @@ def main():
         print(__doc__)
         return 1
     total = {}
-    for d in sys.argv[1:]:
-        for name in sorted(os.listdir(d)):
-            if not name.endswith(".html") or name == "index.html":
-                continue
-            r = patch_file(os.path.join(d, name))
+    for arg in sys.argv[1:]:
+        if os.path.isdir(arg):
+            for name in sorted(os.listdir(arg)):
+                if not name.endswith(".html") or name == "index.html":
+                    continue
+                r = patch_file(os.path.join(arg, name))
+                total[r] = total.get(r, 0) + 1
+                if r.startswith(("no-", "js-anchor")):
+                    print("  ! %s/%s -> %s" % (arg, name, r))
+        elif arg.endswith(".py"):
+            r = patch_file(arg)
             total[r] = total.get(r, 0) + 1
-            if r not in ("patched", "skip"):
-                print("  ! %s/%s -> %s" % (d, name, r))
+            print("  %s -> %s" % (arg, r))
+        else:
+            print("  ? 跳过 %s" % arg)
     print("结果：", ", ".join("%s=%d" % (k, v) for k, v in sorted(total.items())))
     return 0
 

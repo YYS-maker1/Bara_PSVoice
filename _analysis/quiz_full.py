@@ -611,9 +611,12 @@ function applyTSV(text, name){
   // pc_no 是 p.no + 1，按它反查 pc 行
   const byNo = {};
   DATA.pc.forEach(p => { byNo[p.no + 1] = p; });
-  // 本章可用的 PS 编号（r.n，形如 "A1"）
+  // 本章可用的 PS 编号：String(r.n) -> r.n。**保留 r.n 的原始类型**，
+  // 因为导出和渲染都用 === 比 r.n；存成字符串会让 find 全部失配。
   const valid = {};
-  DATA.ps.forEach(r => { if (r.n) valid[r.n] = 1; });
+  DATA.ps.forEach(r => {
+    if (r.n !== null && r.n !== undefined) valid[String(r.n)] = r.n;
+  });
   // 老数据兼容：纯数字补上场景字母（和 boot() 里的迁移规则一致）
   const tagOf = {};
   DATA.scenes.forEach(sc => {
@@ -632,8 +635,9 @@ function applyTSV(text, name){
     if (!p || !p.mapped) { badRow++; continue; }
     if (!v) { set[p.no] = ""; blank++; continue; }
     if (/^\d+$/.test(v) && tagOf[p.no]) v = tagOf[p.no] + v;
-    if (!valid[v]) { badNum++; continue; }
-    set[p.no] = v; hit++;
+    const hitv = valid[v];
+    if (hitv === undefined) { badNum++; continue; }
+    set[p.no] = hitv; hit++;
   }
 
   if (chap && chap !== DATA.chapter &&
@@ -646,7 +650,7 @@ function applyTSV(text, name){
   msg += "\n\n会覆盖当前页面的填写，继续吗？";
   if (!confirm(msg)) return;
 
-  for (const k in set) { if (set[k]) ans[k] = set[k]; else delete ans[k]; }
+  for (const k in set) { if (set[k] !== "") ans[k] = set[k]; else delete ans[k]; }
   save(); render(); prog();
   const info = document.getElementById("findinfo");
   if (info) info.textContent = "已载入 " + hit + " 条（" + name + "）";
