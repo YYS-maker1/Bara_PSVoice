@@ -883,6 +883,68 @@ static void WinDiff(void)
     DiffObj(g_cmpSelf, g_sSnap, &g_sSnapOk, "SDIFF");
 }
 
+/* ---- 脚本 VM（.spt 字节码）------------------------------------------
+   RVA 0x6EB20 是脚本虚拟机的执行函数：
+       push ebp; mov ebp,esp; sub esp,420h
+       mov esi, ecx              ; ecx = VM 对象
+       [esi+0x910] = 当前指令下标 IP（dword 下标）
+       [esi+0x908] = 指令数组；每条指令占 4 个 dword：
+                     [IP]=派发偏移  [IP+1]=操作码(0x6666xxxx)
+                     [IP+2]=子操作码(0x5556/0x2222/0x3333)  [IP+3]=操作数
+   只在入口记一次（拿 VM 对象），之后每吐一行把 IP 和当前指令的
+   操作码/子操作码/操作数记下来 —— 里面应该有一个是"第几条记录"。
+   vmhook=1 才装。 */
+#define RVA_VM 0x6EB20
+static const BYTE sigVM[9] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x20, 0x04, 0x00, 0x00 };
+static void  *g_tgVM, *g_trVM;
+static DWORD_PTR g_vm;
+
+static void __cdecl JV_OnVM(void *vm)
+{
+    if (vm && PlausiblePtr(vm)) g_vm = (DWORD_PTR)vm;
+}
+
+/* 每行记一次：IP + 当前指令的三个字段 + 字符串表基址 */
+static void VmState(void)
+{
+    DWORD ip = 0, tbl = 0, d1 = 0, d2 = 0, d3 = 0, base = 0;
+    char b[128];
+
+    if (!g_vm || !PlausiblePtr((void *)g_vm)) return;
+    __try {
+        ip = *(DWORD *)((BYTE *)g_vm + 0x910);
+        tbl = *(DWORD *)((BYTE *)g_vm + 0x908);
+        base = *(DWORD *)((BYTE *)g_vm + 0x918);
+        if (PlausiblePtr((void *)tbl)) {
+            const DWORD *p = (const DWORD *)(tbl + ip * 4);
+            d1 = p[1];
+            d2 = p[2];
+            d3 = p[3];
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    /* 引擎取文本是 [操作数 + [vm+0x918]] 当下标，所以 idx 才是"第几条" */
+    wsprintfA(b, "op=%X sub=%X arg=%X idx=%X base=%X tbl=%X",
+              d1, d2, d3, d3 + base, base, (unsigned)tbl);
+    QLog("VMIP", (int)ip, b);
+}
+
+__declspec(naked) void JV_HookVM(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  ebp, esp
+        push dword ptr [ebp+24]           /* 保存下来的 ecx = VM 对象 */
+        call JV_OnVM
+        add  esp, 4
+        popad
+        popfd
+        jmp  dword ptr [g_trVM]
+    }
+}
+
 __declspec(naked) void JV_HookMsgWin(void)
 {
     __asm {
@@ -1612,6 +1674,8 @@ static int  g_hookPV = 1, g_hookLP = 1, g_hookPC = 1;
 static int  g_vcprobe = 0;
 /* 1 = 装"记录号"探针（消息窗口 0x487A0 + 文本合成 0x17420），只记日志 */
 static int  g_recProbe = 0;
+/* 1 = 装脚本 VM 入口钩子（RVA 0x6EB20），只取 VM 对象、不为每行打 IP */
+static int  g_vmHook = 0;
 /* 1 = 每 2 秒把声音设置对象打一行出来（找字段用；平时关） */
 static int  g_cfgWatch = 0;
 /* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停 */
@@ -2889,6 +2953,7 @@ static void EmitFrame(void)
             if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
             QLog("LINE", L, cur[i]);
             if (g_recProbe) WinDiff();
+            if (g_vmHook) VmState();
             /* 和上面那条 LINE 并排：引擎自己给这一行用的字符串在哪儿。
                p/e = 首字/末字的 TextOutA 指针，cb = 首字那次调用的字节数，
                d = 与上一条 TXTPTR 的差。只看不判，匹配器完全不读它。 */
@@ -3438,6 +3503,7 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "hookpc"))     g_hookPC = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vcprobe"))    g_vcprobe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "recprobe"))   g_recProbe = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "vmhook"))     g_vmHook = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -4520,6 +4586,18 @@ static void InstallHooks(void)
             QLog("MISMATCH", RVA_COMPOSE, "Compose");
         }
         QLog("RECPROBE", (mask >> 5) & 3, "win/compose hooks (0=none,1=win,3=both)");
+    }
+
+    /* 脚本 VM 入口：拿 VM 对象（每行再读 IP，不用热钩子） */
+    if (g_vmHook) {
+        g_tgVM = base + RVA_VM;
+        if (RVA_VM + 16 < img && SameBytes(g_tgVM, sigVM, 9)) {
+            g_trVM = MakeTramp(g_tgVM, 9);      /* 前 9 字节正好是三条整指令 */
+            if (g_trVM && PatchEntryN(g_tgVM, (void *)JV_HookVM, sigVM, 9, 9)) mask |= 128;
+        } else {
+            QLog("MISMATCH", RVA_VM, "ScriptVM");
+        }
+        QLog("VMHOOK", (mask & 128) ? 1 : 0, "script VM entry");
     }
 
     g_installed = mask;
