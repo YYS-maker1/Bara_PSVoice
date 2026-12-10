@@ -404,6 +404,8 @@ __declspec(naked) int __stdcall CallPC(void *obj, int ch)
 int __cdecl JV_OnPlayVoice(void *self, const char *id);
 int __cdecl JV_OnLoadPack(void *mgr, const char *id);
 int __cdecl JV_OnPlayChannel(void *obj, int ch);
+static void StopWave(void);
+static void StopPrevVoice(void);
 
 /* The stubs replace the whole function entry: they save the registers the
  * original prologue would have touched, call the handler (which performs the
@@ -1894,6 +1896,15 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
     /* 关键：引擎开始播"别人的"语音时，必须马上放弃我们那个缓冲标记 ——
        否则同一个地址被它复用后，我们会去改原版语音的音量（曾把淡出中的原版语音强拉回 0dB）。 */
     if (!(idv[0] == 'p' && idv[1] == 'z')) g_ourBuf = NULL;
+
+    /* 引擎自己开始播一句原生语音 → 立刻把我们正在放的补丁语音停掉。
+       不然两条音轨会叠在一起（0105 第 2352 行：原生 ka060041 和上一句补丁同时响）。
+       我们自己的 pz 通道不算，那是补丁在走原生通道。 */
+    if (idv[0] && idv[0] != '!' && !(idv[0] == 'p' && idv[1] == 'z')) {
+        StopPrevVoice();
+        StopWave();
+        QLog("NATSTOP", ch, idv);
+    }
 
     if ((idv[0] == '!' || idv[0] == 0) && NextSeq(repl)) {
         QLog("SUBST-PC", ch, repl);
