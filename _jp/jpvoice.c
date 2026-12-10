@@ -615,6 +615,12 @@ static int   g_tblCount;
 static int   g_lastWinPos = -1;
 static int   g_lastCmpSrc;
 static DWORD g_lastCmpTick;
+/* 本次 compose 的 a4：履历（追憶）界面里它就是那一行画在屏幕上的基线 y，
+   用来判断"一整页又从顶上开始重新画了"（见 RecProbe 里的履历说明） */
+static int   g_cmpY;
+/* 这一轮"突发重刷"是从什么时候开始的：履历（追憶）会一直重刷，正文里只是
+   偶尔一两帧。只认持续 400ms 以上的重刷，正文里连点跳过时就不会误判成履历。 */
+static DWORD g_burstTick;
 
 #define CMPHIST 8
 /* 去重按 (指针, 内容哈希)：引擎会反复重用同一块行缓冲（每 1024 字节一格），
@@ -787,6 +793,7 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
         char u8[80];
         Cp932ToUtf8(txt, (int)lstrlenA(txt), u8, (int)sizeof(u8));
         QLog("CMPTXT", slot, u8);
+        g_cmpY = a4;                        /* 履历里 a4 = 这一行的基线 y */
         RecProbe(txt);                      /* B 方案：原文 → (章,条号) → 语音 */
     }
 
@@ -1390,6 +1397,27 @@ static char g_recId[9];
 static int  g_recChap, g_recRec;
 static int  g_accN;
 
+/* ---------------- 履历（追憶）界面里回放补丁语音 ----------------
+   履历界面不是一行一行地画，而是**每 40~50ms 把整页（十来行）从上到下重新
+   compose 一遍**（实机日志：同一串 COMPOSE 以 47ms 周期无限重复）。RecProbe
+   的突发检测（RECBURST）本来就把这种整屏重刷挡在门外：不播、不动游标。
+   这里在突发期间多做一件事：把这轮认出来的 (章,条号) 按顺序攒起来，
+   等下一轮从页面顶端重新开始（compose 的 y 变回小值）时，这一页就算画完了，
+   跟上一页比起来"这一轮新出现的那一条"，播它的补丁语音。
+   履历是滚轮一格滚一行的（实测：滚一格 = 顶上新露一行、底下挤掉一行），
+   所以每滚一格正好多出一条 —— 播的就是刚滚出来的那一句。 */
+#define BL_MINLINE 4          /* 一页至少认得出这么多条才算履历页（正文对话框最多 3 行） */
+#define BL_MAXLINE 24
+static int  g_blPlay = 1;     /* blplay=1 */
+static int  g_blCurN, g_blPrevN, g_blSeenN;
+static int  g_blCurC[BL_MAXLINE], g_blCurR[BL_MAXLINE];
+static int  g_blPrevC[BL_MAXLINE], g_blPrevR[BL_MAXLINE];   /* 上一张"画好了"的页 */
+static int  g_blSeenC[BL_MAXLINE], g_blSeenR[BL_MAXLINE];   /* 上一轮看到的页 */
+static int  g_blLastChap = -1, g_blLastRec = -1;   /* 履历里上一次真播的那条 */
+static int  g_blLastY;        /* 上一行 compose 的基线 y（判"这一轮从头开始了"） */
+static DWORD g_blTick;        /* 最近一次履历 compose 的时刻（超时 = 已经退出履历） */
+static void BlNote(int chap, int rec);
+
 /* 这个"全文键"是不是最近认出的那几条记录自己的全文？
    （= 拼起来的文本就是那条记录，只是被引擎折成了两屏） */
 static int RecIsLastFull(unsigned h, int *chap, int *rec)
@@ -1409,8 +1437,7 @@ static int RecIsLastFull(unsigned h, int *chap, int *rec)
 }
 
 static void RecProbe(const char *src)
-{
-    char buf[900];
+{    char buf[900];
     unsigned char u8[1024];
     int off[MAXTXTCHARS + 1];
     int k, j, chap = 0, rec = 0, n, hit = 0, prefer;
@@ -1446,6 +1473,7 @@ static void RecProbe(const char *src)
             if (!g_recBurst) {
                 int j2;
                 g_recBurst = 1;
+                g_burstTick = now;      /* 这一轮突发是什么时候开始的（履历回放要等它稳下来） */
                 if (g_snapValid) {
                     g_lastRecN = g_snapN;
                     for (j2 = 0; j2 < g_snapN && j2 < 8; j2++) {
@@ -1559,10 +1587,12 @@ static void RecProbe(const char *src)
                   chap, rec, vid ? vid : "-", k < 1 ? 1 : k > ACCN ? ACCN : k);
         QLog(g_recBurstSuppress ? "REC2B" : "REC2", rec, b);
         if (g_recBurstSuppress) {
-            /* 整屏重刷：认出哪条都只记日志，不播、不动游标 */
+            /* 整屏重刷：认出哪条都只记日志，不播、不动游标。
+               但履历（追憶）界面本身也要能回放 —— 记进页表，页画完了再决定播哪条 */
             g_recHit = 1;
             g_recPlayNow = 0;
             g_lastHitChap = 0;
+            BlNote(chap, rec);
             goto accpush;
         }
         /* hit==2：拼起来的文本 == 刚才那条记录的全文，就是同一句折行的后半屏。
@@ -3487,6 +3517,150 @@ static void PlayMapped(const char *id, int file, int rec)
     QLog("AV-PLAY", k, id);
 }
 
+/* ------------------------------------------------------------------ */
+/* 履历（追憶）界面的回放：机制说明见 RecProbe 上面那段                */
+/* ------------------------------------------------------------------ */
+static void BlPlayOne(int chap, int rec)
+{
+    const char *vid = VoiceOfRec(chap, rec);
+    char b[112];
+
+    if (!vid) {
+        wsprintfA(b, "chap=%d rec=%d novoice", chap, rec);
+        QLog("BL-NOV", rec, b);
+        return;
+    }
+    if (vid[0] == '-' && vid[1] == 0) {
+        /* recvoice 里写 "-" = 问卷明确"这行不补音"，别再去 map 里乱配 */
+        wsprintfA(b, "chap=%d rec=%d vid=-", chap, rec);
+        QLog("BL-SKIP", rec, b);
+        return;
+    }
+    /* 刚在剧情里播过同一条（打开履历第一页最常撞到）→ 不重播 */
+    if ((chap == g_blLastChap && rec == g_blLastRec) ||
+        (chap == g_playedChap && rec == g_playedRec)) {
+        wsprintfA(b, "chap=%d rec=%d vid=%s same", chap, rec, vid);
+        QLog("BL-SAME", rec, b);
+        return;
+    }
+    wsprintfA(b, "chap=%d rec=%d vid=%s", chap, rec, vid);
+    QLog("BL-PLAY", rec, b);
+    g_blLastChap = chap;
+    g_blLastRec = rec;
+    PlayMapped(vid, -1, -1);
+}
+
+/* 一页合成完一轮 → 挑"刚滚出来的那一条"播。按**画出来的位置**挑，不按条号：
+   履历是自上而下一行一行 compose 的，最后一笔就是屏幕最下面那一行。
+     · 刚打开履历（没有基准页）：播最下面（最新）那句；
+     · 往上翻：新露出来的是**顶上**那句（第 0 条）→ 播它；
+     · 往下翻：新露出来的是**底下**那句（最后一条）→ 播它；
+     · 一页没变（滚到头了）：什么都不播。
+   另外，只有连续两轮画出来的页一模一样才算"这页画好了"：刚进履历的第一轮
+   常常少认一条（突发检测要攒够 4 次 compose 才起来），拿它当基准会白白多播一句。 */
+static int BlCurEqSeen(void)
+{
+    int i;
+
+    if (g_blCurN != g_blSeenN) return 0;
+    for (i = 0; i < g_blCurN; i++)
+        if (g_blCurC[i] != g_blSeenC[i] || g_blCurR[i] != g_blSeenR[i]) return 0;
+    return 1;
+}
+
+static void BlPageEnd(void)
+{
+    int i, j, newn = 0, pick = -1, first = -1, last = -1;
+    char b[220];
+    int off = 0;
+
+    if (g_blCurN < BL_MINLINE) { g_blPrevN = 0; g_blSeenN = 0; return; }
+    /* 这一页还算不上稳定（和上一轮看到的不一样）→ 先记下来，等下一轮 */
+    if (!BlCurEqSeen()) {
+        g_blSeenN = g_blCurN;
+        for (i = 0; i < g_blCurN; i++) { g_blSeenC[i] = g_blCurC[i]; g_blSeenR[i] = g_blCurR[i]; }
+        return;
+    }
+
+    if (g_blPrevN == 0) {
+        pick = g_blCurN - 1;                 /* 刚打开：最下面（最新）那句 */
+    } else {
+        for (i = 0; i < g_blCurN; i++) {
+            for (j = 0; j < g_blPrevN; j++)
+                if (g_blPrevC[j] == g_blCurC[i] && g_blPrevR[j] == g_blCurR[i]) break;
+            if (j < g_blPrevN) continue;               /* 上一页就有 */
+            newn++;
+            if (first < 0) first = i;
+            last = i;
+        }
+        /* 顶上冒出来 = 往上翻；否则就是底下冒出来 = 往下翻 */
+        if (newn > 0) pick = (first == 0) ? first : last;
+    }
+
+    off = wsprintfA(b, "n=%d prev=%d new=%d pick=%d cur:", g_blCurN, g_blPrevN, newn, pick);
+    for (i = 0; i < g_blCurN && off < (int)sizeof(b) - 8; i++)
+        off += wsprintfA(b + off, " %d", g_blCurR[i]);
+
+    /* 只在这一页真有"要播的那一条"时写日志：履历每 47ms 重画一轮，
+       每轮都写就等于每秒 20 行垃圾，实机日志没法看 */
+    if (pick >= 0) {
+        /* 条号离前后邻居太远 = 这句认到别处的重复文本上去了（实机：页里第 2 行
+           「うわっ！」被认成 176，其实该是 13）。宁可不播，也别放错。 */
+        int nb = (pick > 0) ? pick - 1 : ((g_blCurN > 1) ? pick + 1 : -1);
+        int gap = (nb >= 0) ? (g_blCurR[pick] - g_blCurR[nb]) : 0;
+        if (gap < 0) gap = -gap;
+        if (nb >= 0 && g_blCurC[nb] == g_blCurC[pick] && gap > 20) {
+            QLog("BL-OUT", g_blCurR[pick], b);
+        } else {
+            QLog("BL-PAGE", g_blCurN, b);
+            BlPlayOne(g_blCurC[pick], g_blCurR[pick]);
+        }
+    }
+
+    g_blPrevN = g_blCurN;
+    for (i = 0; i < g_blCurN; i++) { g_blPrevC[i] = g_blCurC[i]; g_blPrevR[i] = g_blCurR[i]; }
+}
+
+/* 履历里每认出一条（突发期间）就记一笔 */
+static void BlNote(int chap, int rec)
+{
+    int i;
+    DWORD now;
+
+    if (!g_blPlay || !g_recPlay || !g_recsN) return;
+    now = GetTickCount();
+    /* 只认"一直在重刷"的情况（履历界面是每 47ms 一页、停不下来）；
+       正文里连点跳过造成的两三帧突发（<400ms）不算履历，页表一律清空 */
+    if (!g_burstTick || (DWORD)(now - g_burstTick) < 400) {
+        g_blCurN = 0;
+        g_blPrevN = 0;
+        g_blSeenN = 0;
+        g_blLastY = 0;
+        return;
+    }
+    /* 0.6 秒没有履历 compose = 已经退出履历，页表作废（下次进来重新算"刚打开"） */
+    if (g_blTick && (DWORD)(now - g_blTick) > 600) {
+        g_blCurN = 0;
+        g_blPrevN = 0;
+        g_blSeenN = 0;
+        g_blLastY = 0;
+    }
+    g_blTick = now;
+    /* y 变小 = 又从页面顶端开始画这一页了，上一页已经画完 */
+    if (g_blCurN > 0 && g_cmpY < g_blLastY) {
+        BlPageEnd();
+        g_blCurN = 0;
+    }
+    g_blLastY = g_cmpY;
+    for (i = 0; i < g_blCurN; i++)
+        if (g_blCurC[i] == chap && g_blCurR[i] == rec) return;
+    if (g_blCurN < BL_MAXLINE) {
+        g_blCurC[g_blCurN] = chap;
+        g_blCurR[g_blCurN] = rec;
+        g_blCurN++;
+    }
+}
+
 /* worker side of PlayMapped */
 static void PumpPlay(void)
 {
@@ -4621,6 +4795,8 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "recs"))       SafeCopy(g_recsPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "recvoice"))   SafeCopy(g_recVoicePath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "recplay"))    g_recPlay = (int)strtol(val, NULL, 0);
+    /* 履历（追憶）界面里回放补丁语音：滚轮每滚一格，播刚滚出来的那一句 */
+    else if (TrimCmp(key, "blplay"))     g_blPlay = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -5768,6 +5944,7 @@ static void InitOnce(void)
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
     /* 探针开着就直接说一声：不然一旦 ini 没读到，实机那一趟就白测了 */
     if (g_blProbe) QLog("BLPROBE", 1, "no audio; log LINE/LP/FR only");
+    if (g_recPlay && g_blPlay) QLog("BLPLAY", 1, "backlog replay on (blplay=1)");
     {
         char b[300];
         wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d mixdump=%d pzdump=%d",
