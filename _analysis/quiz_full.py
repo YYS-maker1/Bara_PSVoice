@@ -301,6 +301,7 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
   <button onclick="jumpNext(1)">下一场景 →</button>
   <span class="prog" id="prog"></span>
   <button class="primary" onclick="exportTSV()">导出 TSV</button>
+  <button onclick="pickTSV()" title="把之前导出的 scene_XXXX.tsv 灌回来">载入 TSV</button>
   <button onclick="resetPre()">恢复预填</button>
   <button onclick="clearAll()">清空</button>
   <input id="find" type="text" placeholder="查 PS 台词…（输入即跳，Enter＝下一处）"
@@ -578,6 +579,79 @@ document.addEventListener("keydown", e => {
   if (e.altKey && e.key === "ArrowDown") { e.preventDefault(); jumpNext(1); }
   if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); jumpNext(-1); }
 });
+
+/* ---- 载入之前导出的 TSV（把答案灌回来） ----------------------------- */
+function pickTSV(){
+  const el = document.createElement("input");
+  el.type = "file";
+  el.accept = ".tsv,.txt,text/tab-separated-values,text/plain";
+  el.style.display = "none";
+  el.onchange = () => { if (el.files && el.files[0]) loadTSV(el.files[0]); };
+  document.body.appendChild(el);
+  el.click();
+}
+function loadTSV(file){
+  const fr = new FileReader();
+  fr.onerror = () => alert("读不了这个文件：" + file.name);
+  fr.onload = () => applyTSV(String(fr.result), file.name);
+  fr.readAsText(file, "utf-8");
+}
+function applyTSV(text, name){
+  const rows = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
+                   .split("\n").filter(l => l.length);
+  if (!rows.length) { alert("文件是空的：" + name); return; }
+  const head = rows[0].split("\t").map(s => s.trim());
+  const ix = {};
+  head.forEach((h, i) => ix[h] = i);
+  if (ix.pc_no === undefined || ix.ps_num === undefined) {
+    alert("这个 TSV 不是问卷导出的格式。\n需要列 pc_no / ps_num，实际表头：\n"
+          + head.join(" | "));
+    return;
+  }
+  // pc_no 是 p.no + 1，按它反查 pc 行
+  const byNo = {};
+  DATA.pc.forEach(p => { byNo[p.no + 1] = p; });
+  // 本章可用的 PS 编号（r.n，形如 "A1"）
+  const valid = {};
+  DATA.ps.forEach(r => { if (r.n) valid[r.n] = 1; });
+  // 老数据兼容：纯数字补上场景字母（和 boot() 里的迁移规则一致）
+  const tagOf = {};
+  DATA.scenes.forEach(sc => {
+    for (let k = sc.pc_at; k < sc.pc_end && k < DATA.pc.length; k++)
+      tagOf[DATA.pc[k].no] = sc.tag || "";
+  });
+
+  const set = {};
+  let hit = 0, blank = 0, badNum = 0, badRow = 0, chap = "";
+  for (let i = 1; i < rows.length; i++) {
+    const c = rows[i].split("\t");
+    const no = parseInt(c[ix.pc_no], 10);
+    let v = (c[ix.ps_num] || "").trim();
+    if (ix.chapter !== undefined && !chap) chap = (c[ix.chapter] || "").trim();
+    const p = byNo[no];
+    if (!p || !p.mapped) { badRow++; continue; }
+    if (!v) { set[p.no] = ""; blank++; continue; }
+    if (/^\d+$/.test(v) && tagOf[p.no]) v = tagOf[p.no] + v;
+    if (!valid[v]) { badNum++; continue; }
+    set[p.no] = v; hit++;
+  }
+
+  if (chap && chap !== DATA.chapter &&
+      !confirm("这份 TSV 是第 " + chap + " 章的答案，当前页面是 "
+               + DATA.chapter + " 章。\n真的要灌进去吗？")) return;
+
+  let msg = "文件：" + name + "\n\n有答案 " + hit + " 条\n空着 " + blank + " 条";
+  if (badNum) msg += "\n编号在本章找不到（跳过）" + badNum + " 条";
+  if (badRow) msg += "\n行号对不上（跳过）" + badRow + " 条";
+  msg += "\n\n会覆盖当前页面的填写，继续吗？";
+  if (!confirm(msg)) return;
+
+  for (const k in set) { if (set[k]) ans[k] = set[k]; else delete ans[k]; }
+  save(); render(); prog();
+  const info = document.getElementById("findinfo");
+  if (info) info.textContent = "已载入 " + hit + " 条（" + name + "）";
+}
+
 boot(); render(); prog();
 (function(){
   const m = /#(\d+)/.exec(location.hash || "");
