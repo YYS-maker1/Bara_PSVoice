@@ -43,6 +43,10 @@ echo === PackDump.exe (voices.pak decode check) ===
 cl /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS packdump.c /link /OUT:"out\PackDump.exe" /SUBSYSTEM:CONSOLE /MACHINE:X86 kernel32.lib user32.lib
 if errorlevel 1 goto :fail
 
+echo === TxtPtrTest.exe (TextOutA pointer export check) ===
+cl /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS txtptr_test.c /link /OUT:"out\TxtPtrTest.exe" /SUBSYSTEM:CONSOLE /MACHINE:X86 kernel32.lib user32.lib gdi32.lib
+if errorlevel 1 goto :fail
+
 echo === DONE ===
 dir /b out
 exit /b 0

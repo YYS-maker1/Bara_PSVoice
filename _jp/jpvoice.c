@@ -189,6 +189,10 @@ typedef USHORT (WINAPI *PFN_BT2)(ULONG, ULONG, PVOID *, PULONG);
 static PFN_BT2 g_btFn;
 typedef ULONG_PTR (WINAPI *PFN_TXC)(void);
 static PFN_TXC g_txc;
+/* JPShim.dll: the LPCSTR the engine handed to TextOutA for the glyph that is
+   being delivered to us right now.  0 when the shim does not export it. */
+typedef ULONG_PTR (WINAPI *PFN_TXP)(void);
+static PFN_TXP g_txp;
 static char g_seq[64][ID_MAX];
 static int  g_seqN = 0;
 static int  g_seqI = 0;
@@ -1069,7 +1073,12 @@ __declspec(dllexport) int JpVoice_DumpPakEntry(int entry, const char *wavPath)
 #define MAXLAY 8
 #define LINEBUF 224
 
-typedef struct { int x, y; char s[8]; } GLYPH;
+typedef struct {
+    int  x, y;
+    char s[8];
+    DWORD_PTR p;                 /* the pointer the engine passed to TextOutA */
+    int  n;                      /* how many bytes that call carried (1 glyph normally) */
+} GLYPH;
 
 static GLYPH g_cur[MAXLAY][MAXG];
 static GLYPH g_pre[MAXLAY][MAXG];
@@ -1131,7 +1140,12 @@ static int GlyphXCmp(const void *va, const void *vb)
    order by x and drop the outline copies.  The engine paints every glyph 8
    times (x and y offsets of 0/2/4), so a text line shows up as several almost
    identical bands with 8 copies of each character. */
-static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLines)
+/* 指针/字节数的输出（只在打 TXTPTR 日志时用，可以为 NULL）：
+   ps = 这一行第一个字的 TextOutA 指针，pe = 最后一个字的，glen = 第一个字收到的字节数。 */
+typedef struct { DWORD_PTR ps, pe; int glen; } LINEPTR;
+
+static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys,
+                    LINEPTR *lp, int maxLines)
 {
     int count = 0, i = 0;
 
@@ -1141,6 +1155,8 @@ static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLine
         int end = i;
         int l = 0, j, lastx = -10000;
         char last[8];
+        DWORD_PTR fp = g[i].p, ep = g[i].p;
+        int flen = g[i].n;
 
         while (end < n && (g[end].y - y0) <= 3) end++;
         if (end - i > 1) qsort(g + i, (size_t)(end - i), sizeof(GLYPH), GlyphXCmp);
@@ -1152,6 +1168,8 @@ static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLine
             if (last[0] && lstrcmpA(g[j].s, last) == 0 && dx <= 14 && dx >= -14)
                 continue;                       /* outline copy */
             if (l < LINEBUF - 8) {
+                if (l == 0) { fp = g[j].p; flen = g[j].n; }
+                ep = g[j].p;
                 lstrcpynA(lines[count] + l, g[j].s, LINEBUF - l);
                 l = lstrlenA(lines[count]);
             }
@@ -1161,6 +1179,7 @@ static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLine
         i = end;
         if (lstrlenA(lines[count]) > 0) {
             if (ys) ys[count] = y0;   /* 这一行画在哪条基线上（日志 LP 用） */
+            if (lp) { lp[count].ps = fp; lp[count].pe = ep; lp[count].glen = flen; }
             count++;
         }
     }
@@ -1173,7 +1192,8 @@ static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLine
    next string starts further left) or a small one at a different character
    (each character is painted 8 times at x+0/2/4, so the same character never
    moves left; a different character moving left is a new string). */
-static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLines)
+static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int *ys,
+                      LINEPTR *lp, int maxLines)
 {
     int start = 0, count = 0;
 
@@ -1186,7 +1206,9 @@ static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLi
             end++;
         }
         count += BuildRun(g + start, end - start, lines + count,
-                          ys ? ys + count : NULL, maxLines - count);
+                          ys ? ys + count : NULL,
+                          lp ? lp + count : NULL,
+                          maxLines - count);
         start = end;
     }
     return count;
@@ -1287,6 +1309,8 @@ static char g_dryAcc[768];
 static int  g_dryAccLen;
 static char g_lastPlayId[9];
 static DWORD g_lastPlayTick;
+/* 上一条 TXTPTR 记到的指针，只用来在日志里算差值（d 列） */
+static DWORD_PTR g_lastTxtPtr;
 
 /* characters dropped before matching: the 2023 remake trimmed the dash family
    ("――") from lines, and one dash otherwise makes a whole line unmatchable.
@@ -2485,6 +2509,7 @@ static void EmitFrame(void)
 {
     static char cur[MAXL][LINEBUF], pre[MAXL][LINEBUF];
     static int  curY[MAXL], preY[MAXL];
+    static LINEPTR curP[MAXL], preP[MAXL];
     static int  frames;
     int L, frameLines = 0;
 
@@ -2497,8 +2522,8 @@ static void EmitFrame(void)
         int cn, pn, i, j, emitted = 0;
 
         if (g_curN[L] <= 0) continue;
-        cn = BuildLines(g_cur[L], g_curN[L], cur, curY, MAXL);
-        pn = BuildLines(g_pre[L], g_preN[L], pre, preY, MAXL);
+        cn = BuildLines(g_cur[L], g_curN[L], cur, curY, curP, MAXL);
+        pn = BuildLines(g_pre[L], g_preN[L], pre, preY, preP, MAXL);
 
         /* skip the speaker-name run in front of the message body */
         {
@@ -2507,6 +2532,7 @@ static void EmitFrame(void)
             if (k0 > 0) {
                 memmove(cur, cur + k0, sizeof(cur[0]) * (size_t)(cn - k0));
                 memmove(curY, curY + k0, sizeof(curY[0]) * (size_t)(cn - k0));
+                memmove(curP, curP + k0, sizeof(curP[0]) * (size_t)(cn - k0));
                 cn -= k0;
             }
         }
@@ -2521,6 +2547,19 @@ static void EmitFrame(void)
             if (seen) continue;
             if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
             QLog("LINE", L, cur[i]);
+            /* 和上面那条 LINE 并排：引擎自己给这一行用的字符串在哪儿。
+               p/e = 首字/末字的 TextOutA 指针，cb = 首字那次调用的字节数，
+               d = 与上一条 TXTPTR 的差。只看不判，匹配器完全不读它。 */
+            {
+                char b[128];
+                DWORD_PTR pd = g_lastTxtPtr ? (curP[i].ps - g_lastTxtPtr) : 0;
+                wsprintfA(b, "L=%d y=%d n=%d p=%08X e=%08X cb=%d",
+                          L, curY[i], lstrlenA(cur[i]),
+                          (unsigned)curP[i].ps, (unsigned)curP[i].pe,
+                          curP[i].glen);
+                QLog("TXTPTR", (int)pd, b);
+                g_lastTxtPtr = curP[i].ps;
+            }
             if (g_blProbe) {
                 /* 和上面那条 LINE 一一对应：图层 / 文字颜色 / 基线 / 字节数 */
                 char b[96];
@@ -2586,8 +2625,11 @@ static void __cdecl JV_OnText(void *bmp, void *font, int color,
     DWORD now;
     char u8[64];
     int L;
+    DWORD_PTR tp;
 
     if (!s) return;
+    /* 必须在最前面取：JPShim 只在这次 TextOutA 调用期间保证它有效 */
+    tp = g_txp ? (DWORD_PTR)g_txp() : 0;
     if (len <= 0) len = (int)lstrlenA(s);
     if (len <= 0) return;
 
@@ -2638,6 +2680,8 @@ static void __cdecl JV_OnText(void *bmp, void *font, int color,
     if (g_curN[L] < MAXG) {
         g_cur[L][g_curN[L]].x = x;
         g_cur[L][g_curN[L]].y = y;
+        g_cur[L][g_curN[L]].p = tp;
+        g_cur[L][g_curN[L]].n = len;
         lstrcpynA(g_cur[L][g_curN[L]].s, u8, (int)sizeof(g_cur[0][0].s));
         g_curN[L]++;
     }
@@ -2709,6 +2753,16 @@ static void RegisterTextSink(void)
     if (!setter) { QLog("TEXT-NOEXPORT", 0, ""); return; }
     setter((void *)JV_OnText);
     QLog("TEXT-OK", 0, "");
+
+    /* 记录号方案的第一步：拿到引擎原始字符串指针（只记录，不参与决策） */
+    {
+        typedef ULONG_PTR (WINAPI *GETPTR)(void);
+        GETPTR getp = (GETPTR)GetProcAddress(shim, "JpShim_TextPtr");
+        g_txp = (PFN_TXP)getp;
+        QLog("TEXT-PTR", g_txp ? 1 : 0,
+             g_txp ? "JpShim_TextPtr ok; TXTPTR logged with every LINE"
+                   : "JpShim_TextPtr MISSING - rebuild JPShim.dll");
+    }
 
     setter = (SETSINK)GetProcAddress(shim, "JpShim_SetScriptSink");
     if (setter) { setter((void *)JV_OnScript); QLog("SCRIPT-OK", 0, ""); }
@@ -4174,6 +4228,14 @@ static void InitOnce(void)
     }
 
     g_exe = GetModuleHandleW(NULL);
+    if (g_exe) {
+        /* 记录主模块范围：TXTPTR 的指针是模块内(脚本缓冲)、堆还是栈，
+           判读时靠这一行来分类 */
+        char b[96];
+        wsprintfA(b, "base=%08X size=%X",
+                  (unsigned)(DWORD_PTR)g_exe, (unsigned)ImageSize(g_exe));
+        QLog("MOD", 0, b);
+    }
     LoadCharaTable();
     LoadSeedTable();
     {

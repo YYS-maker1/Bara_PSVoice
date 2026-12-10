@@ -429,6 +429,19 @@ __declspec(dllexport) ULONG_PTR JpShim_TextCaller(void)
     return g_textCaller;
 }
 
+/* exported for JPVoice.dll: the LPCSTR the engine itself handed to TextOutA,
+   unchanged.  The voice patch currently matches on the drawn text, which is
+   ambiguous (the same sentence repeats, wraps, or gets edited).  If this
+   pointer turns out to sit inside the script buffer and to advance line by
+   line, then (chapter, record) can be derived from it instead.
+   Read it from inside the text sink: it is only valid during that call. */
+static volatile ULONG_PTR g_textPtr;
+
+__declspec(dllexport) ULONG_PTR JpShim_TextPtr(void)
+{
+    return g_textPtr;
+}
+
 __declspec(dllexport) void JpShim_SetTextSink(void* fn)
 {
     g_textSink = (JP_TEXTSINK)fn;
@@ -518,6 +531,7 @@ static BOOL WINAPI h_TextOutA(HDC dc, int x, int y, LPCSTR text, int cb)
 {
     if (!text) return FALSE;
     g_textCaller = (ULONG_PTR)_ReturnAddress();
+    g_textPtr = (ULONG_PTR)text;     /* 原样交给 JPVoice，见 JpShim_TextPtr */
     int n = (cb < 0) ? (int)strlen(text) : cb;
     if (n > 0 && g_textSink) g_textSink((void*)GetCurrentObject(dc, OBJ_BITMAP),
                                  (void*)GetCurrentObject(dc, OBJ_FONT),
