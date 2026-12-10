@@ -1,0 +1,505 @@
+# JPVoice.log - one line per event: ms<TAB>kind<TAB>arg<TAB>id
+# PV=PlayVoice PC=PlayChannel(real id) PC-EMPTY=placeholder channel
+# LOAD=voice pack hit LOADMISS=missing SUBST=substituted REPLAY=hot key
+0	INIT	0	D:\Cyc Rose\Bara_re\JPVoice.ini
+0	CFG	0	id=pz010411 wav=(embedded) hotkey=120 hotkey2=119 hotkey3=118 verbose=1 subst=0 seq=1 native=0 mixdump=0 pzdump=0
+0	STEP	1	loadmap
+15	MAP-OK	37821	D:\Cyc Rose\Bara_re\\JPVoice.map
+15	STEP	2	loadidx
+31	IDX-OK	15170	D:\Cyc Rose\Bara_re\\JPVoice.idx
+31	STEP	3	loadpak
+31	PAK-OK	9292	D:\Cyc Rose\Bara_re\\voices48.pak
+31	IPMAP	3	entries=3
+31	STEP	4	done
+31	AV-CFG	37821	voice= ext=ogg minlen=6 window=80 pak=D:\Cyc Rose\Bara_re\\voices48.pak
+31	MOD	0	base=00C90000 size=244000
+31	CHARA-OK	11715	D:\Cyc Rose\Bara_re\\JPVoice.chara
+31	SEED-OK	0	D:\Cyc Rose\Bara_re\\JPVoice.seed
+31	RECPROBE	3	win/compose hooks (0=none,1=win,3=both)
+31	VMHOOK	1	script VM entry
+31	HOOKS	231	base=relocated
+31	TEXT-OK	0	
+31	TEXT-PTR	1	JpShim_TextPtr ok; TXTPTR logged with every LINE
+31	SCRIPT-OK	0	
+5750	VMNEW	0	vm=362E04D8
+25656	VMNEW	1	vm=362D5E50
+25656	VMNEW	2	vm=362E84D8
+25656	COMPOSE	-1	src=3E98CAD0 d=1050200784 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+25656	COMPOSE	-1	src=3E98CED0 d=1024 ret=D1D918 a1=0 a2=1 a3=100 a4=465 self=3E417CC0
+25656	CMPTXT	-1	ã‚ªãƒ¼ãƒ—ãƒ‹ãƒ³ã‚°ã‚’è¦‹ã¾ã™ã‹ï¼Ÿ
+25765	LINE	0	ã‚ªãƒ¼ãƒ—ãƒ‹ãƒ³ã‚°ã‚’è¦‹ã¾ã™ã‹ï¼Ÿ
+25765	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+25765	SDIFF	-1	obj=3E417CC0 snapshot
+25765	VMSTATE	5508	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+25765	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+25765	VMSTATE	27815	v=2 op=66660002 sub=5556000E end=AAA1 msg=9F94 txt=ev020001
+25765	IPLOOK	0	end=43681 ip=27815
+25765	TXTPTR	0	L=0 y=0 n=36 p=00E980D0 e=00E980E6 cb=2
+25765	NOMAP	0	ã‚ªãƒ¼ãƒ—ãƒ‹ãƒ³ã‚°ã‚’è¦‹ã¾ã™ã‹ï¼Ÿ
+25765	LINE	1	ã‚ªãƒ¼ãƒ—ãƒ‹ãƒ³ã‚°ã‚’è¦‹ã¾ã™ã‹ï¼Ÿ
+25765	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+25765	VMSTATE	5508	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+25765	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+25765	VMSTATE	27815	v=2 op=66660002 sub=5556000E end=AAA1 msg=9F94 txt=ev020001
+25765	IPLOOK	0	end=43681 ip=27815
+25765	TXTPTR	0	L=1 y=0 n=36 p=00E980D0 e=00E980E6 cb=2
+30703	COMPOSE	-1	src=3E98CAD0 d=-1024 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+30703	COMPOSE	-1	src=3E98CED0 d=1024 ret=CA839E a1=0 a2=1000 a3=100 a4=465 self=3E417CC0
+30703	CMPTXT	-1	ã‚ªãƒ¼ãƒ—ãƒ‹ãƒ³ã‚°ã‚’è¦‹ã¾ã™ã‹ï¼Ÿ
+31843	COMPOSE	-1	src=3EA69BD4 d=904452 ret=D07F47 a1=0 a2=1000 a3=100 a4=460 self=3E4193A0
+31843	CMPTXT	-1	ã¯ã„
+31843	COMPOSE	-1	src=3EA69FD4 d=1024 ret=D07F47 a1=0 a2=1000 a3=100 a4=492 self=3E4193A0
+31843	CMPTXT	-1	ã„ã„ãˆ
+31953	LINE	0	ã„ã„ãˆ
+31953	RECV	0	w=0,0,0 s=2000,0,0 wobj=0 sobj=3E4193A0
+31953	SDIFF	2064	off=C old=3612AAF0 new=3612B300
+31953	SDIFF	-32832	off=10 old=35F5B8D0 new=35F53890
+31953	SDIFF	-170633757	off=28 old=A2BAA1D new=0
+31953	SDIFF	1946144769	off=2C old=8C002FFF new=0
+31953	SDIFF	-1	off=30 old=1 new=0
+31953	SDIFF	-1	off=34 old=1 new=0
+31953	SDIFF	-1	off=38 old=1 new=0
+31953	SDIFF	-1	off=3C old=1 new=0
+31953	SDIFF	-1541671504	off=40 old=1 new=A41BF5B1
+31953	SDIFF	135758952	off=44 old=1 new=8178469
+31953	SDIFF	908471871	off=48 old=1 new=36262E40
+31953	SDIFF	910102919	off=4C old=1 new=363F1188
+31953	SDIFF	12	off=50 old=1 new=D
+31953	SDIFF	-260255669	off=54 old=640075 new=F0E0D0C0
+31953	SDIFF	670854173	off=58 old=A2DAA23 new=322A1640
+31953	SDIFF	2013253689	off=5C old=88003023 new=5C
+31953	SDIFF	-1437588	off=60 old=3E578398 new=3E419404
+31953	SDIFF	-1	off=64 old=0 new=FFFFFFFF
+31953	SDIFF	-908938993	off=68 old=362D4EF0 new=FFFFFFFF
+31953	SDIFF	-1051258889	off=6C old=3EA8F008 new=FFFFFFFF
+31953	SDIFF	-719725022	off=70 old=35F5D8E0 new=B0FB702
+31953	SDIFF	-2013265920	off=74 old=0 new=88000000
+31953	SDIFF	1044485144	off=78 old=0 new=3E419418
+31953	SDIFF	1044485144	off=7C old=0 new=3E419418
+31953	VMSTATE	5508	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+31953	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+31953	VMSTATE	135	v=2 op=66660002 sub=55560008 end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+31953	IPLOOK	0	end=8446 ip=5508
+31953	TXTPTR	0	L=0 y=4 n=9 p=00E980D0 e=00E980D4 cb=2
+31953	NOMAP	0	ã„ã„ãˆ
+31953	LINE	1	ã„ã„ãˆ
+31953	RECV	0	w=0,0,0 s=2000,0,0 wobj=0 sobj=3E4193A0
+31953	SDIFF	-170371625	off=88 old=A27AA29 new=0
+31953	SDIFF	1946144456	off=8C old=8C003138 new=0
+31953	SDIFF	-1851253368	off=90 old=6E57E278 new=0
+31953	SDIFF	-1851253400	off=94 old=6E57E298 new=0
+31953	SDIFF	-1851253412	off=98 old=6E57E2A4 new=0
+31953	SDIFF	-1851253424	off=9C old=6E57E2B0 new=0
+31953	SDIFF	-1851253436	off=A0 old=6E57E2BC new=0
+31953	SDIFF	-1851253452	off=A4 old=6E57E2CC new=0
+31953	SDIFF	-1851253504	off=A8 old=6E57E300 new=0
+31953	SDIFF	-36	off=AC old=24 new=0
+31953	SDIFF	-37	off=B0 old=25 new=0
+31953	SDIFF	-113	off=B4 old=71 new=0
+31953	SDIFF	-171551279	off=B8 old=A39AA2F new=0
+31953	SDIFF	1946144208	off=BC old=8C003230 new=0
+31953	SDIFF	-1	off=C0 old=1 new=0
+31953	SDIFF	-1	off=C4 old=1 new=0
+31953	SDIFF	186300172	off=C8 old=1 new=B1AB70D
+31953	SDIFF	-2013265665	off=CC old=1 new=88000100
+31953	SDIFF	1044485231	off=D0 old=1 new=3E419470
+31953	SDIFF	1044485231	off=D4 old=1 new=3E419470
+31953	SDIFF	-1	off=D8 old=1 new=0
+31953	SDIFF	-1	off=DC old=1 new=0
+31953	SDIFF	-1	off=E0 old=1 new=0
+31953	SDIFF	-8060963	off=E4 old=7B0023 new=0
+31953	VMSTATE	5508	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+31953	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+31953	VMSTATE	135	v=2 op=66660002 sub=55560008 end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+31953	IPLOOK	0	end=8446 ip=5508
+31953	TXTPTR	0	L=1 y=0 n=9 p=00E980D0 e=00E980D4 cb=2
+45390	COMPOSE	-1	src=3EA69BD4 d=-1024 ret=D07F47 a1=0 a2=1000 a3=100 a4=460 self=3E4193A0
+45390	CMPTXT	-1	ã¯ã„
+45390	COMPOSE	-1	src=3EA69FD4 d=1024 ret=D07F47 a1=0 a2=1000 a3=100 a4=492 self=3E4193A0
+45390	CMPTXT	-1	ã„ã„ãˆ
+46500	COMPOSE	-1	src=3E98CAD0 d=-906500 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+46500	CMPTXT	-1	å­ä¾›
+46500	COMPOSE	-1	src=3E98CED0 d=1024 ret=D1D918 a1=0 a2=3 a3=100 a4=465 self=3E417CC0
+46500	CMPTXT	-1	ã€Œâ€¦ãŠã‹ã‚ã•ã¾ï¼Ÿã€
+46625	LINE	0	ã€ŒãŠã‹ã‚ã•ã¾ï¼Ÿã€
+46625	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+46625	SDIFF	-2064	off=C old=3612B300 new=3612AAF0
+46625	SDIFF	32832	off=10 old=35F53890 new=35F5B8D0
+46625	SDIFF	170633757	off=28 old=0 new=A2BAA1D
+46625	SDIFF	-1946144769	off=2C old=0 new=8C002FFF
+46625	SDIFF	1	off=30 old=0 new=1
+46625	SDIFF	1	off=34 old=0 new=1
+46625	SDIFF	1	off=38 old=0 new=1
+46625	SDIFF	1	off=3C old=0 new=1
+46625	SDIFF	1541671504	off=40 old=A41BF5B1 new=1
+46625	SDIFF	-135758952	off=44 old=8178469 new=1
+46625	SDIFF	-908471871	off=48 old=36262E40 new=1
+46625	SDIFF	-910102919	off=4C old=363F1188 new=1
+46625	SDIFF	-12	off=50 old=D new=1
+46625	SDIFF	260255669	off=54 old=F0E0D0C0 new=640075
+46625	SDIFF	-670854173	off=58 old=322A1640 new=A2DAA23
+46625	SDIFF	-2013253689	off=5C old=5C new=88003023
+46625	SDIFF	1437588	off=60 old=3E419404 new=3E578398
+46625	SDIFF	1	off=64 old=FFFFFFFF new=0
+46625	SDIFF	908938993	off=68 old=FFFFFFFF new=362D4EF0
+46625	SDIFF	1051258889	off=6C old=FFFFFFFF new=3EA8F008
+46625	SDIFF	719725022	off=70 old=B0FB702 new=35F5D8E0
+46625	SDIFF	2013265920	off=74 old=88000000 new=0
+46625	SDIFF	-1044485144	off=78 old=3E419418 new=0
+46625	SDIFF	-1044485144	off=7C old=3E419418 new=0
+46625	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+46625	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+46625	VMSTATE	257	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+46625	IPLOOK	0	end=43681 ip=257
+46625	TXTPTR	0	L=0 y=0 n=24 p=00E980D0 e=00E980E0 cb=2
+46625	NOMAP	0	ã€ŒãŠã‹ã‚ã•ã¾ï¼Ÿã€
+46625	LINE	1	ã€ŒãŠã‹ã‚ã•ã¾ï¼Ÿã€
+46625	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+46625	SDIFF	170371625	off=88 old=0 new=A27AA29
+46625	SDIFF	-1946144456	off=8C old=0 new=8C003138
+46625	SDIFF	1851253368	off=90 old=0 new=6E57E278
+46625	SDIFF	1851253400	off=94 old=0 new=6E57E298
+46625	SDIFF	1851253412	off=98 old=0 new=6E57E2A4
+46625	SDIFF	1851253424	off=9C old=0 new=6E57E2B0
+46625	SDIFF	1851253436	off=A0 old=0 new=6E57E2BC
+46625	SDIFF	1851253452	off=A4 old=0 new=6E57E2CC
+46625	SDIFF	1851253504	off=A8 old=0 new=6E57E300
+46625	SDIFF	36	off=AC old=0 new=24
+46625	SDIFF	37	off=B0 old=0 new=25
+46625	SDIFF	113	off=B4 old=0 new=71
+46625	SDIFF	171551279	off=B8 old=0 new=A39AA2F
+46625	SDIFF	-1946144208	off=BC old=0 new=8C003230
+46625	SDIFF	1	off=C0 old=0 new=1
+46625	SDIFF	1	off=C4 old=0 new=1
+46625	SDIFF	-186300172	off=C8 old=B1AB70D new=1
+46625	SDIFF	2013265665	off=CC old=88000100 new=1
+46625	SDIFF	-1044485231	off=D0 old=3E419470 new=1
+46625	SDIFF	-1044485231	off=D4 old=3E419470 new=1
+46625	SDIFF	1	off=D8 old=0 new=1
+46625	SDIFF	1	off=DC old=0 new=1
+46625	SDIFF	1	off=E0 old=0 new=1
+46625	SDIFF	8060963	off=E4 old=0 new=7B0023
+46625	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+46625	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+46625	VMSTATE	257	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+46625	IPLOOK	0	end=43681 ip=257
+46625	TXTPTR	0	L=1 y=0 n=24 p=00E980D0 e=00E980E0 cb=2
+47531	LINE	0	ã€ŒãŠã‹ã‚ã•ã¾ã€ã©ã“ã«ã„ã‚‹ã®ï¼Ÿã€
+47531	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+47531	SDIFF	48501652	off=2E0 old=5560E552 new=5844F8E6
+47531	SDIFF	13	off=2E4 old=32A1 new=32AE
+47531	SDIFF	48501342	off=310 old=5560E9E8 new=5844FC46
+47531	SDIFF	13	off=314 old=32A1 new=32AE
+47531	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+47531	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+47531	VMSTATE	268	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+47531	IPLOOK	0	end=43681 ip=268
+47531	TXTPTR	0	L=0 y=0 n=45 p=00E980D0 e=00E980EE cb=2
+47531	ELLIP-ANY	0	ã€ŒãŠã‹ã‚ã•ã¾ã€ã©ã“ã«ã„ã‚‹ã®ï¼Ÿã€
+47531	SEL	3166	ã€ŒãŠã‹ã‚ã•ã¾ã€ã©ã“ã«ã„ã‚‹ã®â€¦ï¼Ÿã€
+47531	AV-PLAY	9269	m4020002
+47531	LINE	1	ã€ŒãŠã‹ã‚ã•ã¾ã€ã©ã“ã«ã„ã‚‹ã®ï¼Ÿã€
+47531	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+47531	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+47531	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+47531	VMSTATE	268	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+47531	IPLOOK	0	end=43681 ip=268
+47531	TXTPTR	0	L=1 y=0 n=45 p=00E980D0 e=00E980EE cb=2
+47531	SELFPVOL	-14	db=-1400 pct=86 muted=0
+47531	WAVPLAY	0	pak 48000hz 1ch 272088b
+49250	LINE	0	ã€ŒãŠã‹ã‚ã•ã¾ï¼Ÿã€
+49250	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+49250	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+49250	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+49250	VMSTATE	295	v=2 op=66660002 sub=5556000E end=AAA1 msg=9F93 txt=ƒI[ƒvƒjƒ“ƒO‚P
+49250	IPLOOK	0	end=43681 ip=295
+49250	TXTPTR	0	L=0 y=0 n=24 p=00E980D0 e=00E980E2 cb=2
+49250	ELLIP	8	ã€ŒãŠã‹ã‚ã•ã¾ï¼Ÿã€
+49250	SEL	3168	ã€ŒãŠã‹ã‚ã•ã¾â€¦â€¦ï¼Ÿã€
+49250	AV-PLAY	9270	m4020003
+49250	LINE	1	ã€ŒãŠã‹ã‚ã•ã¾ï¼Ÿã€
+49250	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+49250	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+49250	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+49250	VMSTATE	295	v=2 op=66660002 sub=5556000E end=AAA1 msg=9F93 txt=ƒI[ƒvƒjƒ“ƒO‚P
+49250	IPLOOK	0	end=43681 ip=295
+49250	TXTPTR	0	L=1 y=0 n=24 p=00E980D0 e=00E980E2 cb=2
+49250	SELFPVOL	-14	db=-1400 pct=86 muted=0
+49265	WAVPLAY	0	pak 48000hz 1ch 93000b
+51468	LINE	0	ã€Œã€
+51468	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+51468	SDIFF	785266916	off=2E0 old=5844F8E6 new=871331CA
+51468	SDIFF	1	off=2E4 old=32AE new=32AF
+51468	SDIFF	785266877	off=310 old=5844FC46 new=87133503
+51468	SDIFF	1	off=314 old=32AE new=32AF
+51468	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+51468	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+51468	VMSTATE	367	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+51468	IPLOOK	0	end=43681 ip=367
+51468	TXTPTR	0	L=0 y=0 n=6 p=00E980D0 e=00E980DA cb=2
+51468	ELLIP	80	ã€Œã€
+51468	SEL	3196	ã€Œâ€¦â€¦â€¦â€¦ã€
+51468	AV-PLAY	5771	kn030282
+51468	LINE	1	ã€Œã€
+51468	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+51468	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+51468	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+51468	VMSTATE	367	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+51468	IPLOOK	0	end=43681 ip=367
+51468	TXTPTR	0	L=1 y=0 n=6 p=00E980D0 e=00E980DA cb=2
+51468	SELFPVOL	-14	db=-1400 pct=86 muted=0
+51468	WAVPLAY	0	pak 48000hz 1ch 135552b
+51500	COMPOSE	-1	src=3E98CAD0 d=-1024 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+51500	CMPTXT	-1	å­ä¾›
+51500	COMPOSE	-1	src=3E98CED0 d=1024 ret=CA839E a1=0 a2=1000 a3=100 a4=465 self=3E417CC0
+51500	CMPTXT	-1	ã€Œâ€¦â€¦â€¦â€¦ã€
+63500	COMPOSE	-1	src=3E98CAD0 d=-1024 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+63500	COMPOSE	-1	src=3E98CED0 d=1024 ret=D1D918 a1=0 a2=3 a3=100 a4=465 self=3E417CC0
+63500	CMPTXT	-1	è¦ã¸
+63609	LINE	0	è¦ã¸
+63609	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+63609	SDIFF	416953135	off=2E0 old=871331CA new=9FED64F9
+63609	SDIFF	7	off=2E4 old=32AF new=32B6
+63609	SDIFF	416953001	off=310 old=87133503 new=9FED67AC
+63609	SDIFF	7	off=314 old=32AF new=32B6
+63609	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+63609	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+63609	VMSTATE	1541	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+63609	IPLOOK	0	end=43681 ip=1541
+63609	TXTPTR	0	L=0 y=4 n=6 p=00E980D0 e=00E980D2 cb=2
+63609	NOMAP	0	è¦ã¸
+63609	LINE	1	è¦ã¸
+63609	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+63609	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+63609	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+63609	VMSTATE	1541	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+63609	IPLOOK	0	end=43681 ip=1541
+63609	TXTPTR	0	L=1 y=0 n=6 p=00E980D0 e=00E980D2 cb=2
+63937	LINE	0	å¾¡å…ãªã•ã„ã€‚ç”Ÿãã¦ã‚†ãã“ã¨ã«ç–²ã‚Œã¦ä»•èˆã²ã¾ã—ãŸã€‚
+63937	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+63937	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+63937	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+63937	VMSTATE	1552	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+63937	IPLOOK	0	end=43681 ip=1552
+63937	TXTPTR	0	L=0 y=0 n=72 p=00E980D0 e=00E980FE cb=2
+63937	NOMAP	0	å¾¡å…ãªã•ã„ã€‚ç”Ÿãã¦ã‚†ãã“ã¨ã«ç–²ã‚Œã¦ä»•èˆã²ã¾ã—ãŸã€‚
+63937	LINE	1	å¾¡å…ãªã•ã„ã€‚ç”Ÿãã¦ã‚†ãã“ã¨ã«ç–²ã‚Œã¦ä»•èˆã²ã¾ã—ãŸã€‚
+63937	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+63937	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+63937	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+63937	VMSTATE	1552	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+63937	IPLOOK	0	end=43681 ip=1552
+63937	TXTPTR	0	L=1 y=0 n=72 p=00E980D0 e=00E980FE cb=2
+64203	COMPOSE	-1	src=3E98D2D0 d=1024 ret=D1D918 a1=0 a2=0 a3=100 a4=497 self=3E417CC0
+64203	CMPTXT	-1	è²´æ–¹ä¸€äººã‚’ç½®ã„ã¦ã‚†ãæ¯ã‚’ãŠè¨±ã—ä¸‹ã•ã„ã€‚
+64297	LINE	0	è²´æ–¹ä¸€äººã‚’ç½®ã„ã¦ã‚†ãæ¯ã‚’ãŠè¨±ã—ä¸‹ã•ã„ã€‚
+64297	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+64297	SDIFF	785414384	off=2E0 old=9FED64F9 new=CEBDDDE9
+64297	SDIFF	1	off=2E4 old=32B6 new=32B7
+64297	SDIFF	785414741	off=310 old=9FED67AC new=CEBDE201
+64297	SDIFF	1	off=314 old=32B6 new=32B7
+64297	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+64297	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+64297	VMSTATE	1552	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+64297	IPLOOK	0	end=43681 ip=1552
+64297	TXTPTR	0	L=0 y=0 n=57 p=00E980D0 e=00E980F4 cb=2
+64312	NOMAP	0	è²´æ–¹ä¸€äººã‚’ç½®ã„ã¦ã‚†ãæ¯ã‚’ãŠè¨±ã—ä¸‹ã•ã„ã€‚
+64312	LINE	1	è²´æ–¹ä¸€äººã‚’ç½®ã„ã¦ã‚†ãæ¯ã‚’ãŠè¨±ã—ä¸‹ã•ã„ã€‚
+64312	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+64312	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+64312	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+64312	VMSTATE	1552	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+64312	IPLOOK	0	end=43681 ip=1552
+64312	TXTPTR	0	L=1 y=0 n=57 p=00E980D0 e=00E980F4 cb=2
+64843	LINE	0	è²´æ–¹ã«ã¯è¬ã‚‰ã­ã°ãªã‚‰ã¬ã“ã¨ã°ã‹ã‚Šã§ã™ã€‚
+64843	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+64843	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+64843	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+64843	VMSTATE	1563	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+64843	IPLOOK	0	end=43681 ip=1563
+64843	TXTPTR	0	L=0 y=0 n=57 p=00E980D0 e=00E980F4 cb=2
+64843	NOMAP	0	è²´æ–¹ã«ã¯è¬ã‚‰ã­ã°ãªã‚‰ã¬ã“ã¨ã°ã‹ã‚Šã§ã™ã€‚
+64843	LINE	1	è²´æ–¹ã«ã¯è¬ã‚‰ã­ã°ãªã‚‰ã¬ã“ã¨ã°ã‹ã‚Šã§ã™ã€‚
+64843	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+64843	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+64843	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+64843	VMSTATE	1563	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+64843	IPLOOK	0	end=43681 ip=1563
+64843	TXTPTR	0	L=1 y=0 n=57 p=00E980D0 e=00E980F4 cb=2
+65703	LINE	0	ã“ã‚Œã‹ã‚‰ã¯è‡ªç”±ã«ç”Ÿãã¦ä¸‹ã•ã„ã€‚
+65703	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+65703	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+65703	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+65703	VMSTATE	1574	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+65703	IPLOOK	0	end=43681 ip=1574
+65703	TXTPTR	0	L=0 y=0 n=45 p=00E980D0 e=00E980EC cb=2
+65703	NOMAP	0	ã“ã‚Œã‹ã‚‰ã¯è‡ªç”±ã«ç”Ÿãã¦ä¸‹ã•ã„ã€‚
+65703	LINE	1	ã“ã‚Œã‹ã‚‰ã¯è‡ªç”±ã«ç”Ÿãã¦ä¸‹ã•ã„ã€‚
+65703	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+65703	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+65703	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+65703	VMSTATE	1574	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+65703	IPLOOK	0	end=43681 ip=1574
+65703	TXTPTR	0	L=1 y=0 n=45 p=00E980D0 e=00E980EC cb=2
+66562	LINE	0	ãã—ã¦è²´æ–¹ã¯å¦‚ä½•ã‹ã€æ„›ã™ã‚‹äººã‚’èª¤ã‚‰ã¬ã‚„ã†ã«ã—ã¦ä¸‹
+66562	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+66562	SDIFF	785255850	off=2E0 old=CEBDDDE9 new=FD8BEB93
+66562	SDIFF	1	off=2E4 old=32B7 new=32B8
+66562	SDIFF	785255947	off=310 old=CEBDE201 new=FD8BF00C
+66562	SDIFF	1	off=314 old=32B7 new=32B8
+66562	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+66562	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+66562	VMSTATE	1585	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+66562	IPLOOK	0	end=43681 ip=1585
+66562	TXTPTR	0	L=0 y=0 n=72 p=00E980D0 e=00E980FE cb=2
+66562	NOMAP	0	ãã—ã¦è²´æ–¹ã¯å¦‚ä½•ã‹ã€æ„›ã™ã‚‹äººã‚’èª¤ã‚‰ã¬ã‚„ã†ã«ã—ã¦ä¸‹
+66562	LINE	1	ãã—ã¦è²´æ–¹ã¯å¦‚ä½•ã‹ã€æ„›ã™ã‚‹äººã‚’èª¤ã‚‰ã¬ã‚„ã†ã«ã—ã¦ä¸‹
+66562	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+66562	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+66562	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+66562	VMSTATE	1585	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+66562	IPLOOK	0	end=43681 ip=1585
+66562	TXTPTR	0	L=1 y=0 n=72 p=00E980D0 e=00E980FE cb=2
+66890	LINE	0	ã•ã„ã€‚
+66890	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+66890	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+66890	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+66890	VMSTATE	1585	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+66890	IPLOOK	0	end=43681 ip=1585
+66890	TXTPTR	0	L=0 y=4 n=9 p=00E980D0 e=00E980D4 cb=2
+66890	NOMAP	0	ã•ã„ã€‚
+66890	LINE	1	ã•ã„ã€‚
+66890	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+66890	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+66890	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+66890	VMSTATE	1585	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+66890	IPLOOK	0	end=43681 ip=1585
+66890	TXTPTR	0	L=1 y=0 n=9 p=00E980D0 e=00E980D4 cb=2
+67468	LINE	0	è²´æ–¹ã®ä¸€ç”Ÿã‚’æ§ã’ã‚‹ç›¸æ‰‹ã‚’ã€è¦‹èª¤ã‚‰ã¬ã‚„ã†ã«ã€‚
+67468	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+67468	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+67468	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+67468	VMSTATE	1596	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+67468	IPLOOK	0	end=43681 ip=1596
+67468	TXTPTR	0	L=0 y=0 n=63 p=00E980D0 e=00E980F8 cb=2
+67468	NOMAP	0	è²´æ–¹ã®ä¸€ç”Ÿã‚’æ§ã’ã‚‹ç›¸æ‰‹ã‚’ã€è¦‹èª¤ã‚‰ã¬ã‚„ã†ã«ã€‚
+67468	LINE	1	è²´æ–¹ã®ä¸€ç”Ÿã‚’æ§ã’ã‚‹ç›¸æ‰‹ã‚’ã€è¦‹èª¤ã‚‰ã¬ã‚„ã†ã«ã€‚
+67468	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+67468	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+67468	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+67468	VMSTATE	1596	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+67468	IPLOOK	0	end=43681 ip=1596
+67468	TXTPTR	0	L=1 y=0 n=63 p=00E980D0 e=00E980F8 cb=2
+68328	LINE	0	å‘‰ã€…ã‚‚ã€ã“ã®æ„šã‹ãªæ¯ã¨åŒã˜é“ã‚’è¾¿ã‚‹ã“ã¨ã®ãªã„
+68328	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+68328	SDIFF	-2949171	off=2DC old=2D0033 new=0
+68328	SDIFF	785269833	off=2E0 old=FD8BEB93 new=2C5A2FDC
+68328	SDIFF	2	off=2E4 old=32B8 new=32BA
+68328	SDIFF	-6488115	off=308 old=630033 new=0
+68328	SDIFF	-2949170	off=30C old=2D0032 new=0
+68328	SDIFF	785269710	off=310 old=FD8BF00C new=2C5A33DA
+68328	SDIFF	2	off=314 old=32B8 new=32BA
+68328	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+68328	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+68328	VMSTATE	1607	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+68328	IPLOOK	0	end=43681 ip=1607
+68328	TXTPTR	0	L=0 y=0 n=66 p=00E980D0 e=00E980FA cb=2
+68328	NOMAP	0	å‘‰ã€…ã‚‚ã€ã“ã®æ„šã‹ãªæ¯ã¨åŒã˜é“ã‚’è¾¿ã‚‹ã“ã¨ã®ãªã„
+68328	LINE	1	å‘‰ã€…ã‚‚ã€ã“ã®æ„šã‹ãªæ¯ã¨åŒã˜é“ã‚’è¾¿ã‚‹ã“ã¨ã®ãªã„
+68328	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+68328	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+68328	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+68328	VMSTATE	1607	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+68328	IPLOOK	0	end=43681 ip=1607
+68328	TXTPTR	0	L=1 y=0 n=66 p=00E980D0 e=00E980FA cb=2
+68500	COMPOSE	-1	src=3E98CAD0 d=-2048 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+68500	COMPOSE	-1	src=3E98CED0 d=1024 ret=D1D918 a1=0 a2=21 a3=100 a4=465 self=3E417CC0
+68500	CMPTXT	-1	å‘‰ã€…ã‚‚ã€ã“ã®æ„šã‹ãªæ¯ã¨åŒã˜é“ã‚’è¾¿ã‚‹ã“ã¨ã®ãªã„
+68656	LINE	0	ã‚„ã†ã«ã€‚
+68656	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+68656	SDIFF	2949171	off=2DC old=0 new=2D0033
+68656	SDIFF	6488115	off=308 old=0 new=630033
+68656	SDIFF	2949170	off=30C old=0 new=2D0032
+68656	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+68656	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+68656	VMSTATE	1607	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+68656	IPLOOK	0	end=43681 ip=1607
+68656	TXTPTR	0	L=0 y=0 n=12 p=00E980D0 e=00E980D6 cb=2
+68656	NOMAP	0	ã‚„ã†ã«ã€‚
+68656	LINE	1	ã‚„ã†ã«ã€‚
+68656	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+68656	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+68656	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+68656	VMSTATE	1607	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+68656	IPLOOK	0	end=43681 ip=1607
+68656	TXTPTR	0	L=1 y=0 n=12 p=00E980D0 e=00E980D6 cb=2
+69140	LINE	0	åªã€è²´æ–¹ã®å¹¸ã›ã‚’ç¥ˆã¤ã¦å±…ã‚Šã¾ã™ã€‚
+69140	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+69140	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+69140	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+69140	VMSTATE	1618	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+69140	IPLOOK	0	end=43681 ip=1618
+69140	TXTPTR	0	L=0 y=0 n=48 p=00E980D0 e=00E980EE cb=2
+69156	NOMAP	0	åªã€è²´æ–¹ã®å¹¸ã›ã‚’ç¥ˆã¤ã¦å±…ã‚Šã¾ã™ã€‚
+69156	LINE	1	åªã€è²´æ–¹ã®å¹¸ã›ã‚’ç¥ˆã¤ã¦å±…ã‚Šã¾ã™ã€‚
+69156	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+69156	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+69156	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+69156	VMSTATE	1618	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+69156	IPLOOK	0	end=43681 ip=1618
+69156	TXTPTR	0	L=1 y=0 n=48 p=00E980D0 e=00E980EE cb=2
+70015	LINE	0	ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€æ¯ã€ç¹­å­
+70015	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+70015	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+70015	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+70015	VMSTATE	1629	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+70015	IPLOOK	0	end=43681 ip=1629
+70015	TXTPTR	0	L=0 y=0 n=66 p=00E980D0 e=00E980FA cb=2
+70015	NOMAP	0	æ¯ã€ç¹­å­
+70015	LINE	1	ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€ã€€æ¯ã€ç¹­å­
+70015	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+70015	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+70015	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+70015	VMSTATE	1629	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+70015	IPLOOK	0	end=43681 ip=1629
+70015	TXTPTR	0	L=1 y=0 n=66 p=00E980D0 e=00E980FA cb=2
+77203	COMPOSE	-1	src=3E98CAD0 d=-1024 ret=CA839E a1=0 a2=1000 a3=100 a4=415 self=3E417CC0
+77203	CMPTXT	-1	æ•™æˆ
+77203	COMPOSE	-1	src=3E98CED0 d=1024 ret=D1D918 a1=0 a2=3 a3=100 a4=465 self=3E417CC0
+77203	CMPTXT	-1	ã€ŒãŠãƒ¼ã„ã€å°ä½¿ã„ã•ã‚“ï¼ã€€ãã“ã®å›ï¼ï¼ã€€ã¡ã‚‡ã£ã¨æ‰‹
+77328	LINE	0	ã€ŒãŠãƒ¼ã„ã€å°ä½¿ã„ã•ã‚“ï¼ã€€ãã“ã®å›ï¼ï¼ã€€ã¡ã‚‡ã£ã¨æ‰‹
+77328	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+77328	SDIFF	-1153773685	off=2E0 old=2C5A2FDC new=E794FF67
+77328	SDIFF	4	off=2E4 old=32BA new=32BE
+77328	SDIFF	-1153774024	off=310 old=2C5A33DA new=E7950212
+77328	SDIFF	4	off=314 old=32BA new=32BE
+77328	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+77328	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+77328	VMSTATE	2013	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+77328	IPLOOK	0	end=43681 ip=2013
+77328	TXTPTR	0	L=0 y=0 n=72 p=00E980D0 e=00E980FE cb=2
+77328	NOMAP	0	ã€ŒãŠãƒ¼ã„ã€å°ä½¿ã„ã•ã‚“ï¼ãã“ã®å›ï¼ï¼ã¡ã‚‡ã£ã¨æ‰‹
+77328	LINE	1	ã€ŒãŠãƒ¼ã„ã€å°ä½¿ã„ã•ã‚“ï¼ã€€ãã“ã®å›ï¼ï¼ã€€ã¡ã‚‡ã£ã¨æ‰‹
+77328	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+77328	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+77328	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+77328	VMSTATE	2013	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+77328	IPLOOK	0	end=43681 ip=2013
+77328	TXTPTR	0	L=1 y=0 n=72 p=00E980D0 e=00E980FE cb=2
+77547	COMPOSE	-1	src=3E98D2D0 d=1024 ret=D1D918 a1=0 a2=0 a3=100 a4=497 self=3E417CC0
+77547	CMPTXT	-1	ã€€ä¼ã£ã¦ãã‚ŒãŸã¾ãˆï¼ã€
+77656	LINE	0	ã€€ä¼ã£ã¦ãã‚ŒãŸã¾ãˆï¼ã€
+77656	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+77656	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+77656	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+77656	VMSTATE	2013	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+77656	IPLOOK	0	end=43681 ip=2013
+77656	TXTPTR	0	L=0 y=0 n=33 p=00E980D0 e=00E980E4 cb=2
+77656	NOMAP	0	ä¼ã£ã¦ãã‚ŒãŸã¾ãˆï¼ã€
+77656	LINE	1	ã€€ä¼ã£ã¦ãã‚ŒãŸã¾ãˆï¼ã€
+77656	RECV	0	w=0,0,0 s=2,0,3E966F60 wobj=0 sobj=3E417CC0
+77656	VMSTATE	5676	v=0 op=66660002 sub=5556000E end=20FE msg=1C87 txt=‹¤—pQƒI[ƒvƒjƒ“ƒOi‚m‚m
+77656	VMSTATE	1993	v=1 op=66660005 sub=0 end=1830 msg=A0001666 txt=
+77656	VMSTATE	2013	v=2 op=66660007 sub=3333001B end=AAA1 msg=9F90 txt=‚n‚o‘I‘ğˆ
+77656	IPLOOK	0	end=43681 ip=2013
+77656	TXTPTR	0	L=1 y=0 n=33 p=00E980D0 e=00E980E4 cb=2

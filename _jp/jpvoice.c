@@ -997,12 +997,26 @@ static const char *LookupIp(int end, int ip)
     return NULL;
 }
 
+#define VMMAX 8
+static DWORD_PTR g_vms[VMMAX];
+static int g_vmCount;
+
 static void __cdecl JV_OnVM(void *vm)
 {
-    if (vm && PlausiblePtr(vm)) g_vm = (DWORD_PTR)vm;
+    int i;
+    if (!vm || !PlausiblePtr(vm)) return;
+    g_vm = (DWORD_PTR)vm;
+    for (i = 0; i < g_vmCount; i++)
+        if (g_vms[i] == (DWORD_PTR)vm) return;
+    if (g_vmCount < VMMAX) {
+        char b[48];
+        g_vms[g_vmCount++] = (DWORD_PTR)vm;
+        wsprintfA(b, "vm=%08X", (unsigned)(DWORD_PTR)vm);
+        QLog("VMNEW", g_vmCount - 1, b);
+    }
 }
 
-/* 每行记一次：IP + 当前指令的三个字段 + 字符串表基址 */
+/* 每行记一次：IP + 当前指令的三个字段 + 脚本指纹 end */
 static void VmState(void)
 {
     DWORD ip = 0, tbl = 0, d1 = 0, d2 = 0, d3 = 0, base = 0;
@@ -1028,6 +1042,65 @@ static void VmState(void)
     wsprintfA(b, "op=%X sub=%X arg=%X idx=%X end=%X base=%X tbl=%X",
               d1, d2, d3, d3 + base, *(DWORD *)((BYTE *)g_vm + 0x90C), base, (unsigned)tbl);
     QLog("VMIP", (int)ip, b);
+}
+
+/* 一行里把**所有见过的 VM** 的状态都记下来：进程里不止一个 VM（章节脚本一个、
+   op.spt 之类的系统脚本又一个），只看"最后进过的那个"会拿到错的脚本。
+   只有"正停在消息类指令上"（sub=3333001B/5556000E）的那个才用来查表。 */
+static void VmStates(void)
+{
+    DWORD ip, tbl, d1, d2, d3, base;
+    char b[128];
+    int i;
+
+    for (i = 0; i < g_vmCount; i++) {
+        DWORD_PTR vm = g_vms[i];
+        volatile int ok = 0;
+        ip = tbl = d1 = d2 = d3 = base = 0;
+        __try {
+            ip = *(DWORD *)((BYTE *)vm + 0x910);
+            tbl = *(DWORD *)((BYTE *)vm + 0x908);
+            base = *(DWORD *)((BYTE *)vm + 0x918);
+            if (PlausiblePtr((void *)tbl)) {
+                const DWORD *p = (const DWORD *)(tbl + ip * 4);
+                d1 = p[1];
+                d2 = p[2];
+                d3 = p[3];
+            }
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (!ok) continue;
+        {
+            /* 引擎取文本是两级下标（0x6F9A9 起）：
+                 idx = 操作数 + [vm+0x918]
+                 v   = [tbl + idx*4]          ← 第二级
+                 ptr = tbl + v*4              ← CP932 文本就在这儿
+               打出来就能和屏幕上这行对上：既能确认"这条消息来自哪个 VM"，
+               也拿到了 msg=idx 这个"第几条"。 */
+            char txt[40];
+            DWORD idx = d3 + base, v2 = 0;
+            volatile int ok2 = 0;
+            __try {
+                v2 = *(DWORD *)(tbl + idx * 4);
+                ok2 = 1;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                ok2 = 0;
+            }
+            txt[0] = 0;
+            if (ok2 && PlausiblePtr((void *)(tbl + v2 * 4)))
+                SafeCopy(txt, (const char *)(tbl + v2 * 4), (int)sizeof(txt), 24);
+            wsprintfA(b, "v=%d op=%X sub=%X end=%X msg=%X txt=%s",
+                      i, d1, d2, *(DWORD *)((BYTE *)vm + 0x90C), idx, txt);
+        }
+        QLog("VMSTATE", (int)ip, b);
+        if (d2 == 0x3333001B || d2 == 0x5556000E) {
+            g_curIp = (int)ip;
+            g_curEnd = (int)*(DWORD *)((BYTE *)vm + 0x90C);
+            g_vm = vm;
+        }
+    }
 }
 
 __declspec(naked) void JV_HookVM(void)
@@ -3054,7 +3127,7 @@ static void EmitFrame(void)
             QLog("LINE", L, cur[i]);
             if (g_recProbe) WinDiff();
             if (g_vmHook) {
-                VmState();
+                VmStates();
                 if (g_ipVoice && g_curIp >= 0) {
                     const char *mid = LookupIp(g_curEnd, g_curIp);
                     if (mid) {
