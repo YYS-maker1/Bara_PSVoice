@@ -66,8 +66,15 @@ def main():
                 lines.append("%d\t%d\t%s" % (chno, u["no"], k))
                 tot += 1
         print("%s  %d 条记录 / %d 个键" % (ch, len(units), tot))
-    # 序章（op.spt / ROSE_backscript.spt）不在这 16 章里，问卷也没覆盖，
-    # 原样沿用旧 recs 的那两章，别把它们丢了。
+    # 序章（op.spt）现在也有自己的问卷了：条号和 quiz_op 的行号一致（pc_no - 1），
+    # 用同一个解析器重建，替换掉旧 recs 里那套编号。
+    units = q5.chapter_units("op", names)
+    for u in units:
+        for k in variants(u):
+            lines.append("%d\t%d\t%s" % (1000, u["no"], k))
+            tot += 1
+    print("op  %d 条记录 / %d 个键" % (len(units), tot))
+    # ROSE_backscript（伪章 1001）没有问卷，仍沿用旧 recs 的那一份。
     old = os.path.join(ROOT, "JPVoice.recs")
     kept = 0
     if os.path.exists(old):
@@ -75,10 +82,10 @@ def main():
             if line.startswith("#"):
                 continue
             c = line.rstrip("\n").split("\t")
-            if len(c) >= 3 and c[0] in ("1000", "1001"):
+            if len(c) >= 3 and c[0] == "1001":
                 lines.append(line.rstrip("\n"))
                 kept += 1
-    print("沿用旧 recs 的序章行：%d" % kept)
+    print("沿用旧 recs 的 ROSE_backscript 行：%d" % kept)
     open(OUT, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
     print("写出 %s（%d 行）" % (OUT, len(lines) - 1))
 

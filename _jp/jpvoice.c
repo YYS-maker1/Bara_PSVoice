@@ -1473,9 +1473,13 @@ static void RecProbe(const char *src)
        真字（假名/汉字/字母数字）一个都没有就直接跳过，也不进累积 */
     {
         unsigned char t8[1024];
-        int toff[MAXTXTCHARS + 1], real = 0;
-        if (NormSeg(src, 0, t8, (int)sizeof(t8), toff, MAXTXTCHARS, &real) <= 0 ||
-            real == 0)
+        int toff[MAXTXTCHARS + 1], real = 0, nn;
+        nn = NormSeg(src, 0, t8, (int)sizeof(t8), toff, MAXTXTCHARS, &real);
+        /* 纯标点行：多数是「」这种空引号，认不出也不该认（以前会把整屏的
+           「」都当成同一句反复播）。但「…………」这种**是有录音的**（问卷里
+           也填了 ID），归一化之后它也是「」，所以这里改成按［原文长度］放行：
+           UTF-8 下 >= 12 字节（= 4 个字）才允许拿去认。 */
+        if (nn <= 0 || (real == 0 && lstrlenA(src) < 12))
             return;
     }
     /* 同一行被重复 compose（引擎每 5 秒会重新合一次）：
@@ -4235,6 +4239,10 @@ static void __cdecl JV_OnScript(int chapter)
     g_curFile = chapter;
     g_curRec = -1;
     ClearLastRec(chapter);
+    /* 换脚本 = 换章：「上一句认出来的章」也要跟着换。否则刚进新场景时还会
+       先拿上一章去认 —— 序章伪章 1000 里的「…………」和正文里的一模一样，
+       不切的话正文那句会被配到序章的那条录音上。 */
+    g_recLastChap = chapter;
     g_dryAccLen = 0;
     g_dryAcc[0] = 0;
     QLog("CHAP", chapter, "");

@@ -122,6 +122,41 @@ def scene_meta(rows, units, hits, bgs):
     return out
 
 
+def op_native_set():
+    """序章里"PC 复刻版本来就有语音"的行号 -> 原生语音 ID。
+
+    判据：① op.spt 内嵌的语音 ID 能靠文本锚点对上的行（qb.native_map）；
+          ② 预填到的 PSP ID 如果 PC 自己也录过（同一个 ID）。
+    这些行不给输入框；落 recvoice 时写成 "-"（认领但按原版放，不补音）。
+    """
+    qb.spt_records = q5.spt_records_relaxed
+    raw = psp_raw()
+    names = qb.ps_speakers({"op": [(r, v, t) for f in ("op", "op_bg_test")
+                                   for r, v, t in raw[f]]}) \
+        | qb.ps_speakers(qb.ps_records())
+    units = q5.chapter_units("op", names)
+    rows, bgs = merge_psp(raw, units)
+    tab = psp_tab(rows)
+    hits = qf.best_hits("op", units, tab)
+    data = qf.build_chapter("op", units, tab, scene_meta(rows, units, hits, bgs),
+                            qb.load_map_keys())
+    ids = pc_ids()
+    n2row = {r["n"]: r for r in data["ps"] if r["n"]}
+    nat = qb.native_map("op", units, tab)
+    out = {}
+    for e in data["pc"]:
+        vid = nat.get(e["no"])
+        if not vid:
+            v = data["pre"].get(str(e["no"]))
+            if v:
+                r = n2row.get(v[0])
+                if r and r["vid"] in ids:
+                    vid = r["vid"]
+        if vid:
+            out[e["no"]] = vid
+    return units, data, out
+
+
 def main():
     dry = "--dry" in sys.argv
     qb.spt_records = q5.spt_records_relaxed

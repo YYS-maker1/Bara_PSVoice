@@ -130,7 +130,9 @@ class Sim:
         return None
 
     def probe(self, src, ms):
-        if not src.strip() or not REAL.search(src):
+        if not src.strip():
+            return None
+        if not REAL.search(src) and len(src.encode("utf-8")) < 12:
             return None
         # 突发检测
         self.times = [t for t in self.times if ms - t < 300] + [ms]

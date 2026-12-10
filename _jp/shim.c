@@ -482,6 +482,21 @@ static void NotifyScript(const WCHAR* path)
             (p[3] == '\\' || p[3] == '/')) {
             const WCHAR* d = p + 4;
             int n = 0, i;
+            /* 序章等"非章节脚本"没有数字章号，给伪章号（和 JPVoice.recs 对得上）：
+                 spt\op.spt              -> 1000
+                 spt\ROSE_backscript.spt -> 1001                                */
+            if ((d[0] == 'o' || d[0] == 'O') && (d[1] == 'p' || d[1] == 'P') &&
+                d[2] == '.') {
+                g_lastScript = 1000;
+                if (g_scriptSink) g_scriptSink(1000);
+                return;
+            }
+            if ((d[0] == 'r' || d[0] == 'R') && (d[1] == 'o' || d[1] == 'O') &&
+                (d[2] == 's' || d[2] == 'S') && (d[3] == 'e' || d[3] == 'E')) {
+                g_lastScript = 1001;
+                if (g_scriptSink) g_scriptSink(1001);
+                return;
+            }
             for (i = 0; i < 4; i++) {
                 if (d[i] < '0' || d[i] > '9') return;
                 n = n * 10 + (d[i] - '0');

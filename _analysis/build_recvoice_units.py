@@ -52,7 +52,38 @@ def main():
                 elif not num:
                     rows.append((chno, pc_no - 1, "-"))
                     nblank += 1
-    # 序章沿用旧表
+    # 序章（伪章 1000）：答案在 scene5_op.tsv，行号 = pc_no - 1（和 recs 一致）。
+    # 问卷里没有输入框的那些行（PC 原生就有语音）也要写 "-"：认得出、但不补音，
+    # 免得退回文本匹配去配到别的章同一句上。
+    pop = os.path.join(ansdir, "scene5_op.tsv")
+    nop = 0
+    if os.path.exists(pop):
+        import quiz_op_build as ob
+        _units, _data, natives = ob.op_native_set()
+        seen = set()
+        with open(pop, encoding="utf-8", errors="replace") as fh:
+            fh.readline()
+            for line in fh:
+                c = line.rstrip("\n").split("\t")
+                if len(c) < 11:
+                    continue
+                pc_no = int(c[3])
+                num, vid = c[5].strip(), c[7].strip()
+                seen.add(pc_no - 1)
+                if num and vid:
+                    rows.append((1000, pc_no - 1, vid))
+                    nfill += 1
+                else:
+                    rows.append((1000, pc_no - 1, "-"))
+                    nblank += 1
+                nop += 1
+        for no in sorted(natives):
+            if no not in seen:
+                rows.append((1000, no, "-"))
+                nblank += 1
+                nop += 1
+        print("序章：问卷 %d 行 + PC 原生 %d 行" % (len(seen), len(natives)))
+    # ROSE_backscript（伪章 1001）沿用旧表
     old = os.path.join(ROOT, "JPVoice.recvoice")
     kept = 0
     if os.path.exists(old):
@@ -60,7 +91,7 @@ def main():
             if line.startswith("#"):
                 continue
             c = line.rstrip("\n").split("\t")
-            if len(c) >= 3 and c[0] in ("1000", "1001"):
+            if len(c) >= 3 and c[0] == "1001":
                 rows.append((int(c[0]), int(c[1]), c[2]))
                 kept += 1
     rows.sort()
