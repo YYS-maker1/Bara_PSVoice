@@ -1099,10 +1099,12 @@ static void LoadRecVoice(void)
     }
 }
 
-/* 用文本哈希查条号；命中返回 1 */
-static int LookupRec(unsigned h, int *chap, int *rec)
+/* 用文本哈希查条号；命中返回 1。
+   同一句在多章都可能出现，所以优先选 prefer 那一章（章号已知时用它，
+   否则用本局上一次命中的章）——不然会把别的章的条号配错语音。 */
+static int LookupRec(unsigned h, int prefer, int *chap, int *rec)
 {
-    int lo = 0, hi = g_recsN - 1, found = -1;
+    int lo = 0, hi = g_recsN - 1, found = -1, i;
     if (!g_recsN || !h) return 0;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
@@ -1111,6 +1113,18 @@ static int LookupRec(unsigned h, int *chap, int *rec)
         else hi = mid - 1;
     }
     if (found < 0) return 0;
+    for (i = found; i >= 0 && g_recs[i].h == h; i--)
+        if (prefer > 0 && g_recs[i].chap == prefer) {
+            *chap = g_recs[i].chap;
+            *rec = g_recs[i].rec;
+            return 1;
+        }
+    for (i = found + 1; i < g_recsN && g_recs[i].h == h; i++)
+        if (prefer > 0 && g_recs[i].chap == prefer) {
+            *chap = g_recs[i].chap;
+            *rec = g_recs[i].rec;
+            return 1;
+        }
     *chap = g_recs[found].chap;
     *rec = g_recs[found].rec;
     return 1;
@@ -1129,6 +1143,7 @@ static const char *VoiceOfRec(int chap, int rec)
    依次试"这一段"“上一段+这一段”“上两段+…”；命中就说明整条都在。 */
 #define ACCN 3
 static char g_acc[ACCN][256];
+static int  g_recLastChap;
 static int  g_accN;
 
 static void RecProbe(const char *src)
@@ -1149,7 +1164,8 @@ static void RecProbe(const char *src)
         }
         if (lstrlenA(buf) + lstrlenA(src) < (int)sizeof(buf) - 2)
             lstrcatA(buf, src);
-        if (LookupRec(NormHash(buf, (int)lstrlenA(buf)), &chap, &rec)) {
+        if (LookupRec(NormHash(buf, (int)lstrlenA(buf)), g_recLastChap,
+                      &chap, &rec)) {
             hit = 1;
             break;
         }
@@ -1160,6 +1176,7 @@ static void RecProbe(const char *src)
         char b[96];
         wsprintfA(b, "chap=%d rec=%d vid=%s", chap, rec, vid ? vid : "-");
         QLog("REC2", rec, b);
+        g_recLastChap = chap;
         if (vid && g_recPlay) { /* 预留：接进播放路径 */ }
     }
 
