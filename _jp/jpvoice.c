@@ -1432,7 +1432,13 @@ static void RecProbe(const char *src)
         g_lastHitRec = rec;
         g_recLastChap = chap;
         SetLastRec(chap, rec);         /* 下一句只看这条之后的记录 */
-        if (vid) {
+        if (vid && vid[0] == '-' && vid[1] == 0) {
+            /* recvoice 里写 "-" = 问卷明确"这行不播"：
+               记录号认出来了，就**不放**，也不许退回文本匹配去乱配。
+               否则像 0103 的「なに？」这种，问卷留空却会被 map 配到别处同一句。 */
+            g_recHit = 1;
+            g_recPlayNow = 0;
+        } else if (vid) {
             g_recHit = 1;
             g_recChap = chap;
             g_recRec = rec;
