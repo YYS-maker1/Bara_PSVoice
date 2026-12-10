@@ -165,6 +165,13 @@ def chapter_units(ch, names):
     这种"只有标点"的句子（原版这类行大多是有录音的，不能丢）。最后重新编号。
     """
     units = qb.pc_units(ch, names)
+    # 被折行切断的台词尾巴（以 」/』 收尾、但没有配对的「）原来会被当成旁白，
+    # 页面上就没有编号输入框。这类其实是台词，改回 line。
+    for u in units:
+        t = (u["text"] or "").rstrip()
+        if u["kind"] == "nar" and t.endswith(("」", "』")) \
+                and t.count("「") + t.count("『") < t.count("」") + t.count("』"):
+            u["kind"] = "line"
     for i, u in enumerate(units):
         u["no"] = i
     return units
@@ -186,7 +193,17 @@ def main():
               .replace('const KEY = "quiz3:" + DATA.chapter;',
                        'const KEY = "quiz5:" + DATA.chapter;')
               .replace('a.download = "scene_" + DATA.chapter + ".tsv";',
-                       'a.download = "scene5_" + DATA.chapter + ".tsv";'))
+                       'a.download = "scene5_" + DATA.chapter + ".tsv";')
+              # 旁白行也给输入框（默认关）：折行切断的台词尾巴、或者被判成旁白的行，
+              # 勾上就能填编号。
+              .replace('<label style="font-size:12px;color:#555"><input type="checkbox" id="onlyTodo"',
+                       '<label style="font-size:12px;color:#555"><input type="checkbox" id="allRows" '
+                       'onchange="toggleAll()" style="width:auto">旁白也显示输入框</label>\n  '
+                       '<label style="font-size:12px;color:#555"><input type="checkbox" id="onlyTodo"')
+              .replace('function render(){',
+                       'let SHOWALL = false;\nfunction toggleAll(){ SHOWALL = document.getElementById("allRows").checked; render(); }\nfunction render(){')
+              .replace('    if (p.mapped) {',
+                       '    if (p.mapped || (SHOWALL && p.kind === "nar")) {'))
     tab = qb.ps_records()
     names = qb.ps_speakers(tab)
     answers = qb.load_answers()

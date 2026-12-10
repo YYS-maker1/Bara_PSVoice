@@ -84,7 +84,9 @@ chapter	row	speaker	kind	text	pre_n	pre_vid	pre_ps_text	cands	n_cands	group
 0102	1000	要	line	「？　貴方達――」					0	word
 0102	1008	要	line	「！！？」					0	pure
 0102	1034	要	psych	（先生――！）					0	word
+0102	1085		line	……要君」					0	word
 0102	1086	要	line	「…………」				8/ka020009 ; 11/ka020009 ; 23/ka020009 ; 41/ka020009 ; 47/ka020009 ; 48/ho030010	137	pure
+0102	1168		line	教授！」					0	word
 0102	1192	幹彦	line	「…………」				8/ka020009 ; 11/ka020009 ; 23/ka020009 ; 41/ka020009 ; 47/ka020009 ; 48/ho030010	137	pure
 0102	1221	幹彦	line	「…………」				8/ka020009 ; 11/ka020009 ; 23/ka020009 ; 41/ka020009 ; 47/ka020009 ; 48/ho030010	137	pure
 0102	1311	要	line	「…………」				8/ka020009 ; 11/ka020009 ; 23/ka020009 ; 41/ka020009 ; 47/ka020009 ; 48/ho030010	137	pure
