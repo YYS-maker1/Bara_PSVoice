@@ -2052,6 +2052,17 @@ static void AcceptMap(int entry)
 
     /* 履历界面一次刷出整屏时：只记录命中，不播放、不动光标
        （否则正文的"下一条记录"位置会被履历的行打乱） */
+    /* 问卷明确留空的行（map 第三列 = 2）：消费掉这一行、什么都不播，
+       也不允许再向别的条目兜底 —— 这样"留空即静音"才是保证。 */
+    if (e->play == 2) {
+        QLog("SILENT", e->rec, e->key);
+        g_missStreak = 0;
+        g_dryAccLen = 0;
+        g_dryAcc[0] = 0;
+        if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; }
+        return;
+    }
+
     if (g_inBurst) {
         QLog("SELQ", e->rec, e->key);
         return;
