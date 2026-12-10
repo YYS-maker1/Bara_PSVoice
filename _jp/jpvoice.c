@@ -973,12 +973,13 @@ static unsigned Fnv1a(const unsigned char *p, int n)
 
 /* cp932 原文 → 归一化 UTF-8（去掉空白和 …/破折号）。
    同时把每个"字符"的字节偏移填进 off[]：off[0]=0，off[c]=第 c 个字之后的字节位置。
+   realp 回填"真字"（假名/汉字/字母数字）的个数 —— 「」这种纯标点行靠它挡掉。
    返回字符数（off[n] 即归一化后的总字节数）。 */
 static int NormSeg(const char *cp932, int len, unsigned char *out, int cap,
-                   int *off, int maxChars)
+                   int *off, int maxChars, int *realp)
 {
     WCHAR w[512];
-    int n, i, k = 0, c = 0;
+    int n, i, k = 0, c = 0, real = 0;
 
     if (len <= 0) len = (int)lstrlenA(cp932);
     if (len > 800) len = 800;
@@ -1001,10 +1002,18 @@ static int NormSeg(const char *cp932, int len, unsigned char *out, int cap,
             out[k++] = (unsigned char)(0x80 | ((ch >> 6) & 0x3F));
             out[k++] = (unsigned char)(0x80 | (ch & 0x3F));
         }
+        if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= 'a' && ch <= 'z') ||
+            (ch >= 0x3040 && ch <= 0x30FF) ||        /* 假名 + 长音 */
+            (ch >= 0x3400 && ch <= 0x9FFF) ||        /* 汉字 */
+            (ch >= 0xFF10 && ch <= 0xFF19) ||        /* 全角数字 */
+            (ch >= 0xFF21 && ch <= 0xFF3A) || (ch >= 0xFF41 && ch <= 0xFF5A))
+            real++;
         c++;
         off[c] = k;
     }
     off[c] = k;
+    if (realp) *realp = real;
     return c;
 }
 
@@ -1179,6 +1188,32 @@ static void LoadRecVoice(void)
 static const char *VoiceOfRec(int chap, int rec);   /* 在下面定义 */
 static int RecHasVoice(int chap, int rec) { return VoiceOfRec(chap, rec) != NULL; }
 
+/* 每章"最近认出来的条号"——用来做**只能往后走**的约束。
+   短句（「え？」「」「あ」）在一章里会重复十几次，光看文本分不出来；
+   但脚本只会往前走，所以"本章里条号比上一条大的那一条"基本就是它。
+   这样既不会把三分钟前的记录再播一遍，也能把「え？」认成 8 / 16 / 22。 */
+static int g_lastRecChap[8], g_lastRecVal[8], g_lastRecN;
+
+static int LastRecOf(int chap)
+{
+    int i;
+    for (i = 0; i < g_lastRecN; i++)
+        if (g_lastRecChap[i] == chap) return g_lastRecVal[i];
+    return -1;
+}
+
+static void SetLastRec(int chap, int rec)
+{
+    int i;
+    for (i = 0; i < g_lastRecN; i++)
+        if (g_lastRecChap[i] == chap) { g_lastRecVal[i] = rec; return; }
+    if (g_lastRecN < 8) {
+        g_lastRecChap[g_lastRecN] = chap;
+        g_lastRecVal[g_lastRecN] = rec;
+        g_lastRecN++;
+    }
+}
+
 /* 在 h 的等值区间 [lo2,hi2] 里按 (chap,rec,off) 精确找 —— 区间一般只有几条 */
 static int RecRangeOf(unsigned h, int *lo2, int *hi2)
 {
@@ -1210,47 +1245,42 @@ static int RecKeyExists(unsigned h, int chap, int rec, int off)
     return 0;
 }
 
-/* 候选挑法（闸①在这里）：偏好章里有语音的 > 唯一有语音的 > 唯一候选
-   多条不同记录又分不出高下 → 返回 0，放弃 */
+/* 候选挑法：本章里"条号比上一条大"的里挑最小的一条（只能往后走）；
+   本章只有一条就直接用；本章没有、全局只有一条（换章）就用；
+   其余一律放弃（闸①）。 */
 static int RecPick(int cand[][2], int n, int prefer, int *chap, int *rec)
 {
-    int i, npref = 0, pv = -1, nv = 0, v = -1;
+    int i, npref = 0, only = -1, fwd = -1, fwdRec = 0, last;
 
     if (prefer > 0) {
+        last = LastRecOf(prefer);
         for (i = 0; i < n; i++)
-            if (cand[i][0] == prefer) { npref++; pv = i; }
+            if (cand[i][0] == prefer) {
+                npref++;
+                only = i;
+                if (last < 0 || cand[i][1] > last)
+                    if (fwd < 0 || cand[i][1] < fwdRec) { fwd = i; fwdRec = cand[i][1]; }
+            }
         if (npref == 1) {
-            *chap = cand[pv][0]; *rec = cand[pv][1];
+            *chap = cand[only][0]; *rec = cand[only][1];
             return 1;
         }
-        if (npref > 1) {
-            int k = -1;
-            for (i = 0; i < n; i++)
-                if (cand[i][0] == prefer && RecHasVoice(cand[i][0], cand[i][1])) {
-                    if (k >= 0) return 0;
-                    k = i;
-                }
-            if (k < 0) return 0;
-            *chap = cand[k][0]; *rec = cand[k][1];
+        if (fwd >= 0) {
+            *chap = cand[fwd][0]; *rec = cand[fwd][1];
             return 1;
         }
+        if (npref > 1) return 0;        /* 本章有多条、又都不在前方 → 放弃 */
     }
     if (n == 1) {
         *chap = cand[0][0]; *rec = cand[0][1];
-        return 1;
-    }
-    for (i = 0; i < n; i++)
-        if (RecHasVoice(cand[i][0], cand[i][1])) { nv++; v = i; }
-    if (nv == 1) {
-        *chap = cand[v][0]; *rec = cand[v][1];
         return 1;
     }
     return 0;
 }
 
 /* 一档：整条文本完全相同。
-   同一句在多章都可能出现（序章和正章共用台词），所以优先选 prefer 那一章
-   （章号已知时用它，否则用本局上一次命中的章）——不然会把别的章的条号配错语音。 */
+   同一句在多章/同一章的多条记录里都可能出现（「え？」在一章里就有十几条），
+   交给 RecPick 按"只能往后走"去挑；分不出来就放弃。 */
 static int RecFindFull(unsigned h, int prefer, int *chap, int *rec)
 {
     int lo, hi, i, n = 0, cand[32][2];
@@ -1270,31 +1300,7 @@ static int RecFindFull(unsigned h, int prefer, int *chap, int *rec)
         n++;
     }
     if (!n) return 0;
-    /* 整条文本相同的话，章号挑错也只是"同一句选错章"，所以还是按老规矩兜底：
-       偏好章里有语音的 > 任何有语音的 > 偏好章 > 第一个 */
-    {
-        int j;
-        if (prefer > 0)
-            for (j = 0; j < n; j++)
-                if (cand[j][0] == prefer && RecHasVoice(cand[j][0], cand[j][1])) {
-                    *chap = cand[j][0]; *rec = cand[j][1];
-                    return 1;
-                }
-        for (j = 0; j < n; j++)
-            if (RecHasVoice(cand[j][0], cand[j][1])) {
-                *chap = cand[j][0]; *rec = cand[j][1];
-                return 1;
-            }
-        if (prefer > 0)
-            for (j = 0; j < n; j++)
-                if (cand[j][0] == prefer) {
-                    *chap = cand[j][0]; *rec = cand[j][1];
-                    return 1;
-                }
-    }
-    *chap = cand[0][0];
-    *rec = cand[0][1];
-    return 1;
+    return RecPick(cand, n, prefer, chap, rec);
 }
 
 /* 二档：整段拼接文本必须连续出现在同一条记录里。
@@ -1360,6 +1366,15 @@ static void RecProbe(const char *src)
     int k, j, chap = 0, rec = 0, n, hit = 0;
 
     if (!g_recsN || !src || !src[0]) return;
+    /* 纯标点行（「」这种空引号）认不出记录，也不该拿去认：
+       真字（假名/汉字/字母数字）一个都没有就直接跳过，也不进累积 */
+    {
+        unsigned char t8[1024];
+        int toff[MAXTXTCHARS + 1], real = 0;
+        if (NormSeg(src, 0, t8, (int)sizeof(t8), toff, MAXTXTCHARS, &real) <= 0 ||
+            real == 0)
+            return;
+    }
     /* 同一行被重复 compose（引擎每 5 秒会重新合一次）：
        照样记一条 REC2（日志口径不变），但不再重识别、也不再重播 */
     if (g_accN > 0 && lstrcmpA(g_acc[(g_accN - 1) % ACCN], src) == 0) {
@@ -1395,7 +1410,7 @@ static void RecProbe(const char *src)
         }
         if (lstrlenA(buf) + lstrlenA(src) < (int)sizeof(buf) - 2)
             lstrcatA(buf, src);
-        n = NormSeg(buf, (int)lstrlenA(buf), u8, (int)sizeof(u8), off, MAXTXTCHARS);
+        n = NormSeg(buf, (int)lstrlenA(buf), u8, (int)sizeof(u8), off, MAXTXTCHARS, NULL);
         if (n <= 0) continue;
         if (RecFindFull(Fnv1a(u8, off[n]), g_recLastChap, &chap, &rec)) {
             hit = 1;
@@ -1416,6 +1431,7 @@ static void RecProbe(const char *src)
         g_lastHitChap = chap;
         g_lastHitRec = rec;
         g_recLastChap = chap;
+        SetLastRec(chap, rec);         /* 下一句只看这条之后的记录 */
         if (vid) {
             g_recHit = 1;
             g_recChap = chap;
