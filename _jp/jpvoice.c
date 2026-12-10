@@ -143,6 +143,9 @@ static volatile LONG g_seedTick;
 static char g_seedIds[CHARA_MAX][9];
 static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
+/* 引擎上一次"播了一句原生语音"的时刻。补丁语音紧跟在同一行后面播时，
+   用它来判断"这一行本来就有配音"，从而不再补一句（0105 第 2352 行）。 */
+static volatile LONG g_engVoiceTick;
 static DWORD g_ourBytes;            /* 它创建时声明的字节数（用来判断地址有没有被复用） */
 static void *g_prevBuf;             /* 上一条我们播过的缓冲（换句时要停掉） */
 /* ---- DirectSound 缓冲登记表（按"创建序号"识别，不能只看指针）---------------
@@ -1903,6 +1906,7 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch)
     if (idv[0] && idv[0] != '!' && !(idv[0] == 'p' && idv[1] == 'z')) {
         StopPrevVoice();
         StopWave();
+        g_engVoiceTick = (LONG)GetTickCount();
         QLog("NATSTOP", ch, idv);
     }
 
@@ -3399,6 +3403,71 @@ static void PumpPlay(void)
 static char   g_nativeKey[256];
 static DWORD  g_nativeTick;
 
+/* 把 key 里"可有可无"的字符去掉，用来判断两个 key 是不是同一句话：
+   … ― — ‐ 　 空格，以及说话人前缀（第一个「之前的部分）。
+   map 里的 key 来自两条流水线，归一化口径不一样（有的保留 …、有的去掉），
+   所以这里再统一一次。 */
+static int StripKey(const char *s, char *out, int cap)
+{
+    int n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+
+    if (!s) { if (cap > 0) out[0] = 0; return 0; }
+    /* 说话人前缀：跳过第一个「之前的内容（3 字节的「是 E3 80 8C） */
+    {
+        const unsigned char *q = p;
+        while (q[0]) {
+            if (q[0] == 0xE3 && q[1] == 0x80 && q[2] == 0x8C) { p = q; break; }
+            q++;
+        }
+    }
+    while (*p && n < cap - 1) {
+        if (p[0] == 0xE2 && p[1] == 0x80) {          /* … ― — ‐ */
+            unsigned char c = p[2];
+            if (c == 0xA6 || c == 0x95 || c == 0x94 || c == 0x90) { p += 3; continue; }
+        }
+        if (p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80) { p += 3; continue; }  /* 全角空格 */
+        if (p[0] == 0x20 || p[0] == 0x09) { p++; continue; }
+        out[n++] = (char)*p++;
+    }
+    out[n] = 0;
+    return n;
+}
+
+/* 两个 key 是不是同一句话（去噪之后互相包含） */
+static int KeySameLine(const char *a, const char *b)
+{
+    char x[512], y[512];
+    int la, lb, ln;
+
+    la = StripKey(a, x, (int)sizeof(x));
+    lb = StripKey(b, y, (int)sizeof(y));
+    if (la < 2 || lb < 2) return 0;
+    /* 去噪后完全一样 → 肯定是同一句 */
+    if (la == lb && !strcmp(x, y)) return 1;
+    /* 否则只允许"长句里折了一段"这种包含关系；短句（<18 字节）不允许包含，
+       否则「はい」会把后面的「はい、そうです」一起吞掉 */
+    ln = la < lb ? la : lb;
+    if (ln < 18) return 0;
+    return strstr(x, y) != NULL || strstr(y, x) != NULL;
+}
+
+/* 这一行该不该被"原生语音"压住（返回 1 = 不许补音）。
+   两条判据：
+   ① 引擎刚刚（300ms 内）自己播了一句原生语音 → 就是当前这一行的语音；
+   ② 这一行刚被 map 判成 play=0（PC 原生），且文本是同一句（去说话人前缀/省略号
+      之后相同）→ 只是 key 写法不同造成的漏拦（0105 2352：
+      「き、木下さん……？」= 原生，要「き、木下さん？」= 同一句）。 */
+static int NativeVeto(const char *key)
+{
+    DWORD now = GetTickCount();
+
+    if (g_engVoiceTick && (DWORD)((LONG)now - g_engVoiceTick) < 300) return 1;
+    if (g_nativeKey[0] && (DWORD)(now - g_nativeTick) < 3000 &&
+        KeySameLine(key, g_nativeKey)) return 1;
+    return 0;
+}
+
 static void AcceptMap(int entry)
 {
     MAPENT *e = &g_map[entry];
@@ -3435,8 +3504,7 @@ static void AcceptMap(int entry)
     if (e->play) {
         /* 这一行刚被判定成"PC 原生有语音"（1.5 秒内、key 互相包含）→ 绝不补音。
            同一句常有两个 key（带说话人前缀 / 不带），原生标记只在其中一个上。 */
-        if (g_nativeKey[0] && (DWORD)(GetTickCount() - g_nativeTick) < 1500 &&
-            (strstr(e->key, g_nativeKey) || strstr(g_nativeKey, e->key))) {
+        if (NativeVeto(e->key)) {
             QLog("NATGUARD", e->rec, e->key);
         } else {
             PlayMapped(e->id, e->file, e->rec);
@@ -3878,7 +3946,13 @@ static void EmitFrame(void)
                        它的"条号"来自 recs（PC 剧本记录号，动辄 2600+），
                        而 map 里的 rec 是 PS 剧本记录号（同一场景才 1000 上下）。
                        两种编号混在一起，游标一写就把本章后面的 map 匹配全挡死。 */
-                    PlayMapped(g_recId, -1, -1);
+                    /* 原生盾：这一句刚刚被 PC 原生语音认领过（map 通道 play=0），
+                       记录号通道不许再补一句 —— 问卷填了也压不过原生语音。 */
+                    if (NativeVeto(cur[i])) {
+                        QLog("NATGUARD-REC", g_recId, cur[i]);
+                    } else {
+                        PlayMapped(g_recId, -1, -1);
+                    }
                     g_recHitPlayed = 1;
                 }
             } else if (g_autoVoice) {
