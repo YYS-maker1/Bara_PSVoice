@@ -6,7 +6,15 @@
  *   StartJP.exe -log             also capture the game's stdout/stderr
  *   StartJP.exe -trace           full file-API trace to %TEMP%\JPShim_trace.log
  *   StartJP.exe -novoice         do not inject JPVoice.dll (voice module)
+ *   StartJP.exe -nolocale        no CP932 emulation; capture hooks only
+ *   StartJP.exe -locale          force CP932 emulation (overrides -nolocale)
  *   StartJP.exe -h               show help
+ *
+ * The same source builds a second, locale-free entry point
+ * (compiled with -DLAUNCHER_NO_LOCALE): it defaults to -nolocale, for players
+ * whose Windows already runs non-Unicode programs in Japanese.  Without the
+ * emulation JPShim still hooks TextOutA and watches spt\*.spt, which is all
+ * the voice patch needs.
  *
  * The target is created suspended, JPShim.dll is injected, then resumed, so
  * the locale hooks are in place before the game's first instruction runs.
@@ -21,7 +29,12 @@
 #include <wchar.h>
 #include <stdio.h>
 
+/* 同一份源码编出两个入口：普通启动器 / 非转区启动器 */
+#ifdef LAUNCHER_NO_LOCALE
+#define APPNAME  L"StartJP 非转区"
+#else
 #define APPNAME  L"StartJP"
+#endif
 #define APPVER   L"v1.1"
 #define SHORTLNK L"薔薇ノ木ニ薔薇ノ花咲ク 復刻版.lnk"
 
@@ -204,11 +217,17 @@ static void ShowHelp(void)
          L"  StartJP.exe -log            → 同时记录游戏自己的错误输出\n"
          L"  StartJP.exe -trace          → 记录全部文件访问（排查用）\n"
          L"  StartJP.exe -novoice        → 不加载 JPVoice.dll（语音补丁）\n"
+         L"  StartJP.exe -nolocale       → 非转区模式（系统本来就是日文区域时用）\n"
+         L"  StartJP.exe -locale         → 强制转区模式（覆盖上面的默认值）\n"
+         L"  StartJP.exe -y              → 跳过确认提示（脚本/测试用）\n"
          L"  StartJP.exe -h              → 显示本帮助\n\n"
          L"说明：\n"
          L"  本程序会把游戏的进程伪装成日文环境（CP932），从而解决\n"
          L"  「LOADDWQ ERROR / 缺少资源 / 文件名乱码」的问题。\n"
          L"  不要直接双击 Bara_re.exe，那样还是会缺资源。\n\n"
+         L"  如果 Windows 的「非 Unicode 程序语言」本来就是日文，\n"
+         L"  可以用 -nolocale（或直接双击本包里的非转区模式程序）：\n"
+         L"  那时只注入「屏幕文字捕获」，不改代码页，语音照常工作。\n\n"
          L"  JPShim.dll 必须和 StartJP.exe 放在同一个目录。\n"
          L"  JPVoice.dll（PS2 语音补丁，可选）放同目录会自动加载；\n"
          L"  游戏内按 F9 重放 JPVoice.ini 里配置的语音。",
@@ -235,7 +254,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     BOOL wantLog = FALSE;
     BOOL wantTrace = FALSE;
     BOOL skipVoice = FALSE;
+    BOOL assumeYes = FALSE;
     int firstTarget = -1;
+    /* 非转区模式：不改造代码页/LCID/文件 API，只注入"屏幕文字捕获"那一层。
+       给系统区域本来就是日文的玩家用。 */
+#ifdef LAUNCHER_NO_LOCALE
+    BOOL noLocale = TRUE;
+#else
+    BOOL noLocale = FALSE;
+#endif
 
     for (int i = 1; i < argc; i++) {
         LPCWSTR a = argv[i];
@@ -257,8 +284,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
         }
         if (!lstrcmpiW(a, L"-log")) { wantLog = TRUE; continue; }
         if (!lstrcmpiW(a, L"-novoice")) { skipVoice = TRUE; continue; }
+        if (!lstrcmpiW(a, L"-y") || !lstrcmpiW(a, L"-yes")) { assumeYes = TRUE; continue; }
+        if (!lstrcmpiW(a, L"-nolocale")) { noLocale = TRUE; continue; }
+        if (!lstrcmpiW(a, L"-locale")) { noLocale = FALSE; continue; }
         if (!lstrcmpiW(a, L"-trace")) { wantLog = TRUE; wantTrace = TRUE; continue; }
         /* unknown switch: ignore */
+    }
+
+    /* 非转区模式只在「非 Unicode 程序语言」本来就是日文的系统上成立；
+       中文系统上用了会缺资源，先拦一下，别让人装错入口。 */
+    if (noLocale && !assumeYes) {
+        UINT acp = GetACP();
+        if (acp != 932) {
+            WCHAR m[700];
+            wsprintfW(m,
+                      L"这个启动器是「非转区模式」，它不会把游戏伪装成日文环境。\n\n"
+                      L"但当前 Windows 的「非 Unicode 程序语言」代码页是 %u，不是日文(932)，\n"
+                      L"所以游戏很可能报 LOADDWQ ERROR、文件名乱码，甚至进不去。\n\n"
+                      L"中文系统请改用 StartJP.exe。\n\n仍要继续吗？", acp);
+            if (MessageBoxW(NULL, m, APPNAME L" " APPVER,
+                            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST) != IDYES) {
+                LocalFree(argv);
+                return 0;
+            }
+        }
     }
 
     WCHAR target[MAX_PATH * 2];
@@ -343,6 +392,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
         }
     }
     if (wantTrace) SetEnvironmentVariableW(L"JPSHIM_TRACE", L"1");
+    /* 子进程继承本进程的环境变量：JPSHIM_LOCALE=0 时 JPShim 只装捕获层 */
+    if (noLocale) SetEnvironmentVariableW(L"JPSHIM_LOCALE", L"0");
+    else SetEnvironmentVariableW(L"JPSHIM_LOCALE", NULL);
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -380,9 +432,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
         CloseHandle(pi.hProcess);
         WCHAR msg[900];
         swprintf_s(msg, 900,
-                   L"转区模块注入失败，已中止启动。\n\n原因：%s\n\n"
-                   L"绝大多数情况是杀毒软件 / 安全卫士拦截了进程注入。\n"
-                   L"请把 StartJP.exe 和 JPShim.dll 加入信任（白名单）后重试。",
+                   noLocale
+                   ? L"模块注入失败，已中止启动。\n\n原因：%s\n\n"
+                     L"绝大多数情况是杀毒软件 / 安全卫士拦截了进程注入。\n"
+                     L"请把本程序和 JPShim.dll 加入信任（白名单）后重试。"
+                   : L"转区模块注入失败，已中止启动。\n\n原因：%s\n\n"
+                     L"绝大多数情况是杀毒软件 / 安全卫士拦截了进程注入。\n"
+                     L"请把 StartJP.exe 和 JPShim.dll 加入信任（白名单）后重试。",
                    why);
         Fail(msg);
         return 1;
@@ -398,9 +454,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
             if (!InjectShim(pi.hProcess, voicePath, why2, 512)) {
                 WCHAR msg[1100];
                 swprintf_s(msg, 1100,
-                           L"JPVoice.dll 注入失败，游戏仍会以转区模式继续运行。\n\n"
+                           L"JPVoice.dll 注入失败，游戏仍会以%s继续运行。\n\n"
                            L"文件：%s\n原因：%s\n\n"
                            L"可试着把 JPVoice.dll 加入杀毒软件信任，或用 -novoice 跳过。",
+                           noLocale ? L"非转区模式" : L"转区模式",
                            voicePath, why2);
                 Info(msg, MB_ICONWARNING | MB_OK);
             }

@@ -27,6 +27,10 @@ echo === StartJP.exe ===
 cl /nologo /O2 /MT /W3 /utf-8 launcher.c out\app.res /link /OUT:"out\StartJP.exe" /SUBSYSTEM:WINDOWS /MACHINE:X86 /RELEASE kernel32.lib user32.lib shell32.lib ole32.lib uuid.lib
 if errorlevel 1 goto :fail
 
+echo === StartJPNoLocale.exe (non-locale launcher) ===
+cl /nologo /O2 /MT /W3 /utf-8 /DLAUNCHER_NO_LOCALE launcher.c out\app.res /link /OUT:"out\StartJPNoLocale.exe" /SUBSYSTEM:WINDOWS /MACHINE:X86 /RELEASE kernel32.lib user32.lib shell32.lib ole32.lib uuid.lib
+if errorlevel 1 goto :fail
+
 echo === JPTest.exe (self check tool) ===
 cl /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS test.c /link /OUT:"out\JPTest.exe" /SUBSYSTEM:CONSOLE /MACHINE:X86 kernel32.lib shell32.lib ole32.lib
 if errorlevel 1 goto :fail

@@ -53,6 +53,11 @@ static BOOL g_trace = FALSE;
 static CRITICAL_SECTION g_traceCS;
 static BOOL g_traceCSInit = FALSE;
 
+/* 非转区模式（环境变量 JPSHIM_LOCALE=0）：给系统区域本来就是日文的玩家用。
+   这时完全不碰代码页 / LCID / 文件 API，只保留"看得到屏幕文字 + 知道当前
+   在读哪个 spt"这一层——语音补丁唯一需要的就是这层。默认 1 = 原行为。 */
+static BOOL g_locale = TRUE;
+
 static void TLog(const WCHAR* api, const WCHAR* path, const WCHAR* extra)
 {
     if (!g_trace || !g_traceCSInit) return;
@@ -202,6 +207,22 @@ static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD access, DWORD share,
     }
     SetLastError(e);
     return h;
+}
+
+/* 非转区模式专用：只"听"游戏打开了哪个 spt（章节识别用），
+   不做任何代码页转换，直接调系统的 CreateFileA。 */
+static HANDLE WINAPI h_CreateFileAObs(LPCSTR name, DWORD access, DWORD share,
+                                      LPSECURITY_ATTRIBUTES sa, DWORD disp,
+                                      DWORD flags, HANDLE tmpl)
+{
+    if (name && name[0]) {
+        WCHAR a[PCH_CAP];
+        if (MultiByteToWideChar(JP_CP, 0, name, -1, a, PCH_CAP) > 0) {
+            NotifyScript(a);
+            if (g_trace) TLog(L"CreateFileA(obs)", a, L"");
+        }
+    }
+    return CreateFileA(name, access, share, sa, disp, flags, tmpl);
 }
 
 static HANDLE WINAPI h_FindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd)
@@ -723,7 +744,8 @@ static BOOL WINAPI h_MoveFileW(LPCWSTR from, LPCWSTR to)
 
 typedef struct { const char* name; void* fn; } HOOKENT;
 
-static const HOOKENT g_hooks[] = {
+/* 转区那一层：改代码页 / LCID，并把所有 ANSI 文件与文本 API 转到 W 版 */
+static const HOOKENT g_hooksLocale[] = {
     { "GetACP",               (void*)h_GetACP },
     { "GetOEMCP",             (void*)h_GetOEMCP },
     { "GetUserDefaultLCID",   (void*)h_GetUserDefaultLCID },
@@ -740,7 +762,6 @@ static const HOOKENT g_hooks[] = {
     { "GetFileAttributesW",   (void*)h_GetFileAttributesW },
     { "CreateDirectoryW",     (void*)h_CreateDirectoryW },
     { "DeleteFileW",          (void*)h_DeleteFileW },
-    { "FindFirstFileA",       (void*)h_FindFirstFileA },
     { "FindNextFileA",        (void*)h_FindNextFileA },
     { "GetFileAttributesA",   (void*)h_GetFileAttributesA },
     { "SetFileAttributesA",   (void*)h_SetFileAttributesA },
@@ -756,11 +777,19 @@ static const HOOKENT g_hooks[] = {
     { "MessageBoxA",          (void*)h_MessageBoxA },
     { "SetWindowTextA",       (void*)h_SetWindowTextA },
     { "CreateWindowExA",      (void*)h_CreateWindowExA },
-    { "TextOutA",             (void*)h_TextOutA },
-    { "CreateFontA",          (void*)h_CreateFontA },
 };
 
-static int PatchModule(HMODULE mod)
+/* 捕获那一层（两种模式都装）：屏幕文字 + 当前在读哪个 spt。
+   这三条对游戏本身是"透明"的：文字照常画出来，只是顺手通知 JPVoice。 */
+static const HOOKENT g_hooksCapture[] = {
+    { "TextOutA",             (void*)h_TextOutA },
+    { "CreateFontA",          (void*)h_CreateFontA },
+    { "CreateFileA",          (void*)h_CreateFileAObs },   /* 只听 spt，不转换 */
+};
+
+#define HOOKN(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+static int PatchModule(HMODULE mod, const HOOKENT* hooks, int nhooks)
 {
     int count = 0;
     BYTE* base = (BYTE*)mod;
@@ -788,12 +817,12 @@ static int PatchModule(HMODULE mod)
             IMAGE_IMPORT_BY_NAME* ibn =
                 (IMAGE_IMPORT_BY_NAME*)(base + oft->u1.AddressOfData);
 
-            for (size_t i = 0; i < sizeof(g_hooks) / sizeof(g_hooks[0]); i++) {
-                if (lstrcmpiA((LPCSTR)ibn->Name, g_hooks[i].name) != 0) continue;
+            for (int i = 0; i < nhooks; i++) {
+                if (lstrcmpiA((LPCSTR)ibn->Name, hooks[i].name) != 0) continue;
                 DWORD oldProt = 0;
                 if (VirtualProtect(&ft->u1.Function, sizeof(void*),
                                    PAGE_READWRITE, &oldProt)) {
-                    ft->u1.Function = (DWORD)(DWORD_PTR)g_hooks[i].fn;
+                    ft->u1.Function = (DWORD)(DWORD_PTR)hooks[i].fn;
                     VirtualProtect(&ft->u1.Function, sizeof(void*), oldProt, &oldProt);
                     count++;
                 }
@@ -824,10 +853,25 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             }
         }
 
-        int n = PatchModule(GetModuleHandleW(NULL));
+        int nl = 0, n = 0;
+
+        /* 非转区模式：只装"捕获"那一层，代码页 / LCID / 文件 API 一个都不碰 */
+        {
+            WCHAR lb[8];
+            lb[0] = 0;
+            if (GetEnvironmentVariableW(L"JPSHIM_LOCALE", lb, 8) > 0 && lb[0] == L'0')
+                g_locale = FALSE;
+        }
+
+        if (g_locale)
+            nl = PatchModule(GetModuleHandleW(NULL), g_hooksLocale,
+                             HOOKN(g_hooksLocale));
+        n = PatchModule(GetModuleHandleW(NULL), g_hooksCapture,
+                        HOOKN(g_hooksCapture));
+
         WCHAR msg[160];
-        wsprintfW(msg, L"pid=%lu hooks=%d trace=%d", GetCurrentProcessId(), n,
-                  (int)g_trace);
+        wsprintfW(msg, L"pid=%lu locale=%d hooks=%d(capture)+%d(locale) trace=%d",
+                  GetCurrentProcessId(), (int)g_locale, n, nl, (int)g_trace);
         LogLine(msg);
     }
     return TRUE;
