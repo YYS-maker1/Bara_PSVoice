@@ -3360,7 +3360,11 @@ static void AcceptMap(int entry)
         g_missStreak = 0;
         g_dryAccLen = 0;
         g_dryAcc[0] = 0;
-        if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; }
+        /* 注意：**不要**更新 g_curFile/g_curRec。
+           play=2 的行是"问卷留空 = 静音"，它没有真实记录号（map 里那一列是
+           每章一个占位值，如 104→3001）。一旦把它写进游标，本章后面所有
+           条目都会被"rec 必须大于游标"的窗口挡掉 → 整章都在 NOMAP。
+           （0104 的「やあ、要君」就是这么丢的：前面吃了 160 多条 SILENT。） */
         return;
     }
 
