@@ -670,6 +670,7 @@ static void __cdecl JV_OnMsgWin(void *win)
 static void Cp932ToUtf8(const char *s, int len, char *out, int cap);   /* 在下面定义 */
 static void RecProbe(const char *src);                                 /* 在下面定义 */
 static unsigned Fnv1a(const unsigned char *p, int n);                  /* 在下面定义 */
+static int g_chapterHint;                     /* spt 打开时记下的章号（在下面定义） */
 
 /* 对白用的不是那张 128 字节的表：进 compose 之前引擎先把文本拷进 1024 字节的
    缓冲（实测 0x4827C558 / C958 / CD58，彼此差 1024），指针本身不再带记录信息。
@@ -1371,9 +1372,13 @@ static void RecProbe(const char *src)
     char buf[900];
     unsigned char u8[1024];
     int off[MAXTXTCHARS + 1];
-    int k, j, chap = 0, rec = 0, n, hit = 0;
+    int k, j, chap = 0, rec = 0, n, hit = 0, prefer;
 
     if (!g_recsN || !src || !src[0]) return;
+    /* 章偏好：认过一句就用那一章；一句都还没认过，就用 spt 打开时记下的章号。
+       没有这一步，场景第一句只要是同章出现多次的句子，就会因为
+       分不清是哪一章被放弃（0107 重放时第一句就撞上）。 */
+    prefer = g_recLastChap ? g_recLastChap : g_chapterHint;
     /* 纯标点行（「」这种空引号）认不出记录，也不该拿去认：
        真字（假名/汉字/字母数字）一个都没有就直接跳过，也不进累积 */
     {
@@ -1420,11 +1425,11 @@ static void RecProbe(const char *src)
             lstrcatA(buf, src);
         n = NormSeg(buf, (int)lstrlenA(buf), u8, (int)sizeof(u8), off, MAXTXTCHARS, NULL);
         if (n <= 0) continue;
-        if (RecFindFull(Fnv1a(u8, off[n]), g_recLastChap, &chap, &rec)) {
+        if (RecFindFull(Fnv1a(u8, off[n]), prefer, &chap, &rec)) {
             hit = 1;
             break;
         }
-        if (RecFindSeg(u8, off, n, g_recLastChap, &chap, &rec)) {
+        if (RecFindSeg(u8, off, n, prefer, &chap, &rec)) {
             hit = 1;
             break;
         }
