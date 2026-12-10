@@ -1408,9 +1408,23 @@ static void RecProbe(const char *src)
         return;
     }
 
-    g_recHit = 0;                 /* 每次 compose 先清，命中再置位 */
-    g_recHitPlayed = 0;
-    g_recPlayNow = 0;
+    /* 说话人的名字框是**单独一次 compose**，而且常常排在那句台词之后、
+       画出来之前。以前这里无条件清状态，名字一来就把刚认出的台词冲掉，
+       于是那行落到文本匹配、变成 NOMAP（0107 的「本当に」「……ええ、本当に」）。
+       名字/标签（没有开引号、很短）只进累积，不清状态。 */
+    {
+        int isName = 1;
+        int len = (int)lstrlenA(src);
+        if (len > 18) isName = 0;
+        if (strstr(src, "\x81\x75") || strstr(src, "\x81\x76") ||
+            strstr(src, "\x81\x77") || strstr(src, "\x81\x78"))   /* 「 」 『 』 */
+            isName = 0;
+        if (!isName) {
+            g_recHit = 0;                 /* 每次 compose 先清，命中再置位 */
+            g_recHitPlayed = 0;
+            g_recPlayNow = 0;
+        }
+    }
 
     for (k = ACCN; k >= 1; k--) {
         int base = g_accN - (k - 1);        /* 最早那一段的序号 */
