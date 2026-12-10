@@ -959,6 +959,12 @@ static void ApplySelfGain(short *pcm, int n)
     int i;
 
     if (n <= 0) return;
+    {
+        char b[64];
+        wsprintfA(b, "db=%d pct=%d muted=%d", (int)db, ReadVoicePct(),
+                  ReadVoiceMuted());
+        QLog("SELFPVOL", (int)(db / 100), b);
+    }
     if (db <= -10000) { memset(pcm, 0, (size_t)n * sizeof(short)); return; }
     if (db == 0) return;
     g = pow(10.0, (double)db / 2000.0);
