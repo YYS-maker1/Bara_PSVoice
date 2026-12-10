@@ -605,6 +605,7 @@ static const BYTE sigRECCMP[12] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x81, 0x
 static void *g_tgREGWIN, *g_trREGWIN, *g_tgRECCMP, *g_trRECCMP;
 static DWORD_PTR g_tblT, g_tblH, g_tblData;   /* 行表：对象 / 头 / 数据基址 */
 static DWORD_PTR g_win;                       /* 最近一次进布局函数的窗口对象 */
+static DWORD_PTR g_cmpSelf;                   /* 最近一次文本合成的 this */
 static int   g_tblCount;
 static int   g_lastWinPos = -1;
 static int   g_lastCmpSrc;
@@ -757,6 +758,8 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
               src, (int)(src - (unsigned)g_lastCmpSrc), ret, a1, a2, a3, a4,
               (unsigned)(DWORD_PTR)self);
     QLog("COMPOSE", slot, b);
+    /* 正文/菜单两种合成都会更新；RECV 里两个对象都列出来，事后按日志分辨 */
+    if (self && PlausiblePtr(self)) g_cmpSelf = (DWORD_PTR)self;
     g_lastCmpSrc = (int)src;
     g_lastCmpTick = now;
 
@@ -775,50 +778,109 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
     }
 }
 
-/* 窗口对象差分：每吐出一行就比一次，只记"变了的 dword"。
-   目的是找出"当前读到脚本第几条"的游标——它应该每行 +1。 */
+/* 对象差分：每吐出一行就比一次，只记"变了的 dword"。
+   目的是找出"当前读到脚本第几条"的游标——它应该每行 +1。
+   对白窗口和"场景列表"窗口不是一个对象，所以两个都差：
+     WDIFF = 消息窗口布局函数抓到的对象（列表/菜单）
+     SDIFF = 文本合成函数的 this（正文那条路） */
 #define WSNAP_N 0x400
-static DWORD g_wSnap[WSNAP_N];
-static int   g_wSnapOk;
+static DWORD g_wSnap[WSNAP_N], g_sSnap[WSNAP_N];
+static int   g_wSnapOk, g_sSnapOk;
 
-static void WinDiff(void)
+static void DiffObj(DWORD_PTR obj, DWORD *snap, int *okFlag, const char *tag)
 {
     int i, k = 0;
     char b[96];
 
-    if (!g_win || !PlausiblePtr((void *)g_win)) return;
-    if (!g_wSnapOk) {
+    if (!obj || !PlausiblePtr((void *)obj)) return;
+    if (!*okFlag) {
         for (i = 0; i < WSNAP_N; i++) {
             volatile int ok = 0;
             DWORD v = 0;
             __try {
-                v = *(DWORD *)((BYTE *)g_win + i * 4);
+                v = *(DWORD *)((BYTE *)obj + i * 4);
                 ok = 1;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
                 ok = 0;
             }
-            g_wSnap[i] = ok ? v : 0;
+            snap[i] = ok ? v : 0;
         }
-        g_wSnapOk = 1;
-        QLog("WDIFF", -1, "snapshot");
+        *okFlag = 1;
+        wsprintfA(b, "obj=%08X snapshot", (unsigned)obj);
+        QLog(tag, -1, b);
         return;
     }
     for (i = 0; i < WSNAP_N && k < 24; i++) {
         volatile int ok = 0;
         DWORD v = 0;
         __try {
-            v = *(DWORD *)((BYTE *)g_win + i * 4);
+            v = *(DWORD *)((BYTE *)obj + i * 4);
             ok = 1;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             ok = 0;
         }
         if (!ok) break;
-        if (v == g_wSnap[i]) continue;
-        wsprintfA(b, "off=%X old=%X new=%X", i * 4, g_wSnap[i], v);
-        QLog("WDIFF", (int)(v - g_wSnap[i]), b);
-        g_wSnap[i] = v;
+        if (v == snap[i]) continue;
+        wsprintfA(b, "off=%X old=%X new=%X", i * 4, snap[i], v);
+        QLog(tag, (int)(v - snap[i]), b);
+        snap[i] = v;
         k++;
     }
+}
+
+/* 记录号候选：文本合成对象 +0x194。实测它是"当前这条脚本记录"的编号
+   （每吐一行 +1，跳过的行会有 +2），11025、11026 … 这样走。
+   每行都记一次，方便事后逐行对答案，也方便两次开同一场景比对是否稳定。 */
+static int RecId(void)
+{
+    int v = -1;
+    if (!g_cmpSelf || !PlausiblePtr((void *)g_cmpSelf)) return -1;
+    __try {
+        v = *(int *)((BYTE *)g_cmpSelf + 0x194);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        v = -1;
+    }
+    return v;
+}
+
+/* 每行把两个候选对象里那几个可疑字段都记一次：
+     w = 窗口对象（布局函数抓到的） +0x190 / +0x194 / +0x20C
+     s = 文本合成的 this            +0x190 / +0x194 / +0x198
+   哪一个是"当前第几条记录"，看日志里哪个每行 +1 就知道了。 */
+static void RecVals(void)
+{
+    DWORD w0 = 0, w1 = 0, w2 = 0, s0 = 0, s1 = 0, s2 = 0;
+    char b[128];
+
+    if (g_win && PlausiblePtr((void *)g_win)) {
+        __try {
+            w0 = *(DWORD *)((BYTE *)g_win + 0x190);
+            w1 = *(DWORD *)((BYTE *)g_win + 0x194);
+            w2 = *(DWORD *)((BYTE *)g_win + 0x20C);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            w0 = w1 = w2 = 0;
+        }
+    }
+    if (g_cmpSelf && PlausiblePtr((void *)g_cmpSelf)) {
+        __try {
+            s0 = *(DWORD *)((BYTE *)g_cmpSelf + 0x190);
+            s1 = *(DWORD *)((BYTE *)g_cmpSelf + 0x194);
+            s2 = *(DWORD *)((BYTE *)g_cmpSelf + 0x198);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            s0 = s1 = s2 = 0;
+        }
+    }
+    wsprintfA(b, "w=%X,%X,%X s=%X,%X,%X wobj=%X sobj=%X",
+              w0, w1, w2, s0, s1, s2,
+              (unsigned)g_win, (unsigned)g_cmpSelf);
+    QLog("RECV", 0, b);
+}
+
+static void WinDiff(void)
+{
+    RecVals();
+    DiffObj(g_win, g_wSnap, &g_wSnapOk, "WDIFF");
+    DiffObj(g_cmpSelf, g_sSnap, &g_sSnapOk, "SDIFF");
 }
 
 __declspec(naked) void JV_HookMsgWin(void)

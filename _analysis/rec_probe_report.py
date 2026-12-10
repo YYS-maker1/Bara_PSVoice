@@ -53,7 +53,7 @@ def parse(path):
             cur = dict(text=rest, ms=int(m.group("ms")), diffs=[], slot1024=None,
                        slot128=None, recmat=None)
             lines.append(cur)
-        elif kind == "WDIFF" and cur is not None:
+        elif kind in ("WDIFF", "SDIFF") and cur is not None:
             mm = WDIFF_KV.search(rest)
             if mm:
                 cur["diffs"].append((int(mm.group(1), 16),
