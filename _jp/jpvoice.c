@@ -1383,11 +1383,30 @@ static char g_acc[ACCN][256];
 static int  g_recLastChap;
 static int  g_recHit, g_recHitPlayed;
 static int  g_recPlayNow;                 /* 这次的命中是"新的一条记录" → 该播 */
+static int  g_recBurstSuppress;           /* 整屏重刷（履历/追憶）：只认不播、不动游标 */
 static int  g_playedChap = -1, g_playedRec = -1;   /* 上一次真的播过的记录 */
 static int  g_lastHitChap, g_lastHitRec;  /* 最近一次认得的那条（重复 compose 用） */
 static char g_recId[9];
 static int  g_recChap, g_recRec;
 static int  g_accN;
+
+/* 这个"全文键"是不是最近认出的那几条记录自己的全文？
+   （= 拼起来的文本就是那条记录，只是被引擎折成了两屏） */
+static int RecIsLastFull(unsigned h, int *chap, int *rec)
+{
+    int i;
+
+    if (!h) return 0;
+    for (i = 0; i < g_lastRecN; i++) {
+        if (g_lastRecVal[i] < 0) continue;
+        if (RecKeyExists(h, g_lastRecChap[i], g_lastRecVal[i], OFF_FULL)) {
+            *chap = g_lastRecChap[i];
+            *rec = g_lastRecVal[i];
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static void RecProbe(const char *src)
 {
@@ -1397,6 +1416,55 @@ static void RecProbe(const char *src)
     int k, j, chap = 0, rec = 0, n, hit = 0, prefer;
 
     if (!g_recsN || !src || !src[0]) return;
+    /* 履历 / 追憶 会把整屏旧台词一次性重新 compose 一遍。
+       那些行如果照样走匹配，就会把"本章最近条号"一路推到场景末尾（重放的
+       那一段全在游标后面 → 整段哑掉：0106 追憶 重放 3263 起一段全静音）。
+       所以这里自己做一次突发检测：正常推进时两次 compose 间隔是人的手速，
+       整屏重刷是 100ms 内十几条。突发期间**不播、也不动游标**，
+       并把游标退回突发开始前的状态。 */
+    {
+        static DWORD g_recT[8];
+        static int   g_recI, g_recBurst;
+        static int   g_snapChap[8], g_snapVal[8], g_snapN;
+        static DWORD g_snapValid;
+        DWORD now = GetTickCount();
+        int i, recent = 0;
+
+        for (i = 0; i < 8; i++)
+            if (g_recT[i] && (DWORD)(now - g_recT[i]) < 300) recent++;
+        g_recT[g_recI++ % 8] = now;
+        if (recent == 0) {
+            /* 安静的间隔 → 记一份游标快照，突发时退回这里 */
+            g_snapN = g_lastRecN;
+            for (i = 0; i < g_lastRecN && i < 8; i++) {
+                g_snapChap[i] = g_lastRecChap[i];
+                g_snapVal[i] = g_lastRecVal[i];
+            }
+            g_snapValid = now;
+        }
+        if (recent >= 4) {
+            if (!g_recBurst) {
+                int j2;
+                g_recBurst = 1;
+                if (g_snapValid) {
+                    g_lastRecN = g_snapN;
+                    for (j2 = 0; j2 < g_snapN && j2 < 8; j2++) {
+                        g_lastRecChap[j2] = g_snapChap[j2];
+                        g_lastRecVal[j2] = g_snapVal[j2];
+                    }
+                }
+                QLog("RECBURST", recent, src);
+            }
+        } else if (recent <= 2) {
+            g_recBurst = 0;
+        }
+        if (g_recBurst) {
+            /* 突发里也认（日志口径不变），但不播、不动游标 */
+            g_recBurstSuppress = 1;
+        } else {
+            g_recBurstSuppress = 0;
+        }
+    }
     /* 章偏好：认过一句就用那一章；一句都还没认过，就用 spt 打开时记下的章号。
        没有这一步，场景第一句只要是同章出现多次的句子，就会因为
        分不清是哪一章被放弃（0107 重放时第一句就撞上）。 */
@@ -1461,6 +1529,15 @@ static void RecProbe(const char *src)
             lstrcatA(buf, src);
         n = NormSeg(buf, (int)lstrlenA(buf), u8, (int)sizeof(u8), off, MAXTXTCHARS, NULL);
         if (n <= 0) continue;
+        /* k>=2：拼出来的如果正好是"刚才那条记录"自己的全文，说明这只是同一句
+           折行的后半截，不是新的一句。必须先判这个 —— 否则 RecPick 会越过
+           它去挑脚本里另一份同文本的拷贝（0106：「光伸が居た…」= 3265，
+           「気付いて片手を上げる。」拼成全文后却跳到重复块的 3292，
+           紧接着「やあ、メートヒェン」被带到 3364、「金子さん」被带到 208）。 */
+        if (k >= 2 && RecIsLastFull(Fnv1a(u8, off[n]), &chap, &rec)) {
+            hit = 2;
+            break;
+        }
         if (RecFindFull(Fnv1a(u8, off[n]), prefer, g_chapterHint, &chap, &rec)) {
             hit = 1;
             break;
@@ -1476,7 +1553,25 @@ static void RecProbe(const char *src)
         char b[112];
         wsprintfA(b, "chap=%d rec=%d vid=%s k=%d",
                   chap, rec, vid ? vid : "-", k < 1 ? 1 : k > ACCN ? ACCN : k);
-        QLog("REC2", rec, b);
+        QLog(g_recBurstSuppress ? "REC2B" : "REC2", rec, b);
+        if (g_recBurstSuppress) {
+            /* 整屏重刷：认出哪条都只记日志，不播、不动游标 */
+            g_recHit = 1;
+            g_recPlayNow = 0;
+            g_lastHitChap = 0;
+            goto accpush;
+        }
+        /* hit==2：拼起来的文本 == 刚才那条记录的全文，就是同一句折行的后半屏。
+           认领一下（别让文本匹配再去乱配），但不重播、不动游标。 */
+        if (hit == 2) {
+            g_recHit = 1;
+            g_recPlayNow = 0;
+            g_lastHitChap = chap;
+            g_lastHitRec = rec;
+            g_recLastChap = chap;
+            QLog("RECCONT", rec, b);
+            goto accpush;
+        }
         g_lastHitChap = chap;
         g_lastHitRec = rec;
         g_recLastChap = chap;
@@ -1502,6 +1597,7 @@ static void RecProbe(const char *src)
         g_lastHitChap = 0;
     }
 
+accpush:
     lstrcpynA(g_acc[g_accN % ACCN], src, (int)sizeof(g_acc[0]));
     g_accN++;
 }
