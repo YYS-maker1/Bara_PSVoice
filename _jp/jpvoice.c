@@ -581,6 +581,283 @@ __declspec(naked) void JV_HookPC(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 记录号探针：把引擎手里的"原始台词"抓出来                            */
+/*                                                                     */
+/* 第一步实测的结论：TextOutA 拿到的是**合成之后的静态宽字符缓冲**     */
+/* （RVA 0x2080D0，永远同一个地址），从它身上读不到"第几条记录"。      */
+/*                                                                     */
+/* 再往上一层就是文本合成函数 RVA 0x17420：它的第 5 个参数是"这一行   */
+/* 要画的原始台词"（cp932，带 # 转义、带《◆名》这类占位）。那段文字    */
+/* 放在一个**每格 128 字节的行表**里（窗口对象 +0x938 → [T] → +8 是     */
+/* 格数、+0xC 是数据基址），于是                                       */
+/*       格号 = (src - 数据基址) / 128                                 */
+/* 是一个不随进程/加载地址变化的小整数，正好拿来当"脚本记录号"的候选。 */
+/*                                                                     */
+/* 两个钩子都只"记一笔就跳回原函数"（pushad → 记 → popad → jmp 到      */
+/* trampoline），寄存器、栈、返回值一概不动。ini: recprobe=1 才装。     */
+/* ------------------------------------------------------------------ */
+
+#define RVA_MSGWIN   0x487A0     /* 消息窗口每帧布局：ecx = 窗口对象 */
+#define RVA_COMPOSE  0x17420     /* 文本合成：arg5 = 原始台词指针 */
+static const BYTE sigREGWIN[9]  = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, 0x3C };
+static const BYTE sigRECCMP[12] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x81, 0xEC, 0x74, 0x02, 0x00, 0x00 };
+
+static void *g_tgREGWIN, *g_trREGWIN, *g_tgRECCMP, *g_trRECCMP;
+static DWORD_PTR g_tblT, g_tblH, g_tblData;   /* 行表：对象 / 头 / 数据基址 */
+static DWORD_PTR g_win;                       /* 最近一次进布局函数的窗口对象 */
+static int   g_tblCount;
+static int   g_lastWinPos = -1;
+static int   g_lastCmpSrc;
+static DWORD g_lastCmpTick;
+
+#define CMPHIST 8
+static struct { unsigned src; DWORD t; } g_cmpH[CMPHIST];
+static int g_cmpI;
+
+static int CmpRecent(unsigned src, DWORD now)
+{
+    int i;
+    for (i = 0; i < CMPHIST; i++)
+        if (g_cmpH[i].src == src && (DWORD)(now - g_cmpH[i].t) < 5000) return 1;
+    return 0;
+}
+
+/* 消息窗口每帧进来一次：把行表的基址/格数记下来，再记一下"当前翻到第几格" */
+static void __cdecl JV_OnMsgWin(void *win)
+{
+    DWORD_PTR T = 0, H = 0, data = 0;
+    int count = 0, pos = 0;
+    volatile int ok = 0;
+
+    if (!win || !PlausiblePtr(win)) return;
+    __try {
+        T = *(DWORD_PTR *)((BYTE *)win + 0x938);
+        pos = *(int *)((BYTE *)win + 0x20C);
+        H = T ? *(DWORD_PTR *)T : 0;
+        if (H && PlausiblePtr((void *)H)) {
+            count = *(int *)(H + 8);
+            data = *(DWORD_PTR *)(H + 0xC);
+        }
+        ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    if (!ok) return;
+    g_win = (DWORD_PTR)win;
+
+    if (T != g_tblT || H != g_tblH) {
+        char b[96];
+        g_tblT = T; g_tblH = H; g_tblCount = count; g_tblData = data;
+        wsprintfA(b, "t=%08X h=%08X count=%d data=%08X",
+                  (unsigned)T, (unsigned)H, count, (unsigned)data);
+        QLog("RECTBL", 0, b);
+    }
+    if (pos != g_lastWinPos) {
+        char b[64];
+        g_lastWinPos = pos;
+        wsprintfA(b, "w=%08X", (unsigned)(DWORD_PTR)win);
+        QLog("RECPOS", pos, b);
+    }
+}
+
+/* 文本合成：arg5 = 原始台词。记指针、与上一行的差、算出来的格号、4 个整数参数 */
+static void Cp932ToUtf8(const char *s, int len, char *out, int cap);   /* 在下面定义 */
+
+/* 对白用的不是那张 128 字节的表：进 compose 之前引擎先把文本拷进 1024 字节的
+   缓冲（实测 0x4827C558 / C958 / CD58，彼此差 1024），指针本身不再带记录信息。
+   但那张 128 字节的行表还在内存里（base=0x47D90048 count=3668），
+   而 1024 缓冲里的内容就是表里某一格的**逐字节拷贝**。
+   所以在表里找一遍同样的字符串，就能反推出格号（记录号）。
+   同一句在剧本里出现多次时会命中多格，这里把前三个都记下来。 */
+static void MatchTable(unsigned src)
+{
+    int i, n = 0, a = -1, b = -1, c = -1;
+    const char *sp = (const char *)src;
+    volatile int ok = 0;
+    char m[96];
+
+    if (!g_tblData || g_tblCount <= 0) return;
+    __try {
+        for (i = 0; i < g_tblCount; i++) {
+            const char *e = (const char *)(g_tblData + (DWORD_PTR)i * 128);
+            if (!e[0]) continue;
+            if (lstrcmpA(e, sp) == 0) {
+                if (a < 0) a = i;
+                else if (b < 0) b = i;
+                else if (c < 0) c = i;
+                n++;
+            }
+        }
+        ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    if (!ok) return;
+    wsprintfA(m, "n=%d a=%d b=%d c=%d src=%08X", n, a, b, c, src);
+    QLog("RECMAT", a, m);
+}
+
+/* 备用线索：在窗口对象里扫指针，找 (src - 指针) 能被 128 / 1024 整除的基址候选 */
+static void ScanBase(unsigned src, DWORD_PTR obj, const char *tag)
+{
+    static unsigned scanned[24];
+    static int nScanned;
+    int i, k = 0;
+    char b[120];
+
+    for (i = 0; i < 24; i++)
+        if (scanned[i] == src) return;      /* 每个 src 只扫一次 */
+    scanned[nScanned++ % 24] = src;
+
+    if (!obj || !PlausiblePtr((void *)obj)) return;
+    for (i = 0; i < 0x400 && k < 6; i++) {
+        DWORD_PTR v = 0;
+        volatile int ok = 0;
+        __try {
+            v = *(DWORD_PTR *)((BYTE *)obj + i * 4);
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (!ok) break;
+        if (!PlausiblePtr((void *)v)) continue;
+        if (v > src) continue;
+        {
+            DWORD_PTR d = (DWORD_PTR)src - v;
+            if (d == 0 || d >= 0x400000) continue;
+            if ((d & 0x7F) != 0) continue;
+            wsprintfA(b, "off=%03X base=%08X d=%d slot128=%d slot1024=%d",
+                      i * 4, (unsigned)v, (int)d, (int)(d >> 7),
+                      (d & 0x3FF) ? -1 : (int)(d >> 10));
+            k++;
+            QLog("RECBASE", (int)(d & 0x3FF), b);
+        }
+    }
+}
+
+static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
+                                 int a3, int a4, unsigned ret)
+{
+    char b[120], txt[72];
+    int slot = -1;
+    DWORD now = GetTickCount();
+
+    if (!src || !PlausiblePtr((void *)src)) return;
+    if (CmpRecent(src, now)) return;      /* 同一条每帧都会重合成，去重 */
+    g_cmpH[g_cmpI % CMPHIST].src = src;
+    g_cmpH[g_cmpI % CMPHIST].t = now;
+    g_cmpI++;
+
+    if (g_tblData && src >= g_tblData) {
+        DWORD_PTR d = (DWORD_PTR)src - g_tblData;
+        if ((d & 0x7F) == 0 && (int)(d >> 7) < g_tblCount) slot = (int)(d >> 7);
+    }
+
+    wsprintfA(b, "src=%08X d=%d ret=%X a1=%d a2=%d a3=%d a4=%d self=%08X",
+              src, (int)(src - (unsigned)g_lastCmpSrc), ret, a1, a2, a3, a4,
+              (unsigned)(DWORD_PTR)self);
+    QLog("COMPOSE", slot, b);
+    g_lastCmpSrc = (int)src;
+    g_lastCmpTick = now;
+
+    SafeCopy(txt, (const char *)src, (int)sizeof(txt), (int)sizeof(txt));
+    if (txt[0]) {
+        char u8[80];
+        Cp932ToUtf8(txt, (int)lstrlenA(txt), u8, (int)sizeof(u8));
+        QLog("CMPTXT", slot, u8);
+    }
+
+    if (slot < 0) {
+        char tag[8];
+        MatchTable(src);                    /* 在 128 字节行表里按原文找格号 */
+        wsprintfA(tag, "w%08X", src);       /* 每个 src 只扫一次 */
+        ScanBase(src, g_win, tag);
+    }
+}
+
+/* 窗口对象差分：每吐出一行就比一次，只记"变了的 dword"。
+   目的是找出"当前读到脚本第几条"的游标——它应该每行 +1。 */
+#define WSNAP_N 0x400
+static DWORD g_wSnap[WSNAP_N];
+static int   g_wSnapOk;
+
+static void WinDiff(void)
+{
+    int i, k = 0;
+    char b[96];
+
+    if (!g_win || !PlausiblePtr((void *)g_win)) return;
+    if (!g_wSnapOk) {
+        for (i = 0; i < WSNAP_N; i++) {
+            volatile int ok = 0;
+            DWORD v = 0;
+            __try {
+                v = *(DWORD *)((BYTE *)g_win + i * 4);
+                ok = 1;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                ok = 0;
+            }
+            g_wSnap[i] = ok ? v : 0;
+        }
+        g_wSnapOk = 1;
+        QLog("WDIFF", -1, "snapshot");
+        return;
+    }
+    for (i = 0; i < WSNAP_N && k < 24; i++) {
+        volatile int ok = 0;
+        DWORD v = 0;
+        __try {
+            v = *(DWORD *)((BYTE *)g_win + i * 4);
+            ok = 1;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = 0;
+        }
+        if (!ok) break;
+        if (v == g_wSnap[i]) continue;
+        wsprintfA(b, "off=%X old=%X new=%X", i * 4, g_wSnap[i], v);
+        QLog("WDIFF", (int)(v - g_wSnap[i]), b);
+        g_wSnap[i] = v;
+        k++;
+    }
+}
+
+__declspec(naked) void JV_HookMsgWin(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  ebp, esp
+        push dword ptr [ebp+24]           /* 保存下来的 ecx = 窗口对象 */
+        call JV_OnMsgWin
+        add  esp, 4
+        popad
+        popfd
+        jmp  dword ptr [g_trREGWIN]
+    }
+}
+
+__declspec(naked) void JV_HookCompose(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  ebp, esp
+        push dword ptr [ebp+36]           /* 返回地址 = 调用点 */
+        push dword ptr [ebp+52]           /* a4 */
+        push dword ptr [ebp+48]           /* a3 */
+        push dword ptr [ebp+44]           /* a2 */
+        push dword ptr [ebp+40]           /* a1 */
+        push dword ptr [ebp+56]           /* arg5 = 原始台词指针 */
+        push dword ptr [ebp+24]           /* 保存下来的 ecx = this */
+        call JV_OnCompose
+        add  esp, 28
+        popad
+        popfd
+        jmp  dword ptr [g_trRECCMP]
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* sequence substitution                                               */
 /* ------------------------------------------------------------------ */
 
@@ -1271,6 +1548,8 @@ static int  g_hookPV = 1, g_hookLP = 1, g_hookPC = 1;
 /* 观察用的 VoiceCmd 钩子：默认关。它们对功能没有任何贡献，
    而且 0x30200 那个函数的前序指令刚好 9 字节，以前按 6 字节打补丁会切坏。 */
 static int  g_vcprobe = 0;
+/* 1 = 装"记录号"探针（消息窗口 0x487A0 + 文本合成 0x17420），只记日志 */
+static int  g_recProbe = 0;
 /* 1 = 每 2 秒把声音设置对象打一行出来（找字段用；平时关） */
 static int  g_cfgWatch = 0;
 /* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停 */
@@ -2547,6 +2826,7 @@ static void EmitFrame(void)
             if (seen) continue;
             if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
             QLog("LINE", L, cur[i]);
+            if (g_recProbe) WinDiff();
             /* 和上面那条 LINE 并排：引擎自己给这一行用的字符串在哪儿。
                p/e = 首字/末字的 TextOutA 指针，cb = 首字那次调用的字节数，
                d = 与上一条 TXTPTR 的差。只看不判，匹配器完全不读它。 */
@@ -3095,6 +3375,7 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "hooklp"))     g_hookLP = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "hookpc"))     g_hookPC = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vcprobe"))    g_vcprobe = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "recprobe"))   g_recProbe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -4156,6 +4437,27 @@ static void InstallHooks(void)
         } else {
             QLog("MISMATCH", RVA_VOICECMD, "VoiceCmd");
         }
+    }
+
+    /* 记录号探针：都按 6 字节打补丁（两个前序的前 6 字节正好是指令边界） */
+    if (g_recProbe) {
+        g_tgREGWIN = base + RVA_MSGWIN;
+        if (RVA_MSGWIN + 16 < img && SameBytes(g_tgREGWIN, sigREGWIN, 9)) {
+            g_trREGWIN = MakeTramp(g_tgREGWIN, 6);
+            if (g_trREGWIN &&
+                PatchEntryN(g_tgREGWIN, (void *)JV_HookMsgWin, sigREGWIN, 9, 6)) mask |= 32;
+        } else {
+            QLog("MISMATCH", RVA_MSGWIN, "MsgWin");
+        }
+        g_tgRECCMP = base + RVA_COMPOSE;
+        if (RVA_COMPOSE + 16 < img && SameBytes(g_tgRECCMP, sigRECCMP, 12)) {
+            g_trRECCMP = MakeTramp(g_tgRECCMP, 6);
+            if (g_trRECCMP &&
+                PatchEntryN(g_tgRECCMP, (void *)JV_HookCompose, sigRECCMP, 12, 6)) mask |= 64;
+        } else {
+            QLog("MISMATCH", RVA_COMPOSE, "Compose");
+        }
+        QLog("RECPROBE", (mask >> 5) & 3, "win/compose hooks (0=none,1=win,3=both)");
     }
 
     g_installed = mask;
