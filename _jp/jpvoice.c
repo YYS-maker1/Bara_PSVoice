@@ -898,6 +898,103 @@ static void WinDiff(void)
 static const BYTE sigVM[9] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x20, 0x04, 0x00, 0x00 };
 static void  *g_tgVM, *g_trVM;
 static DWORD_PTR g_vm;
+static int   g_curIp = -1;                   /* 最近一行的脚本 IP */
+
+/* ---- (章, IP) → 语音 的查表（JPVoice.ipmap）----------------------------
+   格式： chapter<TAB>ip<TAB>voice_id（# 开头是注释）
+   只用来看：命中就打一条 IPLOOK，不参与播放决策。等日志核对无误了再让它上。 */
+typedef struct { int chap, ip; char id[9]; } IPENT;
+static IPENT *g_ipMap;
+static int    g_ipMapN;
+static int    g_ipVoice = 0;                 /* ini ipvoice=1 才做查表观察 */
+static char   g_ipMapPath[MAX_PATH];
+
+static int IpCmp(const void *a, const void *b)
+{
+    const IPENT *x = (const IPENT *)a, *y = (const IPENT *)b;
+    if (x->chap != y->chap) return x->chap - y->chap;
+    return x->ip - y->ip;
+}
+
+static void LoadIpMap(void)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf, *p;
+
+    if (!g_ipVoice) return;
+    h = CreateFileA(g_ipMapPath, GENERIC_READ, FILE_SHARE_READ, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        QLog("IPMAP", 0, "no file");
+        return;
+    }
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > (4u << 20)) {
+        CloseHandle(h);
+        return;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    if (!buf) { CloseHandle(h); return; }
+    ReadFile(h, buf, size, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+
+    g_ipMap = (IPENT *)HeapAlloc(GetProcessHeap(), 0,
+                                 sizeof(IPENT) * (got / 8 + 16));
+    if (!g_ipMap) { HeapFree(GetProcessHeap(), 0, buf); return; }
+
+    p = buf;
+    while (p && *p) {
+        char *nl = p;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        if (*nl) { *nl = 0; nl++; }
+        if (*p && *p != '#') {
+            char *t1 = p, *t2, *t3;
+            t2 = t1;
+            while (*t2 && *t2 != '\t') t2++;
+            if (*t2 == '\t') {
+                *t2++ = 0;
+                t3 = t2;
+                while (*t3 && *t3 != '\t') t3++;
+                if (*t3 == '\t') {
+                    *t3++ = 0;
+                    if (g_ipMapN < (int)(got / 8 + 8) && t3[0]) {
+                        g_ipMap[g_ipMapN].chap = (int)strtol(t1, NULL, 10);
+                        g_ipMap[g_ipMapN].ip = (int)strtol(t2, NULL, 10);
+                        SafeCopy(g_ipMap[g_ipMapN].id, t3, ID_MAX, ID_MAX);
+                        g_ipMapN++;
+                    }
+                }
+            }
+        }
+        p = nl;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    if (g_ipMapN > 1) qsort(g_ipMap, (size_t)g_ipMapN, sizeof(IPENT), IpCmp);
+    {
+        char b[64];
+        wsprintfA(b, "entries=%d", g_ipMapN);
+        QLog("IPMAP", g_ipMapN, b);
+    }
+}
+
+/* 查表；命中返回语音 ID，否则 NULL */
+static const char *LookupIp(int chap, int ip)
+{
+    int lo = 0, hi;
+    if (!g_ipMapN || chap <= 0 || ip < 0) return NULL;
+    hi = g_ipMapN - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (g_ipMap[mid].chap == chap && g_ipMap[mid].ip == ip)
+            return g_ipMap[mid].id;
+        if (g_ipMap[mid].chap < chap ||
+            (g_ipMap[mid].chap == chap && g_ipMap[mid].ip < ip)) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return NULL;
+}
 
 static void __cdecl JV_OnVM(void *vm)
 {
@@ -924,6 +1021,7 @@ static void VmState(void)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return;
     }
+    g_curIp = (int)ip;
     /* 引擎取文本是 [操作数 + [vm+0x918]] 当下标，所以 idx 才是"第几条" */
     wsprintfA(b, "op=%X sub=%X arg=%X idx=%X base=%X tbl=%X",
               d1, d2, d3, d3 + base, base, (unsigned)tbl);
@@ -2953,7 +3051,19 @@ static void EmitFrame(void)
             if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
             QLog("LINE", L, cur[i]);
             if (g_recProbe) WinDiff();
-            if (g_vmHook) VmState();
+            if (g_vmHook) {
+                VmState();
+                if (g_ipVoice && g_curIp >= 0) {
+                    const char *mid = LookupIp(g_chapterHint, g_curIp);
+                    if (mid) {
+                        QLog("IPLOOK", 1, mid);
+                    } else {
+                        char ib[64];
+                        wsprintfA(ib, "ch=%d ip=%d", g_chapterHint, g_curIp);
+                        QLog("IPLOOK", 0, ib);
+                    }
+                }
+            }
             /* 和上面那条 LINE 并排：引擎自己给这一行用的字符串在哪儿。
                p/e = 首字/末字的 TextOutA 指针，cb = 首字那次调用的字节数，
                d = 与上一条 TXTPTR 的差。只看不判，匹配器完全不读它。 */
@@ -3504,6 +3614,9 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "vcprobe"))    g_vcprobe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "recprobe"))   g_recProbe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vmhook"))     g_vmHook = (int)strtol(val, NULL, 0);
+    /* (章, IP) 查表观察：ipvoice=1 时读 ipmap= 指定的文件（默认 JPVoice.ipmap） */
+    else if (TrimCmp(key, "ipvoice"))    g_ipVoice = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "ipmap"))      SafeCopy(g_ipMapPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -3539,6 +3652,8 @@ static void ReadConfig(void)
     ResolveRel(g_idxPath, MAX_PATH);
     ResolveRel(g_voiceDir, MAX_PATH);
     ResolveRel(g_pakPath, MAX_PATH);
+    if (!g_ipMapPath[0]) lstrcpynA(g_ipMapPath, "JPVoice.ipmap", MAX_PATH);
+    ResolveRel(g_ipMapPath, MAX_PATH);
 
     /* 履历探针：整局都不发声，只把每行怎么画的记下来 */
     if (g_blProbe) g_forcedDry = 1;
@@ -4658,6 +4773,7 @@ static void InitOnce(void)
         QLog("STEP", 3, "loadpak");
         FlushLog();
         LoadPak();
+        LoadIpMap();
         QLog("STEP", 4, "done");
         FlushLog();
         {
