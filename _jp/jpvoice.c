@@ -926,6 +926,7 @@ static int IpCmp(const void *a, const void *b)
    命中就拿到条号；再用 (章,条号) 到 recvoice 里查语音。
    只观察：recplay=1 才让结果参与播放，默认 0 只打 REC2 日志。 */
 #define RECS_MAX 200000
+#define PREFIXCHARS 16
 typedef struct { unsigned h; int chap, rec; } RECENT2;
 static RECENT2 *g_recs;
 static int g_recsN;
@@ -974,6 +975,51 @@ static unsigned NormHash(const char *cp932, int len)
         }
     }
     return k ? Fnv1a(out, k) : 0;
+}
+
+/* 只算前 maxChars 个字符的 FNV（折行片段用前缀匹配时用） */
+static unsigned HashChars(const unsigned char *p, int n, int maxChars)
+{
+    int i = 0, c = 0;
+    while (i < n && c < maxChars) {
+        int adv = 1;
+        if (p[i] >= 0xF0) adv = 4;
+        else if (p[i] >= 0xE0) adv = 3;
+        else if (p[i] >= 0xC0) adv = 2;
+        i += adv;
+        c++;
+    }
+    if (i > n) i = n;
+    return i ? Fnv1a(p, i) : 0;
+}
+
+/* cp932 原文 → 归一化后取前 maxChars 个字符的哈希 */
+static unsigned NormHashPrefix(const char *cp932, int len, int maxChars)
+{
+    WCHAR w[512];
+    int n, i, k = 0;
+    unsigned char out[1024];
+
+    if (len <= 0) len = (int)lstrlenA(cp932);
+    if (len > 400) len = 400;
+    n = MultiByteToWideChar(932, 0, cp932, len, w, 512);
+    if (n <= 0) return 0;
+    for (i = 0; i < n && k < (int)sizeof(out) - 4; i++) {
+        WCHAR c = w[i];
+        if (c == 0x20 || c == 0x09 || c == 0x0D || c == 0x0A || c == 0x3000 ||
+            c == 0x2026 || c == 0x2015 || c == 0x2014 || c == 0x2010 || c == 0xFF0D)
+            continue;
+        if (c < 0x80) out[k++] = (unsigned char)c;
+        else if (c < 0x800) {
+            out[k++] = (unsigned char)(0xC0 | (c >> 6));
+            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
+        } else {
+            out[k++] = (unsigned char)(0xE0 | (c >> 12));
+            out[k++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
+            out[k++] = (unsigned char)(0x80 | (c & 0x3F));
+        }
+    }
+    return k ? HashChars(out, k, maxChars) : 0;
 }
 
 static int RecHashCmp(const void *a, const void *b)
@@ -1028,6 +1074,18 @@ static void LoadRecs(void)
                         g_recs[g_recsN].chap = (int)strtol(t1, NULL, 10);
                         g_recs[g_recsN].rec = (int)strtol(t2, NULL, 10);
                         g_recsN++;
+                        /* 再存一路"前 PREFIXCHARS 个字"的前缀键：
+                           引擎按 24 字折行，片段常常只是整条的前半段 */
+                        {
+                            unsigned hp = HashChars((const unsigned char *)t3,
+                                                    (int)lstrlenA(t3), PREFIXCHARS);
+                            if (hp && g_recsN < RECS_MAX) {
+                                g_recs[g_recsN].h = hp;
+                                g_recs[g_recsN].chap = g_recs[g_recsN - 1].chap;
+                                g_recs[g_recsN].rec = g_recs[g_recsN - 1].rec;
+                                g_recsN++;
+                            }
+                        }
                     }
                 }
             }
@@ -1192,6 +1250,15 @@ static void RecProbe(const char *src)
                       &chap, &rec)) {
             hit = 1;
             break;
+        }
+        /* 二档：整条没对上就按"前 PREFIXCHARS 个字"找 —— 引擎 24 字折行，
+           片段往往只是整条的前半段 */
+        if (lstrlenA(buf) >= PREFIXCHARS * 2) {
+            if (LookupRec(NormHashPrefix(buf, (int)lstrlenA(buf), PREFIXCHARS),
+                          g_recLastChap, &chap, &rec)) {
+                hit = 1;
+                break;
+            }
         }
     }
 
