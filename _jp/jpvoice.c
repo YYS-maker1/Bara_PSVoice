@@ -1568,7 +1568,7 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
                recording's 「何か用？」), so the tail is what still agrees.
                Anchoring to the end keeps this from matching a random fragment. */
             if (!wild && e->file != g_curFile) continue;
-            if (!wild && g_curRec >= 0 && g_missStreak < 3 && e->rec < g_curRec - 40)
+            if (!wild && g_curRec >= 0 && e->rec < g_curRec - 40)
                 continue;
             if (e->klen < clen) continue;
             if (memcmp(e->key + e->klen - clen, cand, (size_t)clen) != 0) continue;
@@ -1586,7 +1586,7 @@ static int ScanCand(const char *cand, int clen, int mode, int ahead, int exact,
                a far earlier record with the same word is exactly the "voice from
                another scene" symptom (「なるほど」 matching rec 1033 mid-scene).
                A real save-load resets the cursor through the .spt hook. */
-            if (mode == 2 && !wild && g_curRec >= 0 && g_missStreak < 3 &&
+            if (mode == 2 && !wild && g_curRec >= 0 &&
                 e->rec < g_curRec - 40)
                 continue;
         }
