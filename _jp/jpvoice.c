@@ -1214,6 +1214,14 @@ static void SetLastRec(int chap, int rec)
     }
 }
 
+/* 重新进一个场景 = 故事位置回到开头：把这一章的"最近条号"清掉 */
+static void ClearLastRec(int chap)
+{
+    int i;
+    for (i = 0; i < g_lastRecN; i++)
+        if (g_lastRecChap[i] == chap) { g_lastRecVal[i] = -1; return; }
+}
+
 /* 在 h 的等值区间 [lo2,hi2] 里按 (chap,rec,off) 精确找 —— 区间一般只有几条 */
 static int RecRangeOf(unsigned h, int *lo2, int *hi2)
 {
@@ -3980,6 +3988,15 @@ static void __cdecl JV_OnScript(int chapter)
         g_dryAccLen = 0;
         g_dryAcc[0] = 0;
     }
+    /* 打开 spt = 进了一个场景，故事位置从头开始。
+       不只看"章变了没"：活动写真里重放同一个场景时章号不变，
+       但条号必须回到开头 —— 否则"只能往前走"的约束会把这一场
+       所有更早的记录全拒掉（0107 第 2903 行就是这么没的）。 */
+    g_curFile = chapter;
+    g_curRec = -1;
+    ClearLastRec(chapter);
+    g_dryAccLen = 0;
+    g_dryAcc[0] = 0;
     QLog("CHAP", chapter, "");
     if (g_verbose) {
         char st[128];
