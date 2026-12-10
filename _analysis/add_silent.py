@@ -82,9 +82,12 @@ def build_silent(by_ch, recs):
             if spk:
                 keys.add(spk + text)
             if num:
-                for k in keys:
-                    if (chn, k) in recs:
-                        anchor = recs[(chn, k)]
+                # 用问卷自带的 ps_rec 当位置锚：它和 map 的 rec 同源（同一列 ps.rec），
+                # 而且就是"这一行前一行的位置"。保持单调，避免被同名条目拖回去。
+                if rec.isdigit():
+                    r = int(rec)
+                    if anchor is None or r > anchor:
+                        anchor = r
                 continue
             if not text or anchor is None:
                 continue
