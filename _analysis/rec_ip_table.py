@@ -22,6 +22,20 @@ DROP = set("\u2026\u2015\u2014\u2010\uff0d")          # … ― — ‐ －
 SPACE = set(" \t\r\n\u3000")
 
 
+_END_CACHE = {}
+
+
+def spt_end(chapter):
+    """章号 → 脚本 end（= spt 文件长度/4）。游戏里 [vm+0x90C] 就是这个数，
+    比章号可靠：活动写真那条路不开 spt 文件、没有章号，但 end 照样有。"""
+    if chapter in _END_CACHE:
+        return _END_CACHE[chapter]
+    p = ROOT + r"\spt\%s.spt" % chapter
+    v = os.path.getsize(p) // 4 if os.path.exists(p) else 0
+    _END_CACHE[chapter] = v
+    return v
+
+
 def norm(s):
     out = []
     for ch in s:
@@ -151,20 +165,25 @@ def main():
         else:
             miss += 1
 
-    print("\n== (章, IP) → 剧本记录 ==")
+    print("\n== (脚本 end, IP) → 剧本记录 ==")
     for f_, ip, rec, pcno, vid, txt, nc in table:
         flag = "" if nc == 1 else ("  (同句 %d 处)" % nc)
-        print("  章%s ip=%-6d pc_no=%-5d rec=%-5d %-9s %s%s" % (
-            f_, ip, pcno, rec, vid, txt[:30], flag))
+        print("  章%s end=%-6d ip=%-6d pc_no=%-5d rec=%-5d %-9s %s%s" % (
+            f_, spt_end(f_), ip, pcno, rec, vid, txt[:30], flag))
     print("\n对上 %d 条（没对上 %d 条），涉及章：%s" % (
         len(table), miss, sorted({t[0] for t in table})))
 
     if table:
         with open(out, "w", encoding="utf-8", newline="\n") as f:
-            f.write("chapter\tip\tpc_no\tps_rec\tvoice_id\ttext\n")
+            f.write("# JPVoice.ipmap —— (脚本 end, 脚本 IP) → 语音 ID\n")
+            f.write("# end = [vm+0x90C] = spt 文件长度/4（0405.spt=75857）\n")
+            f.write("# end\tip\tvoice_id\tpc_no\tps_rec\ttext（前 3 列就是 JPVoice.ipmap 的格式）\n")
             for f_, ip, rec, pcno, vid, txt, nc in table:
-                f.write("%s\t%d\t%d\t%d\t%s\t%s\n" % (f_, ip, pcno, rec, vid, txt))
-        print("写出 %s" % out)
+                if not vid or vid == "-":
+                    continue
+                f.write("%d\t%d\t%s\t%d\t%d\t%s\n" % (
+                    spt_end(f_), ip, vid, pcno, rec, txt))
+        print("写出 %s（只写有语音 ID 的行）" % out)
     return 0
 
 

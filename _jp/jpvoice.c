@@ -899,11 +899,12 @@ static const BYTE sigVM[9] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x20, 0x04, 0x00, 0
 static void  *g_tgVM, *g_trVM;
 static DWORD_PTR g_vm;
 static int   g_curIp = -1;                   /* 最近一行的脚本 IP */
+static int   g_curEnd = -1;                  /* [vm+0x90C]：脚本长度/4 = 哪一份 spt */
 
 /* ---- (章, IP) → 语音 的查表（JPVoice.ipmap）----------------------------
    格式： chapter<TAB>ip<TAB>voice_id（# 开头是注释）
    只用来看：命中就打一条 IPLOOK，不参与播放决策。等日志核对无误了再让它上。 */
-typedef struct { int chap, ip; char id[9]; } IPENT;
+typedef struct { int end, ip; char id[9]; } IPENT;   /* end = 脚本长度/4，等于"哪一份 spt" */
 static IPENT *g_ipMap;
 static int    g_ipMapN;
 static int    g_ipVoice = 0;                 /* ini ipvoice=1 才做查表观察 */
@@ -912,7 +913,7 @@ static char   g_ipMapPath[MAX_PATH];
 static int IpCmp(const void *a, const void *b)
 {
     const IPENT *x = (const IPENT *)a, *y = (const IPENT *)b;
-    if (x->chap != y->chap) return x->chap - y->chap;
+    if (x->end != y->end) return x->end - y->end;
     return x->ip - y->ip;
 }
 
@@ -960,7 +961,7 @@ static void LoadIpMap(void)
                 if (*t3 == '\t') {
                     *t3++ = 0;
                     if (g_ipMapN < (int)(got / 8 + 8) && t3[0]) {
-                        g_ipMap[g_ipMapN].chap = (int)strtol(t1, NULL, 10);
+                        g_ipMap[g_ipMapN].end = (int)strtol(t1, NULL, 10);
                         g_ipMap[g_ipMapN].ip = (int)strtol(t2, NULL, 10);
                         SafeCopy(g_ipMap[g_ipMapN].id, t3, ID_MAX, ID_MAX);
                         g_ipMapN++;
@@ -980,17 +981,17 @@ static void LoadIpMap(void)
 }
 
 /* 查表；命中返回语音 ID，否则 NULL */
-static const char *LookupIp(int chap, int ip)
+static const char *LookupIp(int end, int ip)
 {
     int lo = 0, hi;
-    if (!g_ipMapN || chap <= 0 || ip < 0) return NULL;
+    if (!g_ipMapN || end <= 0 || ip < 0) return NULL;
     hi = g_ipMapN - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
-        if (g_ipMap[mid].chap == chap && g_ipMap[mid].ip == ip)
+        if (g_ipMap[mid].end == end && g_ipMap[mid].ip == ip)
             return g_ipMap[mid].id;
-        if (g_ipMap[mid].chap < chap ||
-            (g_ipMap[mid].chap == chap && g_ipMap[mid].ip < ip)) lo = mid + 1;
+        if (g_ipMap[mid].end < end ||
+            (g_ipMap[mid].end == end && g_ipMap[mid].ip < ip)) lo = mid + 1;
         else hi = mid - 1;
     }
     return NULL;
@@ -1022,9 +1023,10 @@ static void VmState(void)
         return;
     }
     g_curIp = (int)ip;
+    g_curEnd = (int)*(DWORD *)((BYTE *)g_vm + 0x90C);
     /* 引擎取文本是 [操作数 + [vm+0x918]] 当下标，所以 idx 才是"第几条" */
-    wsprintfA(b, "op=%X sub=%X arg=%X idx=%X base=%X tbl=%X",
-              d1, d2, d3, d3 + base, base, (unsigned)tbl);
+    wsprintfA(b, "op=%X sub=%X arg=%X idx=%X end=%X base=%X tbl=%X",
+              d1, d2, d3, d3 + base, *(DWORD *)((BYTE *)g_vm + 0x90C), base, (unsigned)tbl);
     QLog("VMIP", (int)ip, b);
 }
 
@@ -3054,12 +3056,12 @@ static void EmitFrame(void)
             if (g_vmHook) {
                 VmState();
                 if (g_ipVoice && g_curIp >= 0) {
-                    const char *mid = LookupIp(g_chapterHint, g_curIp);
+                    const char *mid = LookupIp(g_curEnd, g_curIp);
                     if (mid) {
                         QLog("IPLOOK", 1, mid);
                     } else {
                         char ib[64];
-                        wsprintfA(ib, "ch=%d ip=%d", g_chapterHint, g_curIp);
+                        wsprintfA(ib, "end=%d ip=%d", g_curEnd, g_curIp);
                         QLog("IPLOOK", 0, ib);
                     }
                 }
