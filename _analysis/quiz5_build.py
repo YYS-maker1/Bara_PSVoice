@@ -37,6 +37,7 @@ OLD_QUIZ = os.path.join(A, "quiz3")
 
 KANA = re.compile(r"[\u3041-\u309f\u30a0-\u30ff]")
 CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+PURE_PUNCT = set("「」『』（）()…―—－-〜~!！?？、。,.・:：♪☆★")
 
 _STRICT = qb.spt_records          # 旧（严格）解析，用来还原旧编号
 
@@ -151,20 +152,19 @@ def old_prefill(ch, units, data, names):
     return pre, from_old, len(amap), len(old_units), len(units)
 
 
+def is_pure(s):
+    """整句只有标点（「…………」「！！」这种）。"""
+    b = "".join(ch for ch in (s or "") if not ch.isspace())
+    return bool(b) and all(ch in PURE_PUNCT for ch in b)
+
+
 def chapter_units(ch, names):
     """新的 PC 单元列表。
 
-    规则：**旧问卷里有的行一律保留**（哪怕正文是「！！」这种纯标点，旧答案可能已经配过），
-    新多出来的行只保留"正文里有假名或汉字"的，纯标点的垃圾行不收。最后重新编号。
+    旧问卷里有的行**一条不少**；新多出来的行也全收 —— 包括「…………」「！！」
+    这种"只有标点"的句子（原版这类行大多是有录音的，不能丢）。最后重新编号。
     """
     units = qb.pc_units(ch, names)
-    old = old_units_of(ch, names)
-    amap = align_units(old, units)
-    keep = set(amap.values())
-    for i, u in enumerate(units):
-        if i in keep or _ok_text(u["text"]):
-            keep.add(i)
-    units = [units[i] for i in sorted(keep)]
     for i, u in enumerate(units):
         u["no"] = i
     return units
@@ -222,6 +222,14 @@ def main():
                                     "ps_recs": info["matched_recs"] or [],
                                     "window": info["window"] or (0, 0)})
         data = qf.build_chapter(ch, units, tab, scenes_meta, mapkeys)
+        # 「…………」「！！」这种整句只有标点的行，文本都一样，预填只能靠"位置猜"，
+        # 所以在页面上把它们标成低分（黄框），提醒逐条核对。
+        pre0 = data.get("pre") or {}
+        for u in units:
+            if is_pure(u["text"]):
+                v = pre0.get(str(u["no"]))
+                if v:
+                    v[1] = 0.5
         pre, n_old, n_align, n_oldu, n_newu = old_prefill(ch, units, data, names)
         data["pre"] = pre
         n_pre = len(pre)
