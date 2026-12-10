@@ -1102,7 +1102,7 @@ static int GlyphXCmp(const void *va, const void *vb)
    order by x and drop the outline copies.  The engine paints every glyph 8
    times (x and y offsets of 0/2/4), so a text line shows up as several almost
    identical bands with 8 copies of each character. */
-static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
+static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLines)
 {
     int count = 0, i = 0;
 
@@ -1130,7 +1130,10 @@ static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
             lastx = g[j].x;
         }
         i = end;
-        if (lstrlenA(lines[count]) > 0) count++;
+        if (lstrlenA(lines[count]) > 0) {
+            if (ys) ys[count] = y0;   /* 这一行画在哪条基线上（日志 LP 用） */
+            count++;
+        }
     }
     return count;
 }
@@ -1141,7 +1144,7 @@ static int BuildRun(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
    next string starts further left) or a small one at a different character
    (each character is painted 8 times at x+0/2/4, so the same character never
    moves left; a different character moving left is a new string). */
-static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
+static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int *ys, int maxLines)
 {
     int start = 0, count = 0;
 
@@ -1153,7 +1156,8 @@ static int BuildLines(GLYPH *g, int n, char lines[][LINEBUF], int maxLines)
             if (dx < 0 && lstrcmpA(g[end].s, g[end - 1].s) != 0) break;
             end++;
         }
-        count += BuildRun(g + start, end - start, lines + count, maxLines - count);
+        count += BuildRun(g + start, end - start, lines + count,
+                          ys ? ys + count : NULL, maxLines - count);
         start = end;
     }
     return count;
@@ -1222,6 +1226,24 @@ static int  g_cfgWatch = 0;
 static int  g_vstop = 0;
 /* 1 = 把没配上的字幕追加到 游戏目录\JPVoice.unmatched.tsv（只增不减，排错用） */
 static int  g_unmatched = 0;
+
+/* ---- 履历（backlog）探针 ------------------------------------------
+   blprobe=1 时整局都不发声（走 g_forcedDry），只记账：
+     LINE  这一帧新吐出来的一行（原有）
+     LP    同一行的图层/文字颜色/基线 y/字节长度 —— 和上面那条 LINE 一一对应
+     FR    这一帧一共吐了几行（0 表示画面重画了但没有新文字）
+   履历到底是"整屏重刷"还是"只刷选中行"，看 FR 的行数和 LP 的 y 就能定。
+   平时 0：一个字节都不多写。 */
+static int  g_blProbe = 0;
+static DWORD g_blFrTick;                /* 上一次打 FR 心跳的时间 */
+static int  g_blSeq;                    /* 本帧已经吐了几行（跨图层累计） */
+/* backlog 突发检测（只在真播放模式下生效） */
+#define BL_SLOTS 8
+static DWORD g_blT[BL_SLOTS];
+static int   g_blI;
+static int   g_inBurst;
+static DWORD g_burstTick;
+static int   g_burstLines;
 static int  g_minLen = 10;              /* bytes of key needed before playing */
 static int  g_window = 80;              /* how far ahead a line may be */
 static int  g_forcedDry;                /* self test: log instead of play */
@@ -1999,6 +2021,13 @@ static void AcceptMap(int entry)
 {
     MAPENT *e = &g_map[entry];
 
+    /* 履历界面一次刷出整屏时：只记录命中，不播放、不动光标
+       （否则正文的"下一条记录"位置会被履历的行打乱） */
+    if (g_inBurst) {
+        QLog("SELQ", e->rec, e->key);
+        return;
+    }
+
     /* trace: which record did this display line pick, and by which key */
     QLog("SEL", e->rec, e->key);
     g_missStreak = 0;
@@ -2055,6 +2084,32 @@ static void AutoLine(const char *line)
     now = GetTickCount();
     if (g_lastLine[0] && lstrcmpA(n, g_lastLine) == 0 && (now - g_lastLineTick) < 800)
         return;
+
+    /* ---- backlog 突发检测（只在真播放模式跑）--------------------------
+       400ms 内来 5 行以上 = 履历界面一次刷出整屏。burst 期间只记 SELQ：
+       不播放、也不动光标，免得把正文的记录位置冲乱。
+       探针模式（blprobe=1）下不启用：那时整局本来就不发声，让匹配器
+       照常跑完，日志才反映真实行为。 */
+    if (!g_blProbe) {
+        int i, recent = 0;
+        for (i = 0; i < BL_SLOTS; i++)
+            if (g_blT[i] && (now - g_blT[i]) < 400) recent++;
+        g_blT[g_blI++ % BL_SLOTS] = now;
+        if (!g_inBurst && recent >= 4) {
+            g_inBurst = 1;
+            g_burstTick = now;
+            g_burstLines = 0;
+            QLog("BURST-START", recent, n);
+        }
+        if (g_inBurst) {
+            if ((now - g_burstTick) > 2500) {
+                g_inBurst = 0;
+                QLog("BURST-END", g_burstLines, "");
+            } else {
+                QLog("BL", ++g_burstLines, n);
+            }
+        }
+    }
     /* 「音声を続ける」= × 时，出现新的一句就把我们上一句停掉（和原版行为一致）。
        我们的补丁台词在剧本里没有 voice 指令，引擎不会替我们停。 */
     {
@@ -2327,19 +2382,21 @@ static void DumpGlyphs(void)
 static void EmitFrame(void)
 {
     static char cur[MAXL][LINEBUF], pre[MAXL][LINEBUF];
+    static int  curY[MAXL], preY[MAXL];
     static int  frames;
-    int L;
+    int L, frameLines = 0;
 
     if (g_layN <= 0) return;
     if ((++frames % 50) == 0) QLog("FRAMES", frames, "");
     if (g_glyphFrames > 0) DumpGlyphs();
+    g_blSeq = 0;
 
     for (L = 0; L < g_layN; L++) {
         int cn, pn, i, j, emitted = 0;
 
         if (g_curN[L] <= 0) continue;
-        cn = BuildLines(g_cur[L], g_curN[L], cur, MAXL);
-        pn = BuildLines(g_pre[L], g_preN[L], pre, MAXL);
+        cn = BuildLines(g_cur[L], g_curN[L], cur, curY, MAXL);
+        pn = BuildLines(g_pre[L], g_preN[L], pre, preY, MAXL);
 
         /* skip the speaker-name run in front of the message body */
         {
@@ -2347,6 +2404,7 @@ static void EmitFrame(void)
             while (cn - k0 >= 2 && NameLike(cur[k0])) k0++;
             if (k0 > 0) {
                 memmove(cur, cur + k0, sizeof(cur[0]) * (size_t)(cn - k0));
+                memmove(curY, curY + k0, sizeof(curY[0]) * (size_t)(cn - k0));
                 cn -= k0;
             }
         }
@@ -2361,12 +2419,32 @@ static void EmitFrame(void)
             if (seen) continue;
             if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
             QLog("LINE", L, cur[i]);
+            if (g_blProbe) {
+                /* 和上面那条 LINE 一一对应：图层 / 文字颜色 / 基线 / 字节数 */
+                char b[96];
+                wsprintfA(b, "L=%d c=%d y=%d len=%d",
+                          L, g_layColor[L], curY[i], lstrlenA(cur[i]));
+                QLog("LP", g_blSeq, b);
+            }
+            g_blSeq++;
+            frameLines++;
             if (g_autoVoice) AutoLine(cur[i]);
         }
 
         memcpy(g_pre[L], g_cur[L], sizeof(GLYPH) * (size_t)g_curN[L]);
         g_preN[L] = g_curN[L];
         g_curN[L] = 0;
+    }
+    if (g_blProbe) {
+        DWORD now = GetTickCount();
+        /* 一行都没吐也要留个心跳（250ms 一次），这样"翻了页但文字没变"
+           这种情况在日志里是 FR 0，不会被误当成"没进履历" */
+        if (frameLines || (DWORD)(now - g_blFrTick) >= 250) {
+            char b[48];
+            wsprintfA(b, "layers=%d", g_layN);
+            QLog("FR", frameLines, b);
+            g_blFrTick = now;
+        }
     }
     g_layN = 0;
 }
@@ -2873,6 +2951,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "hotkey"))     g_hot1 = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "verbose"))    g_verbose = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "unmatched"))  g_unmatched = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "blprobe"))    g_blProbe = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "subst"))      g_subst = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "native"))     g_native = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "btrace"))     g_btrace = (int)strtol(val, NULL, 0);
@@ -2895,6 +2974,9 @@ static void ReadConfig(void)
     ResolveRel(g_idxPath, MAX_PATH);
     ResolveRel(g_voiceDir, MAX_PATH);
     ResolveRel(g_pakPath, MAX_PATH);
+
+    /* 履历探针：整局都不发声，只把每行怎么画的记下来 */
+    if (g_blProbe) g_forcedDry = 1;
 }
 
 /* ------------------------------------------------------------------ */
