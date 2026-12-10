@@ -43,10 +43,23 @@ def spt_records(path):
         s = re.sub(r"^[\x20-\x7e\uFF61-\uFF9F]+", "", s).lstrip("\n")
         if not s.strip():
             continue
-        k = norm(NAME.sub("", s))
-        if len(k) < 2:
-            continue
-        out.append(k)
+        # 一个块出多个"可匹配的键"：整块、去掉首行(常是名字/垃圾)、从第一个「起
+        variants = []
+        for cand in (s, NAME.sub("", s)):
+            k = norm(cand)
+            if len(k) >= 2 and k not in variants:
+                variants.append(k)
+        lines = s.split("\n")
+        if len(lines) >= 2:
+            k2 = norm("\n".join(lines[1:]))
+            if len(k2) >= 2 and k2 not in variants:
+                variants.append(k2)
+        q = s.find("「")
+        if q > 0:
+            k3 = norm(s[q:])
+            if len(k3) >= 2 and k3 not in variants:
+                variants.append(k3)
+        out.append(variants)
     return out
 
 
@@ -55,13 +68,17 @@ def main():
     total = 0
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("# JPVoice.recs —— 章<TAB>条号<TAB>归一化文本（由 _analysis/build_recs.py 生成）\n")
-        for ch in CHAPTERS:
+        # 序章/回想这些"非章节脚本"也要收进来（用 1000+ 当伪章号），
+        # 否则开场白那段一行都认不出来
+        for ch, pseudo in [(c, int(c)) for c in CHAPTERS] + \
+                          [("op", 1000), ("ROSE_backscript", 1001)]:
             p = os.path.join(ROOT, "spt", ch + ".spt")
             if not os.path.exists(p):
                 continue
             recs = spt_records(p)
-            for i, k in enumerate(recs):
-                f.write("%d\t%d\t%s\n" % (int(ch), i, k))
+            for i, ks in enumerate(recs):
+                for k in ks:
+                    f.write("%d\t%d\t%s\n" % (pseudo, i, k))
             total += len(recs)
             print("  %s  %d 条" % (ch, len(recs)))
     print("共 %d 条 → %s（%.1f MB）" % (total, out, os.path.getsize(out) / 1048576))

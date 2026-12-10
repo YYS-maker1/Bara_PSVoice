@@ -925,7 +925,7 @@ static int IpCmp(const void *a, const void *b)
    运行时把 compose 得到的原文（cp932）归一化后算 FNV 哈希，到 recs 里二分，
    命中就拿到条号；再用 (章,条号) 到 recvoice 里查语音。
    只观察：recplay=1 才让结果参与播放，默认 0 只打 REC2 日志。 */
-#define RECS_MAX 60000
+#define RECS_MAX 200000
 typedef struct { unsigned h; int chap, rec; } RECENT2;
 static RECENT2 *g_recs;
 static int g_recsN;
@@ -1099,6 +1099,9 @@ static void LoadRecVoice(void)
     }
 }
 
+static const char *VoiceOfRec(int chap, int rec);   /* 在下面定义 */
+static int RecHasVoice(int chap, int rec) { return VoiceOfRec(chap, rec) != NULL; }
+
 /* 用文本哈希查条号；命中返回 1。
    同一句在多章都可能出现，所以优先选 prefer 那一章（章号已知时用它，
    否则用本局上一次命中的章）——不然会把别的章的条号配错语音。 */
@@ -1113,18 +1116,32 @@ static int LookupRec(unsigned h, int prefer, int *chap, int *rec)
         else hi = mid - 1;
     }
     if (found < 0) return 0;
-    for (i = found; i >= 0 && g_recs[i].h == h; i--)
-        if (prefer > 0 && g_recs[i].chap == prefer) {
-            *chap = g_recs[i].chap;
-            *rec = g_recs[i].rec;
-            return 1;
-        }
-    for (i = found + 1; i < g_recsN && g_recs[i].h == h; i++)
-        if (prefer > 0 && g_recs[i].chap == prefer) {
-            *chap = g_recs[i].chap;
-            *rec = g_recs[i].rec;
-            return 1;
-        }
+    /* 同一句可能出现在好几章（序章和正章共用台词）。挑法：
+       ① 偏好章里有语音的 ② 任何有语音的 ③ 偏好章 ④ 第一个 */
+    {
+        int lo2 = found, hi2 = found;
+        while (lo2 > 0 && g_recs[lo2 - 1].h == h) lo2--;
+        while (hi2 < g_recsN - 1 && g_recs[hi2 + 1].h == h) hi2++;
+        for (i = lo2; i <= hi2; i++)
+            if (prefer > 0 && g_recs[i].chap == prefer &&
+                RecHasVoice(g_recs[i].chap, g_recs[i].rec)) {
+                *chap = g_recs[i].chap;
+                *rec = g_recs[i].rec;
+                return 1;
+            }
+        for (i = lo2; i <= hi2; i++)
+            if (RecHasVoice(g_recs[i].chap, g_recs[i].rec)) {
+                *chap = g_recs[i].chap;
+                *rec = g_recs[i].rec;
+                return 1;
+            }
+        for (i = lo2; i <= hi2; i++)
+            if (prefer > 0 && g_recs[i].chap == prefer) {
+                *chap = g_recs[i].chap;
+                *rec = g_recs[i].rec;
+                return 1;
+            }
+    }
     *chap = g_recs[found].chap;
     *rec = g_recs[found].rec;
     return 1;
