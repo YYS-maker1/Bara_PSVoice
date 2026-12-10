@@ -1144,6 +1144,11 @@ static const char *VoiceOfRec(int chap, int rec)
 #define ACCN 3
 static char g_acc[ACCN][256];
 static int  g_recLastChap;
+/* 上一次 compose 是否把整条记录认出来了；认出来就直接按记录号播，
+   并且这一条记录折出来的几行只播一次、不再走文本匹配。 */
+static int  g_recHit, g_recHitPlayed;
+static char g_recId[9];
+static int  g_recChap, g_recRec;
 static int  g_accN;
 
 static void RecProbe(const char *src)
@@ -1152,6 +1157,8 @@ static void RecProbe(const char *src)
     int k, j, chap = 0, rec = 0, hit = 0;
 
     if (!g_recsN || !src || !src[0]) return;
+    g_recHit = 0;                 /* 每次 compose 先清，命中再置位 */
+    g_recHitPlayed = 0;
 
     for (k = 1; k <= ACCN; k++) {
         int base = g_accN - (k - 1);        /* 最早那一段的序号 */
@@ -1177,7 +1184,12 @@ static void RecProbe(const char *src)
         wsprintfA(b, "chap=%d rec=%d vid=%s", chap, rec, vid ? vid : "-");
         QLog("REC2", rec, b);
         g_recLastChap = chap;
-        if (vid && g_recPlay) { /* 预留：接进播放路径 */ }
+        if (vid) {
+            g_recHit = 1;
+            g_recChap = chap;
+            g_recRec = rec;
+            SafeCopy(g_recId, vid, ID_MAX, ID_MAX);
+        }
     }
 
     lstrcpynA(g_acc[g_accN % ACCN], src, (int)sizeof(g_acc[0]));
@@ -3490,7 +3502,15 @@ static void EmitFrame(void)
             }
             g_blSeq++;
             frameLines++;
-            if (g_autoVoice) AutoLine(cur[i]);
+            if (g_recPlay && g_recHit) {
+                /* 整条记录认出来了：按记录号直接播，几行只播一次 */
+                if (!g_recHitPlayed) {
+                    PlayMapped(g_recId, g_recChap, g_recRec);
+                    g_recHitPlayed = 1;
+                }
+            } else if (g_autoVoice) {
+                AutoLine(cur[i]);
+            }
         }
 
         memcpy(g_pre[L], g_cur[L], sizeof(GLYPH) * (size_t)g_curN[L]);
