@@ -779,12 +779,18 @@ static const HOOKENT g_hooksLocale[] = {
     { "CreateWindowExA",      (void*)h_CreateWindowExA },
 };
 
-/* 捕获那一层（两种模式都装）：屏幕文字 + 当前在读哪个 spt。
-   这三条对游戏本身是"透明"的：文字照常画出来，只是顺手通知 JPVoice。 */
-static const HOOKENT g_hooksCapture[] = {
+/* 捕获那一层（两种模式都装）：屏幕文字。对游戏本身是"透明"的——
+   文字照常画出来（走 TextOutW），只是顺手复制一份给 JPVoice。 */
+static const HOOKENT g_hooksText[] = {
     { "TextOutA",             (void*)h_TextOutA },
     { "CreateFontA",          (void*)h_CreateFontA },
-    { "CreateFileA",          (void*)h_CreateFileAObs },   /* 只听 spt，不转换 */
+};
+
+/* 非转区模式追加：转区组没装 h_CreateFileA，这里自己旁听 spt。
+   ⚠ 转区模式下**绝不能**再打这个补丁——同一个导入槽会被覆盖成不转换的版本，
+     游戏的 CreateFileA 就此失去 CP932 语义（真踩过）。 */
+static const HOOKENT g_hooksTextNoLocale[] = {
+    { "CreateFileA",          (void*)h_CreateFileAObs },
 };
 
 #define HOOKN(a) ((int)(sizeof(a) / sizeof((a)[0])))
@@ -866,11 +872,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (g_locale)
             nl = PatchModule(GetModuleHandleW(NULL), g_hooksLocale,
                              HOOKN(g_hooksLocale));
-        n = PatchModule(GetModuleHandleW(NULL), g_hooksCapture,
-                        HOOKN(g_hooksCapture));
+        n = PatchModule(GetModuleHandleW(NULL), g_hooksText, HOOKN(g_hooksText));
+        if (!g_locale)
+            n += PatchModule(GetModuleHandleW(NULL), g_hooksTextNoLocale,
+                             HOOKN(g_hooksTextNoLocale));
 
-        WCHAR msg[160];
-        wsprintfW(msg, L"pid=%lu locale=%d hooks=%d(capture)+%d(locale) trace=%d",
+        WCHAR msg[176];
+        wsprintfW(msg, L"pid=%lu locale=%d hooks=%d(text)+%d(locale) trace=%d",
                   GetCurrentProcessId(), (int)g_locale, n, nl, (int)g_trace);
         LogLine(msg);
     }
