@@ -5412,15 +5412,19 @@ static void InstallHooks(void)
         }
     }
 
-    /* 记录号探针：都按 6 字节打补丁（两个前序的前 6 字节正好是指令边界） */
-    if (g_recProbe) {
-        g_tgREGWIN = base + RVA_MSGWIN;
-        if (RVA_MSGWIN + 16 < img && SameBytes(g_tgREGWIN, sigREGWIN, 9)) {
-            g_trREGWIN = MakeTramp(g_tgREGWIN, 6);
-            if (g_trREGWIN &&
-                PatchEntryN(g_tgREGWIN, (void *)JV_HookMsgWin, sigREGWIN, 9, 6)) mask |= 32;
-        } else {
-            QLog("MISMATCH", RVA_MSGWIN, "MsgWin");
+    /* 记录号：都按 6 字节打补丁（两个前序的前 6 字节正好是指令边界）。
+       发布版要的是"按记录号播放"，它只需要**文本合成**这一个钩子，
+       所以 recplay=1 就装；消息窗口那个只有探针用（recprobe=1）。 */
+    if (g_recProbe || g_recPlay) {
+        if (g_recProbe) {
+            g_tgREGWIN = base + RVA_MSGWIN;
+            if (RVA_MSGWIN + 16 < img && SameBytes(g_tgREGWIN, sigREGWIN, 9)) {
+                g_trREGWIN = MakeTramp(g_tgREGWIN, 6);
+                if (g_trREGWIN &&
+                    PatchEntryN(g_tgREGWIN, (void *)JV_HookMsgWin, sigREGWIN, 9, 6)) mask |= 32;
+            } else {
+                QLog("MISMATCH", RVA_MSGWIN, "MsgWin");
+            }
         }
         g_tgRECCMP = base + RVA_COMPOSE;
         if (RVA_COMPOSE + 16 < img && SameBytes(g_tgRECCMP, sigRECCMP, 12)) {
@@ -5430,7 +5434,7 @@ static void InstallHooks(void)
         } else {
             QLog("MISMATCH", RVA_COMPOSE, "Compose");
         }
-        QLog("RECPROBE", (mask >> 5) & 3, "win/compose hooks (0=none,1=win,3=both)");
+        QLog("RECHOOK", (mask >> 5) & 3, "win/compose hooks (0=none,1=win,3=both)");
     }
 
     /* 脚本 VM 入口：拿 VM 对象（每行再读 IP，不用热钩子） */
