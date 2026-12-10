@@ -3391,6 +3391,14 @@ static void PumpPlay(void)
 
 /* take the map entry as the current line: play it, or just move the cursor
    when the PC version already has a voice for it */
+/* 最近一次被判成 PC 原生有语音的那一行（归一化 key）：
+   同一行被画两遍时，第二次可能匹配到带说话人前缀的另一个 key，
+   那个 key 在 map 里没有 play=0 标记 → 会补一句，和原生语音叠在一起
+   （0105 第 2352 行：「き、木下さん……？」先 AV-PC，第二次命中
+   要「き、木下さん？」就播了 kn060134）。 */
+static char   g_nativeKey[256];
+static DWORD  g_nativeTick;
+
 static void AcceptMap(int entry)
 {
     MAPENT *e = &g_map[entry];
@@ -3424,8 +3432,23 @@ static void AcceptMap(int entry)
        白白浪费一次匹配（折行台词的后半屏就是这么被判死的） */
     g_dryAccLen = 0;
     g_dryAcc[0] = 0;
-    if (e->play) PlayMapped(e->id, e->file, e->rec);
-    else { if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; } QLog("AV-PC", 0, e->id); }
+    if (e->play) {
+        /* 这一行刚被判定成"PC 原生有语音"（1.5 秒内、key 互相包含）→ 绝不补音。
+           同一句常有两个 key（带说话人前缀 / 不带），原生标记只在其中一个上。 */
+        if (g_nativeKey[0] && (DWORD)(GetTickCount() - g_nativeTick) < 1500 &&
+            (strstr(e->key, g_nativeKey) || strstr(g_nativeKey, e->key))) {
+            QLog("NATGUARD", e->rec, e->key);
+        } else {
+            PlayMapped(e->id, e->file, e->rec);
+        }
+    }
+    else {
+        if (e->file >= 0) { g_curFile = e->file; g_curRec = e->rec; }
+        QLog("AV-PC", 0, e->id);
+        /* 记住"这一行是原生的"，同一行的另一个 key 不许再补 */
+        lstrcpynA(g_nativeKey, e->key, (int)sizeof(g_nativeKey));
+        g_nativeTick = GetTickCount();
+    }
 }
 
 /* Every display line that matches nothing is appended here, so the gaps can be
