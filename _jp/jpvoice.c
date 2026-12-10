@@ -1103,6 +1103,69 @@ static void VmStates(void)
     }
 }
 
+/* ---- CGame 对象逐行扫描：找"当前第几条"的游标 -------------------------
+   CGame 在全局 RVA 0x1AE554。每画一行就把整个对象（32KB）走一遍，
+   统计"这个字段比上一行正好 +1"出现了多少次；连续出现 3 次就记一条 CMCAND。
+   真正的游标会一直命中，噪声字段不会。 */
+#define CG_N 0x2000
+static DWORD          g_cgSnap[CG_N];
+static unsigned short g_cgHit[CG_N];
+static int            g_cgInit;
+static DWORD_PTR      g_cgPtr;
+
+static int Rd32(DWORD_PTR a, DWORD *out)
+{
+    volatile int ok = 0;
+    __try {
+        *out = *(DWORD *)a;
+        ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    return ok;
+}
+
+static void CGameScan(void)
+{
+    DWORD_PTR cg;
+    int i;
+    char b[96];
+
+    if (!g_exe || ImageSize(g_exe) <= 0x1AE554 + 4) return;
+    cg = *(DWORD_PTR *)((BYTE *)g_exe + 0x1AE554);
+    if (!cg || !PlausiblePtr((void *)cg)) return;
+    if (cg != g_cgPtr) {
+        g_cgPtr = cg;
+        g_cgInit = 0;
+        memset(g_cgSnap, 0, sizeof(g_cgSnap));
+        memset(g_cgHit, 0, sizeof(g_cgHit));
+        wsprintfA(b, "cg=%08X", (unsigned)cg);
+        QLog("CGAME", 0, b);
+    }
+
+    for (i = 0; i < CG_N; i++) {
+        DWORD v;
+        if (!Rd32(cg + (DWORD_PTR)i * 4, &v)) {
+            g_cgHit[i] = 0;
+            continue;
+        }
+        if (!g_cgInit) {
+            g_cgSnap[i] = v;
+            continue;
+        }
+        if (v == g_cgSnap[i] + 1) {
+            unsigned h = (unsigned)(g_cgHit[i] + 1);
+            g_cgHit[i] = (unsigned short)(h > 60000 ? 60000 : h);
+            if (h == 3 || h == 8 || h == 16 || h == 32 || (h % 64) == 0) {
+                wsprintfA(b, "off=%X v=%u hits=%u", i * 4, v, h);
+                QLog("CMCAND", (int)v, b);
+            }
+        }
+        g_cgSnap[i] = v;
+    }
+    g_cgInit = 1;
+}
+
 __declspec(naked) void JV_HookVM(void)
 {
     __asm {
@@ -3125,7 +3188,7 @@ static void EmitFrame(void)
             if (seen) continue;
             if (emitted < MAXL) lstrcpynA(g_emit[emitted++], cur[i], LINEBUF);
             QLog("LINE", L, cur[i]);
-            if (g_recProbe) WinDiff();
+            if (g_recProbe) { WinDiff(); CGameScan(); }
             if (g_vmHook) {
                 VmStates();
                 if (g_ipVoice && g_curIp >= 0) {
