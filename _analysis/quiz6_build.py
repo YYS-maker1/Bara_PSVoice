@@ -40,6 +40,78 @@ LEAD_JUNK = re.compile(r"^[\x20-\x7e\uff61-\uff9f\ufffd]+")
 # 原始（严格）解析：旧答案文件 `_answer/scene_<章>.tsv` 的 pc_no 是按它算的，
 # 所以预填要先用它还原"旧行号 → 旧行文本"，再按文本/顺序对到新编号上。
 _STRICT = qb.spt_records
+_ORIG_NATIVE = qb.native_map
+
+# 说话人名 → 语音 id 前缀家族；同一个角色可能有多个前缀（要 = ka/kn，光伸 = mt/mn…）
+NAME_FAM = {"要": "ka", "幹彦": "mi", "あずさ": "az", "抱月": "ho",
+            "繁": "sh", "真弓": "ma", "光伸": "mt", "憲実": "nr"}
+PREFIX_FAM = {"ka": "ka", "kn": "ka", "mi": "mi", "m1": "mi", "az": "az", "a1": "az",
+              "ho": "ho", "h1": "ho", "h5": "ho", "48": "ho", "sh": "sh", "h2": "sh",
+              "ma": "ma", "my": "ma", "mt": "mt", "mn": "mt", "nr": "nr", "nz": "nr", "35": "nr"}
+
+
+def native_map_family(ch, units, tab, loose=False):
+    """在 qb.native_map（严格文本锚点）之上，**只补"两个锚点之间 id 数与行数正好相等"的情况**。
+
+    为什么要补：`native_map` 只认"PS 文本 ↔ PC 行"完全相同的锚点，
+    复刻版**新加**的录音（比如 0102 的 mi030185）在 PS 数据里没有文本，
+    就永远判不成原生 → 问卷会让人白填一遍（用户实测 0102 第 2969 行）。
+
+    为什么不用宽松版（loose=True）：它整章按顺序硬填，会串位。实测 0102
+    多判 645 条、其中 193 条连"id 前缀 ↔ 说话人"都对不上；拿实机日志核对，
+    好几条它判成原生的句子其实是补丁播的（`AV-PLAY` 而不是 `AV-PC`）。
+
+    这里的判据很紧，三个条件同时成立才补：
+      1. 两个相邻锚点（都靠文本对上的）之间，**属于同一角色的未分配 id 数**
+         与**同一角色的未分配台词行数**正好相等；
+      2. 这些 id 在 PS 数据里**没有任何文本**（= 复刻版新加的录音，本来就没法锚）；
+      3. 按顺序一一配对（同一个角色内部，顺序是单调的）。
+    """
+    out = dict(_ORIG_NATIVE(ch, units, tab))
+    ids = qb.spt_ids(ch)
+    ps_text = {}
+    for rec, vid, text in tab.get(ch, []):
+        if vid:
+            ps_text.setdefault(vid, []).append(qb.norm(qb.ps_info(text)[1]))
+    pos = {}
+    for i, vid in enumerate(ids):
+        pos.setdefault(vid, i)
+
+    # 锚点：(id 序号, 行号)，按 id 序号排
+    anchors = sorted((pos[v], u_no) for u_no, v in out.items() if v in pos)
+    used = set(out.values())
+    added = 0
+    for (i0, u0), (i1, u1) in zip(anchors, anchors[1:]):
+        if i1 <= i0 or u1 <= u0:
+            continue
+        gap_ids = [ids[k] for k in range(i0 + 1, i1) if ids[k] not in used]
+        if not gap_ids:
+            continue
+        fam = None
+        ok = True
+        for vid in gap_ids:
+            f = PREFIX_FAM.get(vid[:2])
+            if f is None or ps_text.get(vid):
+                ok = False
+                break
+            if fam is None:
+                fam = f
+            elif fam != f:
+                ok = False
+                break
+        if not ok:
+            continue
+        rows = [u for u in units if u0 < u["no"] < u1
+                and u["kind"] in ("line", "psych")
+                and u["no"] not in out and NAME_FAM.get(u["speaker"] or "") == fam]
+        if len(rows) != len(gap_ids):
+            continue                     # 数目对不上就不赌
+        for u, vid in zip(rows, gap_ids):
+            out[u["no"]] = vid
+            used.add(vid)
+            added += 1
+    return out
+
 
 
 def old_units_of(ch, names):
@@ -265,6 +337,9 @@ def main():
             only = a
 
     qb.spt_records = spt_records_v3
+    # 原生语音的判定换成"按角色家族"的版本：只认文本锚点会漏掉复刻版新加的录音
+    # （用户实测 0102 第 2969 行有原生语音却被要求填空），而宽松版会串角色。
+    qb.native_map = native_map_family
     qf.TPL = (qf.TPL
               .replace('const KEY = "quiz3:" + DATA.chapter;',
                        'const KEY = "quiz6:" + DATA.chapter;')
@@ -292,6 +367,7 @@ def main():
             by_ch[ch].append(dict(a, chapter=ch, rec=rec))
 
     made = []
+    dropped = []
     for ch in sorted(by_ch):
         if only and ch != only:
             continue
@@ -316,6 +392,16 @@ def main():
 
         # 预填**只来自旧问卷答案**（不掺 quiz_full 的自动文本配对）
         pre, n_seq, n_txt, n_suf = old_prefill(ch, units, names)
+        # 已经判成"原生语音"的行不需要答案：旧答案落在这些行上的就丢掉，
+        # 否则导出时会给原生行也写一个补丁 id（= 双声）。这类行会显示「原生语音」。
+        nat_nos = {p["no"] for p in data["pc"] if p["state"] == "native"}
+        n_drop = sum(1 for k in list(pre) if int(k) in nat_nos)
+        for k in list(pre):
+            if int(k) in nat_nos:
+                dropped.append((ch, int(k) + 1, data["pc"][int(k)]["spk"] or "",
+                                data["pc"][int(k)]["text"].replace("\n", " "),
+                                pre[k][0], data["pc"][int(k)].get("nvid", "")))
+                del pre[k]
         # 纯标点行（「…………」这种）文本都一样，位置对上了也可能错 → 标低分提醒核对
         for u in units:
             if is_pure(u["text"]):
@@ -326,8 +412,8 @@ def main():
         n_new = len(units)
         n_dial = sum(1 for u in units if u["kind"] in ("line", "psych"))
         n_todo = sum(1 for e in data["pc"] if e["mapped"])
-        print("%s  PC 行 %d（台词行 %d）｜待补 %d｜预填 %d（顺序 %d / 文本 %d / 容错 %d）"
-              % (ch, n_new, n_dial, n_todo, len(pre), n_seq, n_txt, n_suf))
+        print("%s  PC 行 %d（台词行 %d）｜待补 %d｜预填 %d（旧答案 %d+%d+%d，落在原生行丢掉 %d）"
+              % (ch, n_new, n_dial, n_todo, len(pre), n_seq, n_txt, n_suf, n_drop))
         if not dry:
             qf.OUT = OUT
             p = qf.gen(ch, data)
@@ -344,16 +430,30 @@ def main():
 table{border-collapse:collapse;background:#fff}th,td{border:1px solid #dde3ea;padding:6px 10px}
 th{background:#f0f3f7}a{color:#2563eb}small{color:#666}.note{background:#fff8e1;border:1px solid #f0d78c;padding:8px 12px;border-radius:6px}</style></head><body>
 <h1 style="font-size:17px">问卷 quiz6（修好解析器之后的完整剧本）</h1>
-<p class="note"><b>和 quiz5 的区别</b>：这次修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
+<p class="note"><b>和 quiz5 的区别</b>：修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
 "名字回溯把正文削掉"），全语料<b>恢复了 2,031 行</b>被吃掉的记录。<br>
 因为插进了这些行，<b>行号会和 quiz5 不一样</b>（同一章里从插入点起整体后移）。<br>
 <b>预填只来自旧问卷答案</b>（`_answer/scene_XXX.tsv`，按正文顺序对齐搬过来，重复句也各归各位）；
-这次新恢复的行<b>没有预填</b>，需要你填。</p>
+这次新恢复的行<b>没有预填</b>，需要你填。<br>
+<b>「原生语音」的判定也补了一条</b>：以前只认"PS 文本完全对得上"的锚点，复刻版自己新加的录音
+（例如 0102 第 2969 行 `mi030185`）会被当成缺口要求填 ID。现在只要<b>两个锚点之间
+"同角色的 id 数"和"同角色的未填台词行数"正好相等</b>，就按顺序认作原生（保守，不乱配）。
+绿底「原生语音」的行都<b>不用填</b>；旧答案里落在原生行上的会被丢掉，
+清单在 <code>native_dropped.txt</code>（这些行本来就不需要补丁 ID）。</p>
 <p><small>行号是<b>新编号</b>。导出的文件名是 <code>scene6_XXX.tsv</code>，不会覆盖旧答案。</small></p>
 <table><thead><tr><th>#</th><th>章</th><th>待补台词</th><th>台词行</th><th>已预填</th><th>其中旧答案</th></tr></thead>
 <tbody>%s</tbody></table></body></html>""" % rows
         open(os.path.join(OUT, "index.html"), "w", encoding="utf-8", newline="\n").write(h)
         print("写出 %s\\index.html" % OUT)
+
+    if not dry and dropped:
+        p = os.path.join(OUT, "native_dropped.txt")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write("# 旧答案落在「原生语音」行上、被丢掉的那些（这些行不用填 ID）\n")
+            f.write("# 章\t行号\t说话人\t台词\t旧答案(PS编号)\t判定出的原生ID\n")
+            for ch, no, spk, text, num, nvid in dropped:
+                f.write("%s\t%d\t%s\t%s\t%d\t%s\n" % (ch, no, spk, text, num, nvid))
+        print("写出 %s（%d 条）" % (p, len(dropped)))
     return 0
 
 

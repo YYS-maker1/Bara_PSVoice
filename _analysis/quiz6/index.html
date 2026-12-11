@@ -3,26 +3,31 @@
 table{border-collapse:collapse;background:#fff}th,td{border:1px solid #dde3ea;padding:6px 10px}
 th{background:#f0f3f7}a{color:#2563eb}small{color:#666}.note{background:#fff8e1;border:1px solid #f0d78c;padding:8px 12px;border-radius:6px}</style></head><body>
 <h1 style="font-size:17px">问卷 quiz6（修好解析器之后的完整剧本）</h1>
-<p class="note"><b>和 quiz5 的区别</b>：这次修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
+<p class="note"><b>和 quiz5 的区别</b>：修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
 "名字回溯把正文削掉"），全语料<b>恢复了 2,031 行</b>被吃掉的记录。<br>
 因为插进了这些行，<b>行号会和 quiz5 不一样</b>（同一章里从插入点起整体后移）。<br>
 <b>预填只来自旧问卷答案</b>（`_answer/scene_XXX.tsv`，按正文顺序对齐搬过来，重复句也各归各位）；
-这次新恢复的行<b>没有预填</b>，需要你填。</p>
+这次新恢复的行<b>没有预填</b>，需要你填。<br>
+<b>「原生语音」的判定也补了一条</b>：以前只认"PS 文本完全对得上"的锚点，复刻版自己新加的录音
+（例如 0102 第 2969 行 `mi030185`）会被当成缺口要求填 ID。现在只要<b>两个锚点之间
+"同角色的 id 数"和"同角色的未填台词行数"正好相等</b>，就按顺序认作原生（保守，不乱配）。
+绿底「原生语音」的行都<b>不用填</b>；旧答案里落在原生行上的会被丢掉，
+清单在 <code>native_dropped.txt</code>（这些行本来就不需要补丁 ID）。</p>
 <p><small>行号是<b>新编号</b>。导出的文件名是 <code>scene6_XXX.tsv</code>，不会覆盖旧答案。</small></p>
 <table><thead><tr><th>#</th><th>章</th><th>待补台词</th><th>台词行</th><th>已预填</th><th>其中旧答案</th></tr></thead>
-<tbody><tr><td>1</td><td><a href="0102.html" target="_blank" rel="noopener">0102</a></td><td>1683</td><td>2041</td><td>785</td><td>785</td></tr>
-<tr><td>2</td><td><a href="0103.html" target="_blank" rel="noopener">0103</a></td><td>1906</td><td>2065</td><td>850</td><td>850</td></tr>
+<tbody><tr><td>1</td><td><a href="0102.html" target="_blank" rel="noopener">0102</a></td><td>1674</td><td>2041</td><td>778</td><td>785</td></tr>
+<tr><td>2</td><td><a href="0103.html" target="_blank" rel="noopener">0103</a></td><td>1900</td><td>2065</td><td>848</td><td>850</td></tr>
 <tr><td>3</td><td><a href="0104.html" target="_blank" rel="noopener">0104</a></td><td>1478</td><td>1671</td><td>853</td><td>853</td></tr>
-<tr><td>4</td><td><a href="0105.html" target="_blank" rel="noopener">0105</a></td><td>1654</td><td>1815</td><td>907</td><td>907</td></tr>
-<tr><td>5</td><td><a href="0106.html" target="_blank" rel="noopener">0106</a></td><td>1802</td><td>1994</td><td>947</td><td>947</td></tr>
+<tr><td>4</td><td><a href="0105.html" target="_blank" rel="noopener">0105</a></td><td>1649</td><td>1815</td><td>903</td><td>907</td></tr>
+<tr><td>5</td><td><a href="0106.html" target="_blank" rel="noopener">0106</a></td><td>1797</td><td>1994</td><td>944</td><td>947</td></tr>
 <tr><td>6</td><td><a href="0107.html" target="_blank" rel="noopener">0107</a></td><td>1635</td><td>1739</td><td>740</td><td>740</td></tr>
-<tr><td>7</td><td><a href="0304.html" target="_blank" rel="noopener">0304</a></td><td>1044</td><td>1157</td><td>399</td><td>399</td></tr>
-<tr><td>8</td><td><a href="0305.html" target="_blank" rel="noopener">0305</a></td><td>871</td><td>1127</td><td>275</td><td>275</td></tr>
-<tr><td>9</td><td><a href="0306.html" target="_blank" rel="noopener">0306</a></td><td>1064</td><td>1265</td><td>499</td><td>468</td></tr>
-<tr><td>10</td><td><a href="0307.html" target="_blank" rel="noopener">0307</a></td><td>766</td><td>924</td><td>410</td><td>410</td></tr>
-<tr><td>11</td><td><a href="0405.html" target="_blank" rel="noopener">0405</a></td><td>864</td><td>958</td><td>296</td><td>296</td></tr>
-<tr><td>12</td><td><a href="0406.html" target="_blank" rel="noopener">0406</a></td><td>813</td><td>1081</td><td>273</td><td>273</td></tr>
-<tr><td>13</td><td><a href="0407.html" target="_blank" rel="noopener">0407</a></td><td>719</td><td>895</td><td>168</td><td>168</td></tr>
-<tr><td>14</td><td><a href="0506.html" target="_blank" rel="noopener">0506</a></td><td>735</td><td>919</td><td>243</td><td>243</td></tr>
-<tr><td>15</td><td><a href="0507.html" target="_blank" rel="noopener">0507</a></td><td>605</td><td>822</td><td>160</td><td>160</td></tr>
-<tr><td>16</td><td><a href="0607.html" target="_blank" rel="noopener">0607</a></td><td>815</td><td>1054</td><td>271</td><td>271</td></tr></tbody></table></body></html>
+<tr><td>7</td><td><a href="0304.html" target="_blank" rel="noopener">0304</a></td><td>1040</td><td>1157</td><td>397</td><td>399</td></tr>
+<tr><td>8</td><td><a href="0305.html" target="_blank" rel="noopener">0305</a></td><td>866</td><td>1127</td><td>275</td><td>275</td></tr>
+<tr><td>9</td><td><a href="0306.html" target="_blank" rel="noopener">0306</a></td><td>1062</td><td>1265</td><td>497</td><td>468</td></tr>
+<tr><td>10</td><td><a href="0307.html" target="_blank" rel="noopener">0307</a></td><td>757</td><td>924</td><td>401</td><td>410</td></tr>
+<tr><td>11</td><td><a href="0405.html" target="_blank" rel="noopener">0405</a></td><td>860</td><td>958</td><td>294</td><td>296</td></tr>
+<tr><td>12</td><td><a href="0406.html" target="_blank" rel="noopener">0406</a></td><td>812</td><td>1081</td><td>272</td><td>273</td></tr>
+<tr><td>13</td><td><a href="0407.html" target="_blank" rel="noopener">0407</a></td><td>717</td><td>895</td><td>166</td><td>168</td></tr>
+<tr><td>14</td><td><a href="0506.html" target="_blank" rel="noopener">0506</a></td><td>728</td><td>919</td><td>241</td><td>243</td></tr>
+<tr><td>15</td><td><a href="0507.html" target="_blank" rel="noopener">0507</a></td><td>604</td><td>822</td><td>159</td><td>160</td></tr>
+<tr><td>16</td><td><a href="0607.html" target="_blank" rel="noopener">0607</a></td><td>795</td><td>1054</td><td>262</td><td>271</td></tr></tbody></table></body></html>
