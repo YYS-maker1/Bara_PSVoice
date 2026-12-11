@@ -445,6 +445,11 @@ function findGapFills(){
   const VNUM = vidNumMap();
   const byNum = {};
   (DATA.ps || []).forEach(r => { if (r.n && r.vid && !(r.n in byNum)) byNum[r.n] = r.text; });
+  const used = {};
+  DATA.pc.forEach(p => {
+    const m = String(ans[p.no] === undefined ? "" : ans[p.no]).match(/^([A-Z]?)(\d+)$/);
+    if (m) used[m[1] + parseInt(m[2], 10)] = 1;
+  });
   const fills = [];
   let prev = null, ptag = null, between = [];
   for (let i = 0; i < DATA.pc.length; i++){
@@ -455,22 +460,24 @@ function findGapFills(){
       const m = String(v).match(/^([A-Z]?)(\d+)$/);
       if (!m){ prev = null; ptag = null; between = []; continue; }
       const tag = m[1] || "", num = parseInt(m[2], 10);
-      if (prev !== null && tag === ptag){
-        /* 上一个 N 和这一个 M 之间空了 gap = M-N-1 行：如果中间正好有 gap 条待填台词行，
-           就按 PS 编号 N+1 … M-1 逐句比文本，**全部对得上**才一起补（差 1 / 差 2 / 差 3 都试）。 */
-        const gap = num - prev - 1;
-        if (gap >= 1 && gap <= 3 && between.length === gap){
-          const out = [];
-          let ok = true;
-          for (let k = 0; k < gap; k++){
-            const mid = between[k], want = prev + 1 + k;
-            const psTxt = byNum[want];
-            if (!mid.mapped || mid.state === "native" || !psTxt){ ok = false; break; }
-            const sc = textScore(mid.text, psTxt);
-            if (sc < 0.9){ ok = false; break; }
-            out.push([mid.no, want, sc]);
+      if (prev !== null && tag === ptag && num > prev && between.length){
+        /* 这段里"缺的编号" = prev+1 … num-1。中间那几条空行**按文本认领编号**，
+           不要求"条数正好相等" —— 中间常夹着没有编号的引文/台词
+           （0102 的『匂イモ味モ、暑サ寒サモナイ』就是这样，它把"等长"条件撑破了）。 */
+        let j = 0;
+        for (let want = prev + 1; want < num && want <= prev + 20; want++){
+          if (used[tag + want]) continue;
+          const psTxt = byNum[want];
+          if (!psTxt) continue;
+          for (let r = j; r < between.length; r++){
+            const mid = between[r];
+            if (!mid.mapped || mid.state === "native") continue;
+            if (textScore(mid.text, psTxt) >= 0.9){
+              fills.push([mid.no, want, 1.0]);
+              j = r + 1;
+              break;
+            }
           }
-          if (ok) out.forEach(x => fills.push(x));
         }
       }
       prev = num; ptag = tag; between = [];
