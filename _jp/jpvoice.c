@@ -146,7 +146,9 @@ static DWORD     g_bpEip[BP_RING];
 /* 引擎给它自己语音设的音量，按"语音ID前缀"记（ka/kn/mn/... 同一角色可能有多个前缀）。
    这样补上去的语音也能跟着「登場人物別音声」走：引擎刚为某角色设过的音量直接复用。 */
 /* 语音 ID 前缀 -> 角色分组。来源：JPVoice.map 里 28,617 行"台词说话人 + ID 前缀"统计
-   （kn 2660/ka 758 都是要；mn/mt 光伸；my/ma 真弓；h1/ho 抱月；a1/az あずさ；nz/nr 憲実；m1/mi 幹彦；h2/sh 繁）。 */
+   （kn 2660/ka 758 都是要；mn/mt 光伸；my/ma 真弓；h1/ho 抱月；a1/az あずさ；nz/nr 憲実；m1/mi 幹彦；h2/sh 繁）。
+   **注意这套编号是我们自己的**（和 JPVoice.chara 表里的一致，用于"学到的分量"那张表）。
+   引擎的角色号（= 设置页格子顺序）另见 CharaEngIdxOfPrefix()。 */
 static const struct { char p[4]; int grp; } g_prefGrp[] = {
     {"ka", 0}, {"kn", 0},
     {"m1", 1}, {"mi", 1},
@@ -3353,6 +3355,184 @@ static int ReadVoiceMuted(void)
     return flag == 0;          /* 0 = 静音 */
 }
 
+/* ---- 「登場人物個別音声」：直接读引擎里那 7/8 个值 ----------------------------
+   位置（反汇编 + 现场实测，2026-12-12）：
+       CGame = *(exe + 0x1AE554);   snd = *(CGame + 0x364);
+       dword = *(DWORD *)(snd + 0x5D4 + (idx / 6) * 4);
+       val   = (dword >> ((idx % 6) * 5)) & 0x1F;
+       if (val & 0x10) val -= 0x20;                （5 位有符号）
+   滑块范围 -10..10（config.fxf 的 charaVoiceVolumeMin/Max），0 = 正中间 = 原音量。
+
+   引擎的最终百分比 = 音声% + val * *(int *)(CGame + 0x741C)（本机 = 2），再夹到 0..100：
+       RVA 0x32F60（CGame 虚表 +0x264）：前缀 -> 角色号 -> snd 虚表 +0x48（= 0x1D850）
+                                         -> 5 位取值 -> imul [CGame+0x741C]
+       RVA 0x351A3：pct = 音声% + 上面那个值；clamp 0..100；call [通道虚表+0x14]
+       RVA 0xF99C0：SetVolume((pct - 100) * 100)
+   实测对齐：idx0（日向）= -10 时引擎给 ka 语音 -3100（-1100 + -2000）；
+             idx5（金子）= 0 时 mt 仍是 -1100。所以 **1 个单位 = 2 个点 = dsvol 200**。
+
+   角色号（idx）不是"我们自己的分组"：它是引擎 [CGame+0x3C] 那张组表的下标，
+   组表内容（现场 dump）= [ka] [mi] [az] [ho,sh] [ma] [mt] [nr]，正好就是设置页
+   那 7 条滑条的顺序（日向/月村/火浦/水川/木下/金子/土田；水川与木下共用第 4 格
+   是因为 ho(抱月) 和 sh(繁) 在引擎里算同一格）。所以这里不写死对应关系，而是
+   照抄引擎的换算链条「语音 ID 前两位 -> [CGame+0x3C0] 记录号 -> [CGame+0x3C] 组号」，
+   引擎认哪个前缀、怎么合并，这边就一模一样，永不脱节。 */
+#define OFF_CHARAVOL    0x5D4
+#define OFF_CHARASCALE  0x741C
+#define OFF_CHARPREFIX  0x3C0
+#define OFF_CHARGROUP   0x3C
+#define CHARA_READ_FAIL (-1000)
+
+/* 读第 idx 个角色音量（-10..10）；读不到返回 CHARA_READ_FAIL */
+static int ReadCharaVal(int idx)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    DWORD dw;
+    int v;
+
+    if (!g_exe || idx < 0 || idx > 71) return CHARA_READ_FAIL;
+    if (ImageSize(g_exe) <= 0x1AE554 + 4) return CHARA_READ_FAIL;
+    cg = *(void **)(base + 0x1AE554);
+    if (!cg) return CHARA_READ_FAIL;
+    __try {
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) return CHARA_READ_FAIL;
+        dw = *(DWORD *)((BYTE *)snd + OFF_CHARAVOL + (idx / 6) * 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return CHARA_READ_FAIL;
+    }
+    v = (int)((dw >> ((idx % 6) * 5)) & 0x1F);
+    if (v & 0x10) v -= 0x20;
+    if (v < -16 || v > 15) return CHARA_READ_FAIL;
+    return v;
+}
+
+/* 每单位对应几个百分点：[CGame+0x741C]，实测 2。读歪了退回 2。 */
+static int ReadCharaScale(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg;
+    int s;
+
+    if (!g_exe || ImageSize(g_exe) <= 0x1AE554 + 4) return 2;
+    cg = *(void **)(base + 0x1AE554);
+    if (!cg) return 2;
+    __try { s = *(int *)((BYTE *)cg + OFF_CHARASCALE); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 2; }
+    if (s < 0 || s > 8) return 2;
+    return s;
+}
+
+/* 引擎角色号的前缀退路。引擎表里只有 8 个"主"前缀（no/ka/mi/az/ho/sh/ma/mt/nr），
+   kn/m1/a1/69/70/h1/h5/my/mn/nz/35 这些"同一个人的另一种写法"它不认 —— 但对我们来说
+   就是同一个人，所以这里补齐。编号 = 设置页格子顺序 = 引擎组表顺序（现场 dump 过）：
+       0 日向 要(ka/kn)        1 月村 幹彦(mi/m1)      2 火浦 あずさ(az/a1/69/70)
+       3 水川 抱月(ho/h1/h5/48) 与 繁(sh/h2) 共用第 4 格
+       4 木下 真弓(ma/my)      5 金子 光伸(mt/mn)      6 土田 憲実(nr/nz/35)
+   证据：现场 dump [CGame+0x3C] 组表 = [ka] [mi] [az] [ho,sh] [ma] [mt] [nr]；
+   实测 日向=-10 时 ka 语音 -3100、金子=0 时 mt 语音 -1100；
+   设置页 7 格（日向/月村/火浦/水川/木下/金子/土田）与该顺序一一对应。 */
+static const struct { char p[4]; int idx; } g_engPrefGrp[] = {
+    {"ka", 0}, {"kn", 0},
+    {"m1", 1}, {"mi", 1},
+    {"az", 2}, {"a1", 2}, {"69", 2}, {"70", 2},
+    {"ho", 3}, {"h1", 3}, {"h5", 3}, {"48", 3},
+    {"sh", 3}, {"h2", 3},
+    {"ma", 4}, {"my", 4},
+    {"mt", 5}, {"mn", 5},
+    {"nr", 6}, {"nz", 6}, {"35", 6},
+};
+
+static int CharaEngIdxOfPrefix(const char *p)
+{
+    int i;
+    if (!p || !p[0] || !p[1]) return -1;
+    for (i = 0; i < (int)(sizeof(g_engPrefGrp) / sizeof(g_engPrefGrp[0])); i++)
+        if (g_engPrefGrp[i].p[0] == p[0] && g_engPrefGrp[i].p[1] == p[1])
+            return g_engPrefGrp[i].idx;
+    return -1;
+}
+
+/* 语音 ID（前两位）-> 引擎的角色号 idx（= 设置页格子序号 = 位域下标）。
+   完全照抄 RVA 0x32E40 + 0x459E60：     tab = *(void **)(CGame + 0x3C0)；tab+8 = 记录条数，tab+0xC = 记录基址（步长 0x100）
+     记录头两字节 = 小写化的语音前缀；引擎从记录 1 起、循环变量每次 +2（记录号 +1）地找。
+   命中后：组表 = *(void **)(CGame + 0x3C)；+0x234 开关、+0x1DC 数组、+0x1F0 条数；
+   每个元素指向 [条数][成员...]，成员等于"记录号"时返回该元素的下标（引擎再 dec）。
+   引擎表里没有的前缀（kn/m1/a1/69… 同角色的另一种写法）退回静态表 g_prefGrp。 */
+static int CharaIdxOfPrefix(const char *id)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg;
+    int result = -1;
+
+    if (!g_exe || !id || !id[0] || !id[1]) return -1;
+    if (ImageSize(g_exe) > 0x1AE554 + 4) {
+        cg = *(void **)(base + 0x1AE554);
+        if (cg) {
+            __try {
+                void *tab = *(void **)((BYTE *)cg + OFF_CHARPREFIX);
+                if (tab) {
+                    int cnt = *(int *)((BYTE *)tab + 8);
+                    BYTE *recs = *(BYTE **)((BYTE *)tab + 0xC);
+                    if (recs && cnt > 2 && cnt < 4096) {
+                        unsigned char a = (unsigned char)id[0] | 0x20;
+                        unsigned char b = (unsigned char)id[1] | 0x20;
+                        int step, recno;
+                        for (step = 2; step < cnt; step += 2) {
+                            BYTE *e = recs + ((DWORD)step / 2) * 0x100;
+                            int hit = -1;
+                            if (((e[0] | 0x20) != a) || ((e[1] | 0x20) != b)) continue;
+                            recno = step / 2;
+                            {
+                                void *grp = *(void **)((BYTE *)cg + OFF_CHARGROUP);
+                                if (grp && *(int *)((BYTE *)grp + 0x234)) {
+                                    void **arr = *(void ***)((BYTE *)grp + 0x1DC);
+                                    int n = *(int *)((BYTE *)grp + 0x1F0);
+                                    if (arr && n > 0 && n < 64) {
+                                        int g, j;
+                                        for (g = 0; g < n && hit < 0; g++) {
+                                            int *p = (int *)arr[g];
+                                            int m;
+                                            if (!p) continue;
+                                            m = p[0];
+                                            if (m <= 0 || m > 64) continue;
+                                            for (j = 0; j < m; j++)
+                                                if (p[1 + j] == recno) { hit = g; break; }
+                                        }
+                                    }
+                                }
+                            }
+                            /* 组表里没找到时引擎回的是记录号本身，再 dec */
+                            result = (hit >= 0) ? hit : recno - 1;
+                            if (hit < 0 && recno <= 0) result = -1;
+                            break;
+                        }
+                    }
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                result = -1;
+            }
+        }
+    }
+    if (result < 0) result = CharaEngIdxOfPrefix(id);
+    return result;
+}
+
+/* 这条补丁语音该拿到的"角色分量"，单位是百分点（= val * scale），0 = 不加减。 */
+static int CharaDeltaPct(const char *id, int *valOut, int *idxOut, int *scaleOut)
+{
+    int idx = CharaIdxOfPrefix(id);
+    int val = (idx >= 0) ? ReadCharaVal(idx) : CHARA_READ_FAIL;
+    int scale = ReadCharaScale();
+
+    if (valOut) *valOut = val;      /* 读不到时保留 CHARA_READ_FAIL，让调用方退到学习表 */
+    if (idxOut) *idxOut = idx;
+    if (scaleOut) *scaleOut = scale;
+    if (val == CHARA_READ_FAIL) return 0;
+    return val * scale;
+}
+
 /* 「音声を続ける」：实测在声音配置对象 +0x114 的最低位。
    设置成「×」(每句停) 时该位为 1；「○」(继续) 时为 0。
    我们补的台词在剧本里没有 voice 指令，引擎不会替我们停上一句，
@@ -6179,7 +6359,7 @@ static int GroupOfId(const char *id)
 
 static LONG DesiredPzVol(void)
 {
-    int pct, i, grp;
+    int pct, i, grp, cidx, cval, cscale, pct2;
     LONG vol, d;
     int have;
 
@@ -6187,11 +6367,32 @@ static LONG DesiredPzVol(void)
     if (ReadVoiceMuted()) return -10000;
 
     pct = ReadVoicePct();
-    vol = (pct >= 0) ? PctToDsVol(pct) : (g_lastVoiceVolOk ? g_lastVoiceVol : 0);
+    if (pct < 0) pct = 100;
+    vol = PctToDsVol(pct);
 
-    /* 「登場人物別音声」：两张表存的都是**分量**（= 引擎给该角色设的音量 − 当时的音声滑条值），
-       这里加到**当前**滑条值上，所以玩家中途改滑条也依然正确。
-       来源优先级：CHARASEED 实测（默认已关）> 观察引擎自己播语音得到的表。 */
+    /* 「登場人物別音声」：**每次现读**引擎里那个 5 位值，算式和引擎一字不差
+       （pct = 音声% + val*scale，夹到 0..100），所以玩家拖完滑条，下一句立刻跟着变，
+       拖回中间立刻恢复 —— 不存在"等某句原版语音才刷新"的窗口。
+       读不到（前缀不认 / 链路断了）才退回下面那张"观察引擎学到的分量"表。 */
+    {
+        int dpct = CharaDeltaPct(g_pzOrigId, &cval, &cidx, &cscale);
+        if (cidx >= 0 && cval != CHARA_READ_FAIL) {
+            pct2 = pct + dpct;
+            if (pct2 < 0) pct2 = 0;
+            if (pct2 > 100) pct2 = 100;
+            vol = PctToDsVol(pct2);
+            if (g_verbose) {
+                char m4[96];
+                wsprintfA(m4, "id=%.8s idx=%d val=%d x%d pct=%d->%d dsvol=%d",
+                          g_pzOrigId, cidx, cval, cscale, pct, pct2, (int)vol);
+                QLog("PZVOLCHARA", (int)vol, m4);
+            }
+            return vol;
+        }
+    }
+
+    /* 退路：观察引擎自己播语音学到的分量（表里存的是 delta，加到**当前**滑条值上）。
+       只在直读失败时用 —— 它只能"等某角色说过话"才更新，做不到立刻反应。 */
     grp = GroupOfId(g_pzOrigId);
     if (grp >= 0) {
         d = 0;
@@ -6207,10 +6408,10 @@ static LONG DesiredPzVol(void)
             vol += d;
             if (vol < -10000) vol = -10000;
             if (g_verbose) {
-                char m4[80];
-                wsprintfA(m4, "id=%.8s grp=%d delta=%d base=%d", g_pzOrigId, grp, (int)d,
-                          (int)PctToDsVol(pct >= 0 ? pct : 100));
-                QLog("PZVOLCHARA", (int)vol, m4);
+                char m4[96];
+                wsprintfA(m4, "id=%.8s grp=%d delta=%d base=%d (直读不可用)",
+                          g_pzOrigId, grp, (int)d, (int)PctToDsVol(pct));
+                QLog("PZVOLCHARA2", (int)vol, m4);
             }
         }
     }
@@ -6307,10 +6508,10 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     }
     if (IsVoiceBuf(self)) {
         g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
-        /* 「登場人物別音声」观察（本版的主要数据源）：
-           引擎给**它自己那条**语音设的音量里含角色分量。这里存的是**分量**
-           （= 引擎值 − 当时的音声滑条值），用的时候再加回当前滑条值，
-           所以玩家中途改滑条、改某角色音量都会自然跟上。
+        /* 「登場人物別音声」**校验用**观察（不再是主数据源 —— 现在直接读引擎那 8 个值）。
+           引擎给**它自己那条**语音设的音量里含角色分量，这里把引擎实测的 delta 和
+           "按位域算出来的 delta"并排打出来（CHARA-CHK），两边必须相等；
+           顺便把观测表更新一下，作为"直读不可用"时的退路。
            跳过 -10000（静音/预热）——那种值不含角色信息。 */
         if (v != -10000 && g_chanPrefix[0] &&
             (GetTickCount() - (DWORD)g_chanTick) < 400) {
@@ -6329,10 +6530,22 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
                     g_charaVolN++;
                 }
                 if (g_verbose) {
-                    char mc[88];
+                    int cval = 0, cidx = -1, cscale = 2;
+                    int dpct = CharaDeltaPct(g_chanId[0] ? g_chanId : g_chanPrefix,
+                                             &cval, &cidx, &cscale);
+                    char mc[120];
                     wsprintfA(mc, "id=%.8s grp=%d engine=%d base=%d delta=%d",
                               g_chanId, grp, (int)v, (int)base2, (int)delta);
                     QLog("CHARAVOL", found ? 1 : 2, mc);
+                    /* 位域推算 vs 引擎实测：相等才说明「直接读」这条路是对的 */
+                    if (cidx >= 0) {
+                        char mcc[120];
+                        wsprintfA(mcc, "id=%.8s idx=%d val=%d x%d => %d (engine %d)%s",
+                                  g_chanId, cidx, cval, cscale, dpct * 100, (int)delta,
+                                  (dpct * 100 == (int)delta) ? "" : "  <<< MISMATCH");
+                        QLog("CHARA-CHK", dpct * 100, mcc);
+                    }
+                    (void)dpct;
                 }
             }
         }
