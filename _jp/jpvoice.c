@@ -1435,6 +1435,7 @@ static int  g_accN;
 #define BL_MINLINE 4          /* 一页至少认得出这么多条才算履历页（正文对话框最多 3 行） */
 #define BL_MAXLINE 24
 static int  g_blPlay = 1;     /* blplay=1 */
+static int  g_blOpen = 0;     /* blopen=0：打开履历时不自动播（默认，实测太吵） */
 static int  g_blCurN, g_blPrevN, g_blSeenN;
 static int  g_blCurC[BL_MAXLINE], g_blCurR[BL_MAXLINE];
 static int  g_blPrevC[BL_MAXLINE], g_blPrevR[BL_MAXLINE];   /* 上一张"画好了"的页 */
@@ -3725,7 +3726,10 @@ static void BlPageEnd(void)
     }
 
     if (g_blPrevN == 0) {
-        pick = g_blCurN - 1;                 /* 刚打开：最下面（最新）那句 */
+        /* 刚打开履历：**不自动播**（实测这样很吵——玩家只是往上滚看一眼，
+           不该再响一遍刚才那句）。要打开就播，把 ini 的 blopen 设成 1。
+           这一页只作为"基准页"，之后滚一格的差异才算数。 */
+        pick = g_blOpen ? (g_blCurN - 1) : -1;
     } else {
         for (i = 0; i < g_blCurN; i++) {
             for (j = 0; j < g_blPrevN; j++)
