@@ -9,6 +9,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const ch = process.argv[2] || '0102';
 const focusRow = parseInt(process.argv[3] || '158', 10);
 const editRow = parseInt(process.argv[4] || '342', 10);
+const pickRow = parseInt(process.argv[5] || '0', 10);   // 顺便打印这一行的答案（查自动补齐）
 const html = fs.readFileSync(path.join(ROOT, '_analysis', 'quiz6', ch + '.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 
@@ -79,6 +80,12 @@ const probe = `
     out.before = e2.classList.contains('skipnum');
     setv(n2, '1347');
     out.after = e2.classList.contains('skipnum');
+    if (${pickRow} > 0) {
+      const pr = ${pickRow} - 1;
+      out.pickRow = ${pickRow};
+      out.pickVal = ans[pr] === undefined ? '(空)' : String(ans[pr]);
+      out.pickText = DATA.pc[pr] ? DATA.pc[pr].text.slice(0, 30).replace(/\\n/g, '') : '';
+    }
   } catch (e) {
     out.error = e.message;
     out.stack = (e.stack || '').split('\\n').slice(0, 4).join(' | ');
@@ -98,4 +105,5 @@ console.log('%s：PC 行 %d，maprow %d，nativo %d，skipnum(水蓝) %d，HTML 
   ch, r.pcRows, r.maprow, r.nativo, r.skip, r.skipHTML);
 console.log('  hlPS(行%d) → pcsel=%s（期望 true）', focusRow, r.pcsel);
 console.log('  setv(行%d→1347) 水蓝 %s → %s（期望变 false）', editRow, r.before, r.after);
+if (r.pickRow) console.log('  行%d 的答案=%s  %s', r.pickRow, r.pickVal, r.pickText || '');
 process.exit(0);

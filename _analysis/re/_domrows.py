@@ -20,5 +20,13 @@ for m in pat.finditer(h):
     no = int(m.group(2))
     if no not in want:
         continue
-    txt = re.sub(r"<[^>]+>", "", m.group(3))
-    print("行%-5d class=%-10r %s" % (no + 1, m.group(1), txt[:52]))
+    body = m.group(3)
+    txt = re.sub(r"<[^>]+>", "", body)
+    iv = re.search(r'id="in-\d+"[^>]*', body)
+    extra = ""
+    if iv:
+        tag = iv.group(0)
+        v = re.search(r'value="([^"]*)"', tag)
+        c = re.search(r'class="([^"]*)"', tag)
+        extra = "  input: value=%r class=%r" % (v.group(1) if v else "", c.group(1) if c else "")
+    print("行%-5d class=%-10r %s%s" % (no + 1, m.group(1), txt[:46], extra))

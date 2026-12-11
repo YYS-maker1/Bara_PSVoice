@@ -62,6 +62,7 @@
   <button class="primary" onclick="exportTSV()">导出 TSV</button>
   <button onclick="pickTSV()" title="把之前导出的 scene_XXXX.tsv 灌回来">载入 TSV</button>
   <button onclick="resetPre()">恢复预填</button>
+ <button onclick="var n=applyAutoFill(1); if(!n) alert('没有可自动补齐的（只差 2 且文本对得上的空格）');">自动补齐（差2）</button>
   <button onclick="clearAll()">清空</button>
   <input id="find" type="text" placeholder="查 PS 台词…（输入即跳，Enter＝下一处）"
          style="width:230px;height:24px;padding:2px 6px;border:1px solid #9aa4b1;border-radius:6px;text-align:left;font-size:13px"
@@ -113,6 +114,11 @@ function boot(){
    按 PC 行顺序走，记住"上一处算过的号"（填过的格子，或者原生语音行占用的号），
    当前这行填了号、且和它不连续（≠ 上一个 +1）→ 收进结果。
    场景切换、或号的场景字母变了，就重新开始比。 */
+function vidNumMap(){
+  const m = {};
+  (DATA.ps || []).forEach(r => { if (r.n && r.vid && !(r.vid in m)) m[r.vid] = r.n; });
+  return m;
+}
 function skipRows(pc, ans, pcDiv, scenes, ps){
   const vidNum = {};
   (ps || []).forEach(r => { if (r.n && r.vid && !(r.vid in vidNum)) vidNum[r.vid] = r.n; });
@@ -152,6 +158,81 @@ function markSkip(){
     if (bad.has(p.no)) row.classList.add("skipnum");
     else row.classList.remove("skipnum");
   });
+}
+/* ---- 自动补齐"只差 2"的空格 ---------------------------------------------------
+   场景：上一格填 855、下一格填 857，中间只隔着一句台词没填（856）。
+   做法：把中间那句的正文和"PS 编号 856 那句"比一下，够像才补 856。
+   比对前先归一化（去空白、去标点），相似度 ≥0.9 才算"对得上"。 */
+const NORM_PUNCT = "「」『』（）()…―—－-〜~!！?？、。,.・:：♪☆★";
+function normTxt(s){
+  return Array.from(String(s || "").replace(/[\s\u3000]/g, ""))
+    .filter(c => NORM_PUNCT.indexOf(c) < 0).join("");
+}
+function simTxt(a, b){
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length > b.length) { const t = a; a = b; b = t; }
+  if (b.indexOf(a) >= 0 && a.length >= Math.max(4, b.length * 0.6)) return 0.95;
+  const n = a.length, m = b.length;
+  let prev = new Array(m + 1).fill(0);
+  for (let i = 1; i <= n; i++){
+    const cur = new Array(m + 1).fill(0);
+    for (let j = 1; j <= m; j++)
+      cur[j] = a[i-1] === b[j-1] ? prev[j-1] + 1 : Math.max(prev[j], cur[j-1]);
+    prev = cur;
+  }
+  return prev[m] / Math.max(n, m);
+}
+function findGapFills(){
+  const VNUM = vidNumMap();
+  const byNum = {};
+  (DATA.ps || []).forEach(r => { if (r.n && r.vid && !(r.n in byNum)) byNum[r.n] = r.text; });
+  const fills = [];
+  let prev = null, ptag = null, between = [];
+  for (let i = 0; i < DATA.pc.length; i++){
+    const p = DATA.pc[i];
+    if (p.kind === "nar") continue;
+    const v = ans[p.no];
+    if (v !== undefined && v !== ""){
+      const m = String(v).match(/^([A-Z]?)(\d+)$/);
+      if (!m){ prev = null; ptag = null; between = []; continue; }
+      const tag = m[1] || "", num = parseInt(m[2], 10);
+      if (prev !== null && tag === ptag && num === prev + 2 && between.length === 1){
+        const mid = between[0];
+        const psTxt = byNum[prev + 1];
+        if (psTxt && mid.mapped && mid.state !== "native"){
+          const score = simTxt(normTxt(mid.text), normTxt(psTxt));
+          if (score >= 0.9) fills.push([mid.no, prev + 1, score]);
+        }
+      }
+      prev = num; ptag = tag; between = [];
+      continue;
+    }
+    if (p.state === "native" && p.nvid && (p.nvid in VNUM)){ prev = VNUM[p.nvid]; ptag = ""; between = []; continue; }
+
+    between.push(p);
+  }
+  return fills;
+}
+function applyAutoFill(flash){
+  const fills = findGapFills();
+  if (!fills.length) return 0;
+  fills.forEach(([no, num, score]) => {
+    ans[no] = String(num);
+    const inp = document.getElementById("in-" + no);
+    if (inp){
+      inp.value = String(num);
+      inp.className = "weak";            /* 自动补的当"待核对"看：黄框 */
+      if (flash){
+        inp.classList.add("flash");
+        setTimeout(() => inp.classList.remove("flash"), 900);
+      }
+    }
+    if (typeof console !== "undefined") console.log("自动补齐 行" + (no + 1) + " → " + num + "（相似度 " + score.toFixed(2) + "）");
+  });
+  save();
+  markSkip();
+  return fills.length;
 }
 let SHOWALL = false;
 function toggleAll(){ SHOWALL = document.getElementById("allRows").checked; render(); }
@@ -194,7 +275,7 @@ function render(){
       if (v && /^[A-Z]/.test(v) && scTag(pcDiv[i]) && v[0] !== scTag(pcDiv[i])) cls += " xs";
       cell = '<input id="in-' + p.no + '" type="text" size="4" value="' + (v || '') + '" class="' + cls +
              '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)"' +
-             ' onfocus="hlPS(this.value,' + p.no + ');lastInputId=this.id" onblur="hlPS(\'\',\'\')">' +
+             ' onfocus="hlPS(this.value,' + p.no + ');lastInputId=this.id" onblur="hlPS(\'\',\'\');applyAutoFill(1)">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
       cell = isNar ? '<span class="sc">（叙述）</span>'
@@ -465,6 +546,8 @@ function applyTSV(text, name){
 }
 
 boot(); render(); prog();
+/* 打开页面就先补一遍"只差 2"的空格（文本对得上才补）。之后可以用工具栏的按钮再跑。 */
+applyAutoFill(0); prog();
 (function(){
   const m = /#(\d+)/.exec(location.hash || "");
   if (m) setTimeout(() => syncScroll(parseInt(m[1], 10) - 1), 80);
