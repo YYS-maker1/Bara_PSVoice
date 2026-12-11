@@ -3750,7 +3750,14 @@ static void LoadPzVtb(void)
     }
     HeapFree(GetProcessHeap(), 0, buf);
     g_pzHaveOk = 1;
-    wsprintfA(b, "entries=%d", (int)n);
+    /* 顺手挑一条"包里确实有"的 id 当预热目标：native=1 时正文第一条补丁语音
+       在履历之前就要播，pz 包那时还没加载过 → 先让 worker 去加载一遍。 */
+    {
+        int e;
+        for (e = 0; e < 0x4000; e++)
+            if (PzHave(e)) { wsprintfA(g_pzHeatId, "pz%06d", e); break; }
+    }
+    wsprintfA(b, "entries=%d heat=%s", (int)n, g_pzHeatId[0] ? g_pzHeatId : "-");
     QLog("BLID-VTB", 0, b);
 }
 
@@ -6500,6 +6507,10 @@ static void InitOnce(void)
             QLog("AV-CFG", g_mapN, b);
         }
     }
+
+    /* 包内容表 + 预热目标：正文第一条补丁语音可能早于履历，必须提前把 pz 包加载进来
+       （native=1 时尤其重要，否则第一条是 LOADMISS 静音） */
+    LoadPzVtb();
 
     g_exe = GetModuleHandleW(NULL);
     if (g_exe) {
