@@ -183,6 +183,18 @@ function simTxt(a, b){
   }
   return prev[m] / Math.max(n, m);
 }
+/* 纯标点行（「？」「…………」「！？」）归一化后是空串，不能按"空==空"判等 ——
+   那样「？」和「…………」会被当成一样。这类改成比**原文**（只去空白）。 */
+function textScore(a, b){
+  const na = normTxt(a), nb = normTxt(b);
+  if (!na && !nb){
+    const ra = String(a || "").replace(/[\s\u3000]/g, "");
+    const rb = String(b || "").replace(/[\s\u3000]/g, "");
+    return ra === rb ? 1 : 0;
+  }
+  if (!na || !nb) return 0;
+  return simTxt(na, nb);
+}
 function findGapFills(){
   const VNUM = vidNumMap();
   const byNum = {};
@@ -201,7 +213,7 @@ function findGapFills(){
         const mid = between[0];
         const psTxt = byNum[prev + 1];
         if (psTxt && mid.mapped && mid.state !== "native"){
-          const score = simTxt(normTxt(mid.text), normTxt(psTxt));
+          const score = textScore(mid.text, psTxt);
           if (score >= 0.9) fills.push([mid.no, prev + 1, score]);
         }
       }
@@ -232,6 +244,8 @@ function applyAutoFill(flash){
   });
   save();
   markSkip();
+  const info = document.getElementById("findinfo");
+  if (info) info.textContent = "自动补齐 " + fills.length + " 条（黄框＝自动填的，请核对）";
   return fills.length;
 }
 let SHOWALL = false;
