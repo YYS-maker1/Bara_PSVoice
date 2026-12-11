@@ -1489,18 +1489,23 @@ static char g_recId[9];
 static int  g_recChap, g_recRec;
 static int  g_accN;
 
-/* ---------------- 履历（追憶）界面里回放补丁语音 ----------------
+/* ---------------- 履历（追憶）界面里的补丁语音 ----------------
    履历界面不是一行一行地画，而是**每 40~50ms 把整页（十来行）从上到下重新
    compose 一遍**（实机日志：同一串 COMPOSE 以 47ms 周期无限重复）。RecProbe
    的突发检测（RECBURST）本来就把这种整屏重刷挡在门外：不播、不动游标。
    这里在突发期间多做一件事：把这轮认出来的 (章,条号) 按顺序攒起来，
-   等下一轮从页面顶端重新开始（compose 的 y 变回小值）时，这一页就算画完了，
-   跟上一页比起来"这一轮新出现的那一条"，播它的补丁语音。
-   履历是滚轮一格滚一行的（实测：滚一格 = 顶上新露一行、底下挤掉一行），
-   所以每滚一格正好多出一条 —— 播的就是刚滚出来的那一句。 */
+   等下一轮从页面顶端重新开始（compose 的 y 变回小值）时，这一页就算画完了。
+
+   **画完这一页要做什么，由 blplay 决定**（2026-12-12 起默认 0）：
+     · 认条（记页）本身照做 —— ♪ 按钮和"写进引擎 voice id 表"都要靠它
+       （g_recLineChap/g_recLineRec），和自动播无关；
+     · `blplay=0`（默认）：**滚动不出声**。玩家在追憶里一行一行滚着看，
+       不该每滚一格就响一句（用户报的就是这个）；想听就点行首那个 ♪。
+     · `blplay=1`：恢复旧行为 —— 滚一格播刚滚出来的那一句。 */
 #define BL_MINLINE 4          /* 一页至少认得出这么多条才算履历页（正文对话框最多 3 行） */
 #define BL_MAXLINE 24
-static int  g_blPlay = 1;     /* blplay=1 */
+static int  g_blPlay = 0;     /* blplay=0（默认）：履历里**滚动不出声**，只认条给 ♪ 用；
+                                 =1 恢复"滚一格播刚滚出来的那句" */
 static int  g_blOpen = 0;     /* blopen=0：打开履历时不自动播（默认，实测太吵） */
 static int  g_blCurN, g_blPrevN, g_blSeenN;
 static int  g_blCurC[BL_MAXLINE], g_blCurR[BL_MAXLINE];
@@ -4464,6 +4469,11 @@ static void BlPageEnd(void)
         }
         if (best > 20) {
             QLog("BL-OUT", g_blCurR[pick], b);
+        } else if (!g_blPlay) {
+            /* blplay=0（默认）：只认条（给 ♪ 用），**滚动不出声**。
+               玩家在追憶里一行一行滚着看，不该每滚一格就响一句。
+               想听就点行首那个 ♪（引擎自己画的那个，blid=1）。 */
+            QLog("BL-QUIET", g_blCurR[pick], b);
         } else {
             QLog("BL-PAGE", g_blCurN, b);
             BlPlayOne(g_blCurC[pick], g_blCurR[pick]);
@@ -4480,7 +4490,10 @@ static int BlNote(int chap, int rec)
     int i;
     DWORD now;
 
-    if (!g_blPlay || !g_recPlay || !g_recsN) return;
+    if (!g_recPlay || !g_recsN) return;
+    /* 注意：这里**不**看 g_blPlay。认条（页表）除了"决定自动播哪一条"，
+       还负责给 ♪ 按钮/引擎的 voice id 表提供 (章,条号)（见 g_recLineChap），
+       所以就算 blplay=0（滚动不出声）也必须照常记页。 */
     now = GetTickCount();
     /* 只认"一直在重刷"的情况（履历界面是每 47ms 一页、停不下来）；
        正文里连点跳过造成的两三帧突发（<400ms）不算履历，页表一律清空 */
@@ -7180,7 +7193,8 @@ static void InitOnce(void)
     QLog("INIT", 0, g_iniPath[0] ? g_iniPath : "(no ini)");
     /* 探针开着就直接说一声：不然一旦 ini 没读到，实机那一趟就白测了 */
     if (g_blProbe) QLog("BLPROBE", 1, "no audio; log LINE/LP/FR only");
-    if (g_recPlay && g_blPlay) QLog("BLPLAY", 1, "backlog replay on (blplay=1)");
+    if (g_recPlay && g_blPlay) QLog("BLPLAY", 1, "backlog scroll-replay ON (blplay=1)");
+    else if (g_recPlay) QLog("BLPLAY", 0, "backlog scroll-replay off (blplay=0); click the note to play");
     if (g_blId) QLog("BLID", 1, "engine voice-id writer on (blid=1)");
     {
         char b[300];
