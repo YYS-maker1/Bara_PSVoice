@@ -129,10 +129,10 @@ function skipRows(pc, ans, pcDiv, scenes, ps){
       if (!m){ prev = null; ptag = null; continue; }
       const tag = m[1] || "", num = parseInt(m[2], 10);   /* 只填数字 = 本章全局编号，不带场景字母 */
       if (prev !== null && tag === ptag){
-        const step = num - prev;
-        /* 只标"漏了号"：比上一个多出 1 个以上、但又不是离谱的大跳
-           （step<=0 或 step>20 多半是换脚本/换编号，不标，只重设基准） */
-        if (step > 1 && step <= 20) out.add(p.no);
+        /* 只要不是"上一个 +1"就标：漏号(+2..)、倒退(负数)、大跳都算非连续。
+           （0102 第 162 行 1462 → 1392 这种"脚本切换重新起号"也会被标，
+             用户明确要"不连续就标"，所以不特判。） */
+        if (num !== prev + 1) out.add(p.no);
       }
       prev = num; ptag = tag;
       continue;
