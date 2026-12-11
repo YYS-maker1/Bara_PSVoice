@@ -6163,40 +6163,6 @@ static void SeedOneChara(void)
     }
 }
 
-/* 引擎给它**我们自己的** pz 缓冲算出来的音量 =「音声」滑条 × 该角色分量。
-   这是「登場人物別音声」最可靠的数据源：每一条补丁语音都能拿到，
-   不依赖"这个角色的原版语音有没有播过"，所以玩家一改滑条，下一条就跟着变。
-   这里只用它校准 g_charaVol 里的分量（给"引擎答 0"的兜底路径用）。 */
-static void NotePzEngineVol(LONG v)
-{
-    int pct, grp, i;
-    LONG delta;
-
-    if (v == -10000) return;                    /* 静音，不含角色信息 */
-    pct = ReadVoicePct();
-    if (pct < 0) return;
-    grp = GroupOfId(g_pzOrigId);
-    if (grp < 0 || grp >= CHARA_MAX) return;
-    delta = v - PctToDsVol(pct);
-    /* 只收"像滑块档位"的值：[-2000,+2000] 且 100 的整数倍。
-       （config.fxf 里 charaVoiceVolumeMin/Max = -10..10，实测每档 200；
-         这条过滤顺便把引擎淡入淡出的中间值挡在外面，别学进表里。） */
-    if (delta > 2000 || delta < -2000 || (delta % 100) != 0) return;
-    for (i = 0; i < g_charaVolN; i++)
-        if (g_charaVol[i].grp == grp) { g_charaVol[i].vol = delta; break; }
-    if (i >= g_charaVolN && g_charaVolN < CHARVOL_MAX) {
-        g_charaVol[g_charaVolN].grp = grp;
-        g_charaVol[g_charaVolN].vol = delta;
-        g_charaVolN++;
-    }
-    if (g_verbose) {
-        char mc[88];
-        wsprintfA(mc, "id=%.8s grp=%d delta=%d base=%d src=pz",
-                  g_pzOrigId, grp, (int)delta, (int)PctToDsVol(pct));
-        QLog("CHARAVOL", 3, mc);
-    }
-}
-
 static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
@@ -6217,29 +6183,22 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     }
     if (g_ourBuf && (GetTickCount() - (DWORD)g_ourTick) > 4000) g_ourBuf = NULL;
     if (g_ourBuf && self == g_ourBuf) {
-        if (v != 0) {
-            /* 引擎自己算过这一条：它的值 =「音声」滑条 × 该角色分量（× 总音量/静音），
-               和原版语音走同一条公式 —— **以它为准**，不要用我们那张表去覆盖。
-               旧代码是无条件覆盖，于是玩家把角色滑条拉回去之后，补丁语音
-               还钉在旧分量上（听起来"怎么调都还是轻"）。 */
-            NotePzEngineVol(v);
-            g_ourVol = v;                    /* PZVOLLOCK 重设时保持引擎这个值 */
-            if (g_verbose) {
-                char m6[72];
-                wsprintfA(m6, "vol=%d (engine computed)", (int)v);
-                QLog("PZVOLENG", (int)v, m6);
-            }
-        } else {
-            /* 引擎答 0 = 它不知道这条该多响（pz 前缀认不出角色）。
-               这时才用我们自己算的值（音声滑条 + 学到的角色分量）。 */
-            LONG want = DesiredPzVol();
-            if (want != 0) {
-                char m3[96];
-                wsprintfA(m3, "engine-asked=0 -> use-ours=%d", (int)want);
-                QLog("PZVOLFIX", (int)want, m3);
-                v = want;
-                g_ourVol = v;
-            }
+        LONG want = DesiredPzVol();
+        /* 诊断：把引擎给**我们这条 pz 缓冲**的原始值记下来，和"我们自己算的"并排。
+           用途：判断引擎到底会不会给 pz 语音算角色分量（它给原生语音算）。
+           engine == 音声滑条值 → 引擎没算角色；engine 比音声小 → 引擎算了角色。 */
+        if (g_verbose && v != 0) {
+            char m6[80];
+            wsprintfA(m6, "engine=%d ours=%d base=%d id=%.8s",
+                      (int)v, (int)want, (int)PctToDsVol(ReadVoicePct() >= 0 ? ReadVoicePct() : 100),
+                      g_pzOrigId);
+            QLog("PZVOLASK", (int)v, m6);
+        }
+        if (v != want) {
+            char m3[96];
+            wsprintfA(m3, "engine-asked=%d -> forced=%d", (int)v, (int)want);
+            QLog("PZVOLFIX", (int)want, m3);
+            v = want;
         }
     }
     if (IsVoiceBuf(self)) {
