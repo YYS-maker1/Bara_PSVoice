@@ -480,27 +480,90 @@ function findGapFills(){
   }
   return fills;
 }
-function applyAutoFill(flash){
-  const fills = findGapFills();
-  if (!fills.length) return 0;
-  fills.forEach(([no, num, score]) => {
-    ans[no] = String(num);
-    const inp = document.getElementById("in-" + no);
-    if (inp){
-      inp.value = String(num);
-      inp.className = "weak";            /* 自动补的当"待核对"看：黄框 */
-      if (flash){
-        inp.classList.add("flash");
-        setTimeout(() => inp.classList.remove("flash"), 900);
+/* 只有一个"上一格"锚点的情况（下面没有可用的下一个号，或者下一个号是倒退的另一段）：
+   上一个已填 N、这一行紧跟着就空着，且它是"这段里第一条没填的台词行"。
+   这时候光看编号 N+1 的文本还不够，再加一道**上下文**确认：
+   这一行后面紧跟的旁白，要和 PS 里"编号 N+1 那行之后"的旁白对得上（PS 那边旁白也在表里，
+   只是没有编号）。两道都对上才补。 */
+function findContextFills(){
+  const ps = DATA.ps || [];
+  const VNUM = vidNumMap();
+  const idxOfN = {};
+  ps.forEach((r, i) => { if (r.n && !(r.n in idxOfN)) idxOfN[r.n] = i; });
+  const used = {};
+  DATA.pc.forEach(p => {
+    const v = ans[p.no];
+    const m = String(v === undefined ? "" : v).match(/^([A-Z]?)([0-9]+)$/);
+    if (m) used[m[1] + parseInt(m[2], 10)] = 1;
+  });
+  const fills = [];
+  let prev = null, ptag = null, cand = 0;
+  for (let i = 0; i < DATA.pc.length; i++){
+    const p = DATA.pc[i];
+    if (p.kind === "nar") continue;
+    const v = ans[p.no];
+    if (v !== undefined && v !== ""){
+      const m = String(v).match(/^([A-Z]?)([0-9]+)$/);
+      if (!m){ prev = null; ptag = null; cand = 0; continue; }
+      prev = parseInt(m[2], 10); ptag = m[1] || ""; cand = 0;
+      continue;
+    }
+    if (p.state === "native" && p.nvid && (p.nvid in VNUM)){
+      prev = VNUM[p.nvid]; ptag = ""; cand = 0; continue;
+    }
+    /* 只有"紧跟着上一个已填号的第一条空行"才试，避免连排空格乱猜 */
+    if (prev !== null && cand === 0 && p.mapped && p.state !== "native" && !used[ptag + (prev + 1)]){
+      const want = prev + 1, pi = idxOfN[want];
+      if (pi !== undefined && ps[pi].text && textScore(p.text, ps[pi].text) >= 0.9){
+        /* 上下文：这条后面的旁白要和 PS 里 want 之后的旁白对得上 */
+        let narr = null;
+        for (let k = i + 1; k < DATA.pc.length && k <= i + 4; k++){
+          if (DATA.pc[k].kind === "nar" && DATA.pc[k].text){ narr = DATA.pc[k]; break; }
+        }
+        if (narr){
+          for (let q = pi + 1; q < ps.length && q <= pi + 8; q++){
+            if (!ps[q].text) continue;
+            if (textScore(narr.text, ps[q].text) >= 0.9){
+              fills.push([p.no, want, 1.0]);
+              break;
+            }
+          }
+        }
       }
     }
-    if (typeof console !== "undefined") console.log("自动补齐 行" + (no + 1) + " → " + num + "（相似度 " + score.toFixed(2) + "）");
+    cand++;
+  }
+  return fills;
+}
+function commitFills(fills){
+  fills.forEach(([no, num]) => {
+    ans[no] = String(num);
+    const inp = document.getElementById("in-" + no);
+    if (inp){ inp.value = String(num); inp.className = "weak"; }
   });
+}
+function applyAutoFill(flash){
+  const all = [];
+  let f = findGapFills();
+  if (f.length){ commitFills(f); all.push(...f); }
+  f = findContextFills();
+  if (f.length){ commitFills(f); all.push(...f); }
+  if (!all.length) return 0;
+  if (flash){
+    all.forEach(([no]) => {
+      const inp = document.getElementById("in-" + no);
+      if (!inp) return;
+      inp.classList.add("flash");
+      setTimeout(() => inp.classList.remove("flash"), 900);
+    });
+  }
+  if (typeof console !== "undefined")
+    all.forEach(([no, num, score]) => console.log("自动补齐 行" + (no + 1) + " → " + num + "（" + score.toFixed(2) + "）"));
   save();
   markSkip();
   const info = document.getElementById("findinfo");
-  if (info) info.textContent = "自动补齐 " + fills.length + " 条（黄框＝自动填的，请核对）";
-  return fills.length;
+  if (info) info.textContent = "自动补齐 " + all.length + " 条（黄框＝自动填的，请核对）";
+  return all.length;
 }
 function render(){
   const psDiv = PS_DIV, pcDiv = PC_DIV;
