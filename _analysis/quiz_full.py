@@ -453,12 +453,22 @@ function findGapFills(){
       const m = String(v).match(/^([A-Z]?)(\d+)$/);
       if (!m){ prev = null; ptag = null; between = []; continue; }
       const tag = m[1] || "", num = parseInt(m[2], 10);
-      if (prev !== null && tag === ptag && num === prev + 2 && between.length === 1){
-        const mid = between[0];
-        const psTxt = byNum[prev + 1];
-        if (psTxt && mid.mapped && mid.state !== "native"){
-          const score = textScore(mid.text, psTxt);
-          if (score >= 0.9) fills.push([mid.no, prev + 1, score]);
+      if (prev !== null && tag === ptag){
+        /* 上一个 N 和这一个 M 之间空了 gap = M-N-1 行：如果中间正好有 gap 条待填台词行，
+           就按 PS 编号 N+1 … M-1 逐句比文本，**全部对得上**才一起补（差 1 / 差 2 / 差 3 都试）。 */
+        const gap = num - prev - 1;
+        if (gap >= 1 && gap <= 3 && between.length === gap){
+          const out = [];
+          let ok = true;
+          for (let k = 0; k < gap; k++){
+            const mid = between[k], want = prev + 1 + k;
+            const psTxt = byNum[want];
+            if (!mid.mapped || mid.state === "native" || !psTxt){ ok = false; break; }
+            const sc = textScore(mid.text, psTxt);
+            if (sc < 0.9){ ok = false; break; }
+            out.push([mid.no, want, sc]);
+          }
+          if (ok) out.forEach(x => fills.push(x));
         }
       }
       prev = num; ptag = tag; between = [];

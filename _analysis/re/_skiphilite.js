@@ -70,6 +70,7 @@ const probe = `
       if (e && e.classList.contains('skipnum')) skip++;
     });
     out.skip = skip;
+    out.info = (document.getElementById('findinfo') || {}).textContent || '';
     // 聚焦 → 那一行应有 pcsel（柠檬黄）
     const n1 = ${focusRow} - 1;
     hlPS(String(ans[n1] || ''), n1);
@@ -103,6 +104,7 @@ if (r.error) {
 }
 console.log('%s：PC 行 %d，maprow %d，nativo %d，skipnum(水蓝) %d，HTML 里直接带 skipnum %d',
   ch, r.pcRows, r.maprow, r.nativo, r.skip, r.skipHTML);
+if (r.info) console.log('  页面提示：%s', r.info);
 console.log('  hlPS(行%d) → pcsel=%s（期望 true）', focusRow, r.pcsel);
 console.log('  setv(行%d→1347) 水蓝 %s → %s（期望变 false）', editRow, r.before, r.after);
 if (r.pickRow) console.log('  行%d 的答案=%s  %s', r.pickRow, r.pickVal, r.pickText || '');
