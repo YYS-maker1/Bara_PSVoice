@@ -37,4 +37,4 @@ for line in open(os.path.join(OUT, "prefilled_ps.tsv"), encoding="utf-8"):
             print("✗ %s 行%d → %d\n    行正文 %s\n    PS正文 %s" % (ch, no, m, text[:50], body[:50]))
     elif rows <= 12:
         print("✓ %s 行%d → %d  %s" % (ch, no, m, text.replace("\n", "⏎")[:46]))
-print("\n核对 %d 行，正文不一致 %d 行" % (rows, bad))
+print("\n核对 %d 行，正文不一致 %d 行（其余是按位置/唯一正文配对填的）" % (rows, bad))

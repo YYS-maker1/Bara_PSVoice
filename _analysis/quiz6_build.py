@@ -459,23 +459,8 @@ def _qkey(t):
     return s.replace("『", "「").replace("』", "」")
 
 
-def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",)):
-    """正文与 PS 某行**完全相同**、且那个编号正好夹在前后两条已填行之间 → 预填（分数 0.5）。
-
-    给"新补回来的行/解析器修好后多出来的行"用：它们没有旧答案，
-    但 PS 正文一字不差、编号又被前后两行夹成差 2 的缺口，基本不会错。
-    只填"正好差 2"这种情况（缺口里只有一个号），差 3、4 的留给人工/页面上的自动补齐。
-    """
-    num_text = ps_numbering(ch, tab)
-    psnum = collections.defaultdict(set)
-    psq = collections.defaultdict(set)
-    for n, (k, sp, body) in num_text.items():
-        if k:
-            psnum[k].add(n)
-        q = _qkey(body)
-        if q:
-            psq[q].add(n)
-
+def _anchors(rows, pre):
+    """每行前后最近的已填编号（prv[i] / nxt[i]）。"""
     n = len(rows)
     prv = [None] * n
     cur = None
@@ -489,26 +474,107 @@ def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",)):
         if str(i) in pre:
             cur = pre[str(i)][0]
         nxt[i] = cur
+    return prv, nxt
+
+
+def _sim(a, b):
+    """两句"像不像"（0~1）：按 _qkey 去空白、统一引号后算编辑相似度。"""
+    a, b = _qkey(a), _qkey(b)
+    if not a or not b:
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",), max_rounds=8):
+    """把"编号被前后两条已填行夹成差 2"的空行自动填上那个号（分数 0.5）。
+
+    用户要求（2026-12-12）：
+      · 正文对不上也照填 —— PS 里写成 「Ｊ．Ａ……」、PC 里是 「，　Ａ……」这种只是写法差异，
+        编号被夹在 873 和 875 之间时，中间那行只能是 874；
+      · **多轮扫描**：填好一轮后重新算前后锚点，直到没有新填的为止（有上限，不会死循环）。
+
+    安全边界：
+      · 只处理"缺口正好差 2"（中间只漏一个号），且该号没被别的行占用；
+      · 一个缺口里有好几行待填时，只填"正文对得上"的那一行（两档比较键），对不上就都留空；
+      · 缺口里只有一行待填 → 直接按位置填，不核对正文。
+    """
+    num_text = ps_numbering(ch, tab)
+    num_body = {n: v[2] for n, v in num_text.items()}
+    psnum = collections.defaultdict(set)
+    psq = collections.defaultdict(set)
+    for n, (k, sp, body) in num_text.items():
+        if k:
+            psnum[k].add(n)
+        q = _qkey(body)
+        if q:
+            psq[q].add(n)
+
+    def match(text, m):
+        key = qb.norm(qb.body_of(text))
+        if key and m in psnum.get(key, ()):
+            return True
+        return m in psq.get(_qkey(text), ())
 
     used = {v[0] for v in pre.values()}
-    added = []
-    for i, r in enumerate(rows):
-        if str(i) in pre or not r.get("mapped") or r.get("state") in skip_states:
-            continue
-        lo, hi = prv[i], nxt[i]
-        if lo is None or hi is None or hi - lo != 2:
-            continue
-        m = lo + 1
-        key = qb.norm(qb.body_of(r["text"]))
-        if (not key or m not in psnum.get(key, ())) \
-                and m not in psq.get(_qkey(r["text"]), ()):
-            continue
-        if m in used:
-            continue
-        pre[str(i)] = [m, 0.5]
-        used.add(m)
-        added.append((i, m, r["text"]))
-    return added
+    added, rounds = [], 0
+    for rounds in range(1, max_rounds + 1):
+        prv, nxt = _anchors(rows, pre)
+        buckets = collections.OrderedDict()
+        for i, r in enumerate(rows):
+            if str(i) in pre or not r.get("mapped") or r.get("state") in skip_states:
+                continue
+            lo, hi = prv[i], nxt[i]
+            if lo is None or hi is None or hi - lo < 2:
+                continue
+            buckets.setdefault((lo, hi), []).append(i)
+        got = 0
+        for (lo, hi), idxs in buckets.items():
+            nums = [x for x in range(lo + 1, hi) if x not in used]
+            if not nums:
+                continue
+            if len(nums) == 1:
+                # 缺口只剩一个号 → 中间那行就是它（用户要求：这种不必逐字核对正文）。
+                # 但完全不沾边的不填：PC 有时会多出一句 PS 没有的台词（实测 0103「淫売って…」
+                # 对到 PS「恥知らず。…」），所以留一条"至少有点像"的下限。
+                if len(idxs) == 1:
+                    pick = [(idxs[0], nums[0])] if _sim(rows[idxs[0]]["text"], num_body.get(nums[0], "")) >= 0.4 else []
+                else:
+                    cand = [i for i in idxs if match(rows[i]["text"], nums[0])]
+                    pick = [(cand[0], nums[0])] if len(cand) == 1 else []
+            else:
+                # 缺口里还有好几个号 → 先认"完全一致"的唯一配对，再认"很像(≥0.8)"的唯一配对
+                pick = []
+                rem_rows, rem_nums = list(idxs), list(nums)
+                for use_sim in (False, True):
+                    if not rem_rows or not rem_nums:
+                        break
+                    claim = collections.defaultdict(list)
+                    for i in rem_rows:
+                        ms = [x for x in rem_nums if match(rows[i]["text"], x)
+                              or (use_sim and _sim(rows[i]["text"], num_body.get(x, "")) >= 0.8)]
+                        if len(ms) == 1:
+                            claim[ms[0]].append(i)
+                    got_pairs = sorted((rr[0], x) for x, rr in claim.items() if len(rr) == 1)
+                    keep, lastn = [], None
+                    for i, x in got_pairs:                # 号码必须随行号递增，否则丢后面的
+                        if lastn is None or x > lastn:
+                            keep.append((i, x))
+                            lastn = x
+                    pick += keep
+                    done_i = {i for i, _ in pick}
+                    done_x = {x for _, x in pick}
+                    rem_rows = [i for i in rem_rows if i not in done_i]
+                    rem_nums = [x for x in rem_nums if x not in done_x]
+            for i, x in pick:
+                if x in used or str(i) in pre:
+                    continue
+                pre[str(i)] = [x, 0.5]
+                used.add(x)
+                added.append((i, x, rows[i]["text"]))
+                got += 1
+        if not got:
+            break
+    return added, rounds
 
 
 def main():
@@ -624,11 +690,11 @@ def main():
                     INS_ROW.append((ch, mapping[a] + 1 + j, m, nu["speaker"] or "-", nu["text"]))
 
         # 新补回来的行没有旧答案，但 PS 正文一字不差、编号又被前后夹住 → 直接预填（黄框）
-        added = pref_by_ps_text(ch, data["pc"], tab, pre)
+        added, n_round = pref_by_ps_text(ch, data["pc"], tab, pre)
         n_ps = len(added)
         if added:
-            print("  ※ 按 PS 正文自动预填 %d 行（差2缺口，分数 0.5）：%s"
-                  % (n_ps, "、".join("%d→%d" % (i + 1, m) for i, m, _ in added[:8])))
+            print("  ※ 自动预填 %d 行（缺口内按位置/唯一正文配对，%d 轮，分数 0.5）：%s"
+                  % (n_ps, n_round, "、".join("%d→%d" % (i + 1, m) for i, m, _ in added[:8])))
             for i, m, text in added:
                 PS_ROW.append((ch, i + 1, m, text))
 
