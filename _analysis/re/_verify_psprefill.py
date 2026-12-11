@@ -29,7 +29,7 @@ for line in open(os.path.join(OUT, "prefilled_ps.tsv"), encoding="utf-8"):
     num, data = cache[ch]
     k, sp, body = num.get(m, ("", "", ""))
     rowkey = qb.norm(qb.body_of(text))
-    ok = (rowkey == k)
+    ok = (rowkey and rowkey == k) or (q6._qkey(text) and q6._qkey(text) == q6._qkey(body))
     rows += 1
     if not ok:
         bad += 1

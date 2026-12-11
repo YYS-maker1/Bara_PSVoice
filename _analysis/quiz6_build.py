@@ -447,6 +447,18 @@ def insert_shared_lines(ch, units, tab, pre):
     return out, also
 
 
+def _qkey(t):
+    """第二档比较键：**保留标点**，但把两种引号当成同一种（『』=「」），并去掉空白。
+
+    实测 0102 PS 1306 是 『…………』、问卷那边同一行是 「…………」：
+    按 `qb.norm`（把标点全删掉）两边都变成空串，永远对不上；按"去空白后逐字相同、
+    引号统一"就能对上。用户要求这种情况也算一样。
+    """
+    s = qb.body_of(t)
+    s = s.replace("\r\n", "").replace("\n", "").replace("\u3000", "").replace(" ", "")
+    return s.replace("『", "「").replace("』", "」")
+
+
 def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",)):
     """正文与 PS 某行**完全相同**、且那个编号正好夹在前后两条已填行之间 → 预填（分数 0.5）。
 
@@ -456,9 +468,13 @@ def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",)):
     """
     num_text = ps_numbering(ch, tab)
     psnum = collections.defaultdict(set)
+    psq = collections.defaultdict(set)
     for n, (k, sp, body) in num_text.items():
         if k:
             psnum[k].add(n)
+        q = _qkey(body)
+        if q:
+            psq[q].add(n)
 
     n = len(rows)
     prv = [None] * n
@@ -484,7 +500,10 @@ def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",)):
             continue
         m = lo + 1
         key = qb.norm(qb.body_of(r["text"]))
-        if not key or m not in psnum.get(key, ()) or m in used:
+        if (not key or m not in psnum.get(key, ())) \
+                and m not in psq.get(_qkey(r["text"]), ()):
+            continue
+        if m in used:
             continue
         pre[str(i)] = [m, 0.5]
         used.add(m)
