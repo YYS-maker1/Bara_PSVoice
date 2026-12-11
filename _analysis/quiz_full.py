@@ -274,6 +274,10 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
  tr.nativo td{color:#5b7a5b;background:#f2faf2}
  tr.nativo .spk{color:#6f8f6f}
  tr.maprow td{background:#fffbeb}
+ /* 编号断档：这一行填的号 ≠「上一处算过的号 + 1」（中间漏了号）→ 水蓝色。
+    不能盖过柠檬黄：tr.pshl / tr.pcsel 带 !important，优先级比这里高，所以黄还在。
+    原生语音行也"占用"一个号，会被当成参考点（否则每个原生行都会误报一次）。 */
+ tr.skipnum td{background:#b2ebf2}
  input.mapped{background:#fef3c7;border-color:#f59e0b}
  input.xs{background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700}
  input.flash{background:#bbf7d0 !important;border-color:#16a34a !important}
@@ -318,7 +322,7 @@ TPL = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
   <thead><tr><th>行</th><th>PC 剧本</th><th>对应 PS 编号</th></tr></thead><tbody id="tb-pc"></tbody></table></div>
 </div>
 <div class="foot">左栏编号带场景字母（A1、B2…）；右栏填编号时可只填数字（=本场景），也可填别的字母去引用**其它场景**的语音（会变成紫色）。
- 灰色=旁白，绿=PC 原生有语音，黄框=补丁已配待你核对，白框=待填。<b>双击场景标题</b>左右同步跳转；<span class="kbd">Alt+↑/↓</span> 换场景。</div>
+ 灰色=旁白，绿=PC 原生有语音，黄框=补丁已配待你核对，白框=待填，<b>水蓝=编号断档</b>（这行填的号不是上一处+1）。<b>双击场景标题</b>左右同步跳转；<span class="kbd">Alt+↑/↓</span> 换场景。</div>
 <script>
 const DATA = __DATA__;
 const KEY = "quiz3:" + DATA.chapter;
@@ -348,6 +352,52 @@ function boot(){
     if (/^\d+$/.test(v) && tagOf[k]) ans[k] = tagOf[k] + v;
   }
   localStorage.setItem(KEY, JSON.stringify(ans));
+}
+/* "编号断档"判定（纯函数，方便离线测）：
+   按 PC 行顺序走，记住"上一处算过的号"（填过的格子，或者原生语音行占用的号），
+   当前这行填了号、且和它不连续（≠ 上一个 +1）→ 收进结果。
+   场景切换、或号的场景字母变了，就重新开始比。 */
+function skipRows(pc, ans, pcDiv, scenes, ps){
+  const vidNum = {};
+  (ps || []).forEach(r => { if (r.n && r.vid && !(r.vid in vidNum)) vidNum[r.vid] = r.n; });
+  const out = new Set();
+  let prev = null, ptag = null, curTag = "";
+  for (let i = 0; i < pc.length; i++){
+    const p = pc[i];
+    if (i in pcDiv){                       /* 换场景：重新起算 */
+      curTag = scenes[pcDiv[i]].tag || "";
+      prev = null; ptag = null;
+    }
+    if (p.kind === "nar") continue;
+    const v = ans[p.no];
+    if (v !== undefined && v !== ""){
+      const m = String(v).match(/^([A-Z]?)(\d+)$/);
+      if (!m){ prev = null; ptag = null; continue; }
+      const tag = m[1] || curTag, num = parseInt(m[2], 10);
+      if (prev !== null && tag === ptag){
+        const step = num - prev;
+        /* 只标"漏了号"：比上一个多出 1 个以上、但又不是离谱的大跳
+           （step<=0 或 step>20 多半是换脚本/换编号，不标，只重设基准） */
+        if (step > 1 && step <= 20) out.add(p.no);
+      }
+      prev = num; ptag = tag;
+      continue;
+    }
+    /* 没填：原生语音行占用了一个号，也要算进"上一处" */
+    if (p.state === "native" && p.nvid && (p.nvid in vidNum)){
+      prev = vidNum[p.nvid]; ptag = curTag;
+    }
+  }
+  return out;
+}
+function markSkip(){
+  const bad = skipRows(DATA.pc, ans, PC_DIV, DATA.scenes, DATA.ps);
+  DATA.pc.forEach(p => {
+    const row = document.getElementById("pc-" + p.no);
+    if (!row) return;
+    if (bad.has(p.no)) row.classList.add("skipnum");
+    else row.classList.remove("skipnum");
+  });
 }
 function render(){
   const psDiv = PS_DIV, pcDiv = PC_DIV;
@@ -404,6 +454,7 @@ function render(){
   const sel = document.getElementById("sel");
   sel.innerHTML = DATA.scenes.map((s, i) =>
     '<option value="' + i + '">' + (i + 1) + '. ' + esc(s.title) + '　' + esc(s.pair) + '</option>').join("");
+  markSkip();
 }
 function setv(no, v){
   v = (v || "").trim().toUpperCase();
@@ -421,6 +472,7 @@ function setv(no, v){
     if (document.activeElement === inp) hlPS(v, no);
   }
   save();
+  markSkip();      /* 断档高亮要跟着输入实时更新 */
 }
 let lastInputId = null;
 function fillToActive(num){
