@@ -32,7 +32,8 @@ A = qb.A
 ROOT = qb.ROOT
 OUT = os.path.join(A, "quiz6")
 
-INS_ROW = []          # 补回来的行：(章, PS编号, 说话人, 正文)，最后写到 quiz6/inserted.tsv
+INS_ROW = []          # 补回来的行：(章, 新行下标, PS编号, 说话人, 正文)，最后写到 quiz6/inserted.tsv
+PS_ROW = []           # 按 PS 正文自动预填的行：(章, 显示行号, PS编号, 正文)，写到 quiz6/prefilled_ps.tsv
 
 KANA = re.compile(r"[\u3041-\u309f\u30a0-\u30ff]")
 CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
@@ -446,10 +447,56 @@ def insert_shared_lines(ch, units, tab, pre):
     return out, also
 
 
+def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",)):
+    """正文与 PS 某行**完全相同**、且那个编号正好夹在前后两条已填行之间 → 预填（分数 0.5）。
+
+    给"新补回来的行/解析器修好后多出来的行"用：它们没有旧答案，
+    但 PS 正文一字不差、编号又被前后两行夹成差 2 的缺口，基本不会错。
+    只填"正好差 2"这种情况（缺口里只有一个号），差 3、4 的留给人工/页面上的自动补齐。
+    """
+    num_text = ps_numbering(ch, tab)
+    psnum = collections.defaultdict(set)
+    for n, (k, sp, body) in num_text.items():
+        if k:
+            psnum[k].add(n)
+
+    n = len(rows)
+    prv = [None] * n
+    cur = None
+    for i in range(n):
+        if str(i) in pre:
+            cur = pre[str(i)][0]
+        prv[i] = cur
+    nxt = [None] * n
+    cur = None
+    for i in range(n - 1, -1, -1):
+        if str(i) in pre:
+            cur = pre[str(i)][0]
+        nxt[i] = cur
+
+    used = {v[0] for v in pre.values()}
+    added = []
+    for i, r in enumerate(rows):
+        if str(i) in pre or not r.get("mapped") or r.get("state") in skip_states:
+            continue
+        lo, hi = prv[i], nxt[i]
+        if lo is None or hi is None or hi - lo != 2:
+            continue
+        m = lo + 1
+        key = qb.norm(qb.body_of(r["text"]))
+        if not key or m not in psnum.get(key, ()) or m in used:
+            continue
+        pre[str(i)] = [m, 0.5]
+        used.add(m)
+        added.append((i, m, r["text"]))
+    return added
+
+
 def main():
     only = None
     dry = False
     INS_ROW.clear()
+    PS_ROW.clear()
     for a in sys.argv[1:]:
         if a == "--dry":
             dry = True
@@ -557,6 +604,15 @@ def main():
                 for j, (m, nu) in enumerate(lst):
                     INS_ROW.append((ch, mapping[a] + 1 + j, m, nu["speaker"] or "-", nu["text"]))
 
+        # 新补回来的行没有旧答案，但 PS 正文一字不差、编号又被前后夹住 → 直接预填（黄框）
+        added = pref_by_ps_text(ch, data["pc"], tab, pre)
+        n_ps = len(added)
+        if added:
+            print("  ※ 按 PS 正文自动预填 %d 行（差2缺口，分数 0.5）：%s"
+                  % (n_ps, "、".join("%d→%d" % (i + 1, m) for i, m, _ in added[:8])))
+            for i, m, text in added:
+                PS_ROW.append((ch, i + 1, m, text))
+
         # 已经判成"原生语音"的行不需要答案：旧答案落在这些行上的就丢掉，
         # 否则导出时会给原生行也写一个补丁 id（= 双声）。这类行会显示「原生语音」。
         nat_nos = {p["no"] for p in data["pc"] if p["state"] == "native"}
@@ -577,8 +633,8 @@ def main():
         n_new = len(units)
         n_dial = sum(1 for u in units if u["kind"] in ("line", "psych"))
         n_todo = sum(1 for e in data["pc"] if e["mapped"])
-        print("%s  PC 行 %d（台词行 %d）｜待补 %d｜预填 %d（旧答案 %d+%d+%d，落在原生行丢掉 %d）"
-              % (ch, n_new, n_dial, n_todo, len(pre), n_seq, n_txt, n_suf, n_drop))
+        print("%s  PC 行 %d（台词行 %d）｜待补 %d｜预填 %d（旧答案 %d+%d+%d，PS正文 %d，落在原生行丢掉 %d）"
+              % (ch, n_new, n_dial, n_todo, len(pre), n_seq, n_txt, n_suf, n_ps, n_drop))
         if not dry:
             qf.OUT = OUT
             p = qf.gen(ch, data)
@@ -628,6 +684,15 @@ th{background:#f0f3f7}a{color:#2563eb}small{color:#666}.note{background:#fff8e1;
             for ch, idx, m, spk, text in INS_ROW:
                 f.write("%s\t%d\t%d\t%s\t%s\n" % (ch, idx, m, spk, text.replace("\n", "\\n")))
         print("写出 %s（%d 行）" % (p, len(INS_ROW)))
+
+    if not dry and PS_ROW:
+        p = os.path.join(OUT, "prefilled_ps.tsv")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write("# 没有旧答案、但正文和 PS 某行完全相同且编号正好夹在前后两行之间 —— 自动预填 0.5\n")
+            f.write("# 章\t显示行号\tPS编号\t正文\n")
+            for ch, no, m, text in PS_ROW:
+                f.write("%s\t%d\t%d\t%s\n" % (ch, no, m, text.replace("\n", "\\n")))
+        print("写出 %s（%d 行）" % (p, len(PS_ROW)))
     return 0
 
 
