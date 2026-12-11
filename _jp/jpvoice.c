@@ -3695,6 +3695,65 @@ static int BlIdCheck(DWORD_PTR obj)
     return 1;
 }
 
+/* ---------- pz.vtb：确认"我们真有这条录音" ----------------------------
+   包是离线打的（_analysis/mkpzvpk.py，条目号 = JPVoice.idx 的值）。
+   map/recvoice 一变，包就可能过期；过期时引擎按 id 查不到条目，
+   表现是"点 ♪ 还在放上一条的声音"（实机踩过：序章 314/315/316 全缺）。
+   所以写 id 之前先核对 pz.vtb —— 宁可这一行不画 ♪，也不留一颗点不响的。 */
+static BYTE g_pzHave[0x4000 / 8];      /* AFS 条目号 0..0x3FFF 位图 */
+static int  g_pzHaveOk;                /* 1 = 读到过 pz.vtb */
+static int  g_pzHaveSkip;              /* 因为"包里没有"跳过的行数（日志用） */
+
+static int PzHave(int e)
+{
+    if (e < 0 || e >= 0x4000) return 0;
+    return (g_pzHave[e >> 3] >> (e & 7)) & 1;
+}
+
+static void LoadPzVtb(void)
+{
+    char path[MAX_PATH], b[64];
+    HANDLE h;
+    DWORD got = 0, sz, n;
+    BYTE *buf;
+    int i;
+
+    if (g_pzHaveOk || !g_dllDir[0]) return;
+    wsprintfA(path, "%s\\cdvaw\\pz.vtb", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { QLog("BLID-NOVTB", 0, path); return; }
+    sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz < 12 || sz > 8u * 1024 * 1024) {
+        CloseHandle(h);
+        QLog("BLID-NOVTB", (int)sz, "bad size");
+        return;
+    }
+    buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz);
+    if (!buf) { CloseHandle(h); return; }
+    if (!ReadFile(h, buf, sz, &got, NULL) || got != sz) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        CloseHandle(h);
+        return;
+    }
+    CloseHandle(h);
+    n = sz / 12;                                  /* 每条 = id[8] + u32 offset */
+    for (i = 0; i < (int)n; i++) {
+        BYTE *e = buf + (size_t)i * 12;
+        int v = 0, k;
+        if (e[0] != 'p' || e[1] != 'z') continue;
+        for (k = 2; k < 8; k++) {
+            if (e[k] < '0' || e[k] > '9') { v = -1; break; }
+            v = v * 10 + (e[k] - '0');
+        }
+        if (v >= 0 && v < 0x4000) g_pzHave[v >> 3] |= (BYTE)(1u << (v & 7));
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    g_pzHaveOk = 1;
+    wsprintfA(b, "entries=%d", (int)n);
+    QLog("BLID-VTB", 0, b);
+}
+
 static void BlIdBind(const char *why)
 {
     DWORD_PTR obj;
@@ -3770,6 +3829,16 @@ static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     k = LookupIdx(vid);
     if (k < 0) return;
     wsprintfA(pz, "pz%06d", k);
+
+    /* 包里没有这条录音 → 写了也是"点 ♪ 放上一条"，宁可不写（也不画 ♪） */
+    LoadPzVtb();
+    if (g_pzHaveOk && !PzHave(k)) {
+        if (g_pzHaveSkip < 12) {
+            g_pzHaveSkip++;
+            BlIdLog(-1, pz, chap, rec, "(not in pz.vtb, skip)");
+        }
+        return;
+    }
 
     obj = (DWORD_PTR)g_blObj;
     if (!obj || !BlIdCheck(obj)) {
