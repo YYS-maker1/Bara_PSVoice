@@ -237,8 +237,9 @@ def main():
             made.append((ch, p, n_todo, len(pre), n_old, n_dial))
 
     if not dry and len(made) > 1:
+        # 索引里点章节号 = 新窗口打开（原来的问卷是原地跳转，容易把索引页面刷掉）
         rows = "\n".join(
-            '<tr><td>%d</td><td><a href="%s.html">%s</a></td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>'
+            '<tr><td>%d</td><td><a href="%s.html" target="_blank" rel="noopener">%s</a></td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>'
             % (i + 1, htmllib.escape(ch), htmllib.escape(ch), ntodo, ndial, npre, nold)
             for i, (ch, p, ntodo, npre, nold, ndial) in enumerate(made))
         h = """<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>问卷 quiz6</title>
