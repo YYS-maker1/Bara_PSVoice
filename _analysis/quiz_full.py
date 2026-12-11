@@ -361,19 +361,17 @@ function skipRows(pc, ans, pcDiv, scenes, ps){
   const vidNum = {};
   (ps || []).forEach(r => { if (r.n && r.vid && !(r.vid in vidNum)) vidNum[r.vid] = r.n; });
   const out = new Set();
-  let prev = null, ptag = null, curTag = "";
+  let prev = null, ptag = null;
   for (let i = 0; i < pc.length; i++){
     const p = pc[i];
-    if (i in pcDiv){                       /* 换场景：重新起算 */
-      curTag = scenes[pcDiv[i]].tag || "";
-      prev = null; ptag = null;
-    }
+    /* 注意：**不**在场景分隔处重置 —— PS 编号是跨场景连续的
+       （0102 第 336 行 1344 → 第 342 行 1346，中间隔着一个场景标题，确实漏了 1345）。 */
     if (p.kind === "nar") continue;
     const v = ans[p.no];
     if (v !== undefined && v !== ""){
       const m = String(v).match(/^([A-Z]?)(\d+)$/);
       if (!m){ prev = null; ptag = null; continue; }
-      const tag = m[1] || curTag, num = parseInt(m[2], 10);
+      const tag = m[1] || "", num = parseInt(m[2], 10);   /* 只填数字 = 本章全局编号，不带场景字母 */
       if (prev !== null && tag === ptag){
         const step = num - prev;
         /* 只标"漏了号"：比上一个多出 1 个以上、但又不是离谱的大跳
@@ -385,7 +383,7 @@ function skipRows(pc, ans, pcDiv, scenes, ps){
     }
     /* 没填：原生语音行占用了一个号，也要算进"上一处" */
     if (p.state === "native" && p.nvid && (p.nvid in vidNum)){
-      prev = vidNum[p.nvid]; ptag = curTag;
+      prev = vidNum[p.nvid]; ptag = "";
     }
   }
   return out;

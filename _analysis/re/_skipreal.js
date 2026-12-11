@@ -27,6 +27,14 @@ const bad = skipRows(DATA.pc, ans, PC_DIV, DATA.scenes, DATA.ps);
 const filled = Object.keys(ans).length;
 const pct = (100 * bad.size / Math.max(1, filled)).toFixed(1);
 console.log('%s：预填 %d 条，被标"断档"的 %d 条（%s%%）', ch, filled, bad.size, pct);
+
+// 可选：查某一行（1 起）有没有被标
+const probe = parseInt(process.argv[4] || '0', 10);
+if (probe > 0) {
+  const no = probe - 1;
+  const p = DATA.pc[no];
+  console.log('  行%d：答案=%s 被标=%s  %s', probe, ans[no] === undefined ? '(空)' : ans[no], bad.has(no), p.text.slice(0, 34).replace(/\n/g, ''));
+}
 let n = 0;
 for (const no of [...bad].sort((a, b) => a - b)) {
   if (n++ >= show) break;

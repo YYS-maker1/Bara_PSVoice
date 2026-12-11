@@ -43,9 +43,14 @@ const ans3 = {};
 const bad3 = skipRows(pc, ans3, pcDiv, scenes, ps);
 console.log('用例3（全空）→', [...bad3], '（期望 []）');
 
-// 场景切换后重新起算
+// 场景切换后**不**重置（PS 编号跨场景连续）——用户实测 0102：336 行 1344 → 342 行 1346，
+// 中间隔着一个场景标题，确实漏了 1345，应该标。
 const pc2 = [row(0, 'line'), row(1, 'line'), row(2, 'line')];
 const pcDiv2 = { 0: 0, 2: 1 };
 const scenes2 = [{ tag: 'A' }, { tag: 'B' }];
-const bad4 = skipRows(pc2, { 0: '5', 1: '8', 2: '9' }, pcDiv2, scenes2, ps);
-console.log('用例4（换场景）→', [...bad4], '（期望 [1]）');
+const bad4 = skipRows(pc2, { 0: '1344', 1: '1346', 2: '1347' }, pcDiv2, scenes2, ps);
+console.log('用例4（跨场景 + 漏号）→', [...bad4], '（期望 [1]）');
+
+// 显式带场景字母、且字母不同 → 不比较
+const bad5 = skipRows(pc2, { 0: 'A5', 1: 'B9', 2: 'B10' }, pcDiv2, scenes2, ps);
+console.log('用例5（不同场景字母）→', [...bad5], '（期望 []）');
