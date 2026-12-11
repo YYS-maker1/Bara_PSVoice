@@ -621,6 +621,13 @@ static int   g_cmpY;
 /* 这一轮"突发重刷"是从什么时候开始的：履历（追憶）会一直重刷，正文里只是
    偶尔一两帧。只认持续 400ms 以上的重刷，正文里连点跳过时就不会误判成履历。 */
 static DWORD g_burstTick;
+/* 履历的 ♪ 按钮（实现见下面"履历回放"那一节，这里先声明给合成钩子用） */
+static int  g_blBtn;
+static int  g_recBurstSuppress;       /* 整屏重刷（履历/追憶）中：只认不播、不动游标 */
+static int  g_recLineChap, g_recLineRec;   /* 最近一次"一句的开头"认成哪条（♪ 按钮用） */
+static const char *VoiceOfRec(int chap, int rec);
+static void BlBtnMark(unsigned src);
+static void BlBtnAdd(int chap, int rec, int x, int y, const char *id);
 
 #define CMPHIST 8
 /* 去重按 (指针, 内容哈希)：引擎会反复重用同一块行缓冲（每 1024 字节一格），
@@ -789,12 +796,32 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
     g_lastCmpTick = now;
 
     SafeCopy(txt, (const char *)src, (int)sizeof(txt), (int)sizeof(txt));
+    /* 上一轮我们自己插的 ♪：认台词之前先去掉了，不然后面每一轮都认不出来 */
+    if ((unsigned char)txt[0] == 0x81 && (unsigned char)txt[1] == 0xF4)
+        memmove(txt, txt + 2, lstrlenA(txt));           /* 连 NUL 一起前移 */
     if (txt[0]) {
         char u8[80];
         Cp932ToUtf8(txt, (int)lstrlenA(txt), u8, (int)sizeof(u8));
         QLog("CMPTXT", slot, u8);
         g_cmpY = a4;                        /* 履历里 a4 = 这一行的基线 y */
+        g_recLineChap = 0;                  /* 每次合成先清，认出"一句的开头"再置位 */
+        g_recLineRec = 0;
         RecProbe(txt);                      /* B 方案：原文 → (章,条号) → 语音 */
+        /* 履历页里"我们补过音"的行：行首插个 ♪ 让引擎自己画（♪ 按钮） */
+        if (g_blBtn && g_recBurstSuppress && g_recLineChap > 0) {
+            const char *vid = VoiceOfRec(g_recLineChap, g_recLineRec);
+            if (vid && !(vid[0] == '-' && vid[1] == 0)) {
+                if (g_verbose > 1) {
+                    char mb[96];
+                    wsprintfA(mb, "a3=%d a4=%d chap=%d rec=%d txt=%s",
+                              a3, a4, g_recLineChap, g_recLineRec, txt);
+                    QLog("BL-MARK", g_recLineRec, mb);
+                }
+                BlBtnMark(src);
+                /* 按钮框：以这一行文本的左上角为基准（a3/a4 就是合成用的那对坐标） */
+                BlBtnAdd(g_recLineChap, g_recLineRec, a3, a4, vid);
+            }
+        }
     }
 
     if (slot < 0) {
@@ -1390,7 +1417,6 @@ static char g_acc[ACCN][256];
 static int  g_recLastChap;
 static int  g_recHit, g_recHitPlayed;
 static int  g_recPlayNow;                 /* 这次的命中是"新的一条记录" → 该播 */
-static int  g_recBurstSuppress;           /* 整屏重刷（履历/追憶）：只认不播、不动游标 */
 static int  g_playedChap = -1, g_playedRec = -1;   /* 上一次真的播过的记录 */
 static int  g_lastHitChap, g_lastHitRec;  /* 最近一次认得的那条（重复 compose 用） */
 static char g_recId[9];
@@ -1416,7 +1442,8 @@ static int  g_blSeenC[BL_MAXLINE], g_blSeenR[BL_MAXLINE];   /* 上一轮看到�
 static int  g_blLastChap = -1, g_blLastRec = -1;   /* 履历里上一次真播的那条 */
 static int  g_blLastY;        /* 上一行 compose 的基线 y（判"这一轮从头开始了"） */
 static DWORD g_blTick;        /* 最近一次履历 compose 的时刻（超时 = 已经退出履历） */
-static void BlNote(int chap, int rec);
+static int  BlNote(int chap, int rec);
+static int  g_recLineChap, g_recLineRec;   /* 最近一次"一句的开头"认成哪条（♪ 按钮用） */
 
 /* 这个"全文键"是不是最近认出的那几条记录自己的全文？
    （= 拼起来的文本就是那条记录，只是被引擎折成了两屏） */
@@ -1589,10 +1616,14 @@ static void RecProbe(const char *src)
         if (g_recBurstSuppress) {
             /* 整屏重刷：认出哪条都只记日志，不播、不动游标。
                但履历（追憶）界面本身也要能回放 —— 记进页表，页画完了再决定播哪条 */
+            int isNew;
             g_recHit = 1;
             g_recPlayNow = 0;
             g_lastHitChap = 0;
-            BlNote(chap, rec);
+            isNew = BlNote(chap, rec);
+            /* ♪ 按钮只插在"这一条第一次出现的那一行"（折行的第二屏不插） */
+            g_recLineChap = (isNew && hit == 1) ? chap : 0;
+            g_recLineRec = (isNew && hit == 1) ? rec : 0;
             goto accpush;
         }
         /* hit==2：拼起来的文本 == 刚才那条记录的全文，就是同一句折行的后半屏。
@@ -3520,6 +3551,117 @@ static void PlayMapped(const char *id, int file, int rec)
 /* ------------------------------------------------------------------ */
 /* 履历（追憶）界面的回放：机制说明见 RecProbe 上面那段                */
 /* ------------------------------------------------------------------ */
+
+/* ---------- 履历里的 ♪ 按钮（"点它就重放这一句"） ----------
+   引擎只给"脚本里有 voice 指令"的行画 ♪（那是 PC 原生配音），我们补的行没有，
+   所以自己补一个：
+     · 画：在引擎合成用的那块文本缓冲里**行首插一个 ♪**（cp932 81 F4）。合成钩子
+       在引擎读文本之前调用，插进去引擎就会照这段文本画 —— ♪ 正好落在说话人名字
+       左边。插之前先看行首有没有 ♪，插过就不再插（同一行每 47ms 会重新合成一次）。
+     · 点：后台线程 10ms 轮询左键，落到那一行的 ♪ 框里就播这一条的补丁语音。
+   开关：ini 的 blbtn=1（默认开，设 0 就只剩自动翻页播、没有 ♪ 按钮）。 */
+#define BLMARK "\x81\xF4"          /* cp932 的 ♪ */
+#define BLMARKLEN 2
+#define BLBTN_KEEP 32
+typedef struct { int chap, rec, x, y; char id[9]; DWORD t; } BLBTNX;
+static int   g_blBtn = 1;          /* blbtn=1 */
+static BLBTNX g_blBtnX[BLBTN_KEEP];
+static int   g_blBtnN, g_blBtnI;
+static int   g_mouseWas;
+
+static void BlBtnAdd(int chap, int rec, int x, int y, const char *id)
+{
+    BLBTNX *e;
+    int i;
+
+    if (!g_blBtn || !id || !id[0]) return;
+    for (i = 0; i < g_blBtnN && i < BLBTN_KEEP; i++) {          /* 同一行只留一条 */
+        int k = (g_blBtnI - 1 - i + BLBTN_KEEP * 2) % BLBTN_KEEP;
+        if (g_blBtnX[k].chap == chap && g_blBtnX[k].rec == rec &&
+            g_blBtnX[k].x == x) {
+            g_blBtnX[k].y = y;
+            g_blBtnX[k].t = GetTickCount();
+            return;
+        }
+    }
+    e = &g_blBtnX[g_blBtnI % BLBTN_KEEP];
+    e->chap = chap;
+    e->rec = rec;
+    e->x = x;
+    e->y = y;
+    e->t = GetTickCount();
+    lstrcpynA(e->id, id, (int)sizeof(e->id));
+    g_blBtnI++;
+    if (g_blBtnN < BLBTN_KEEP) g_blBtnN++;
+}
+
+/* 行首插 ♪（点完之后引擎马上就拿这段文本去画） */
+static void BlBtnMark(unsigned src)
+{
+    char *p = (char *)src;
+    int len;
+
+    if (!g_blBtn || !p || !PlausiblePtr(p)) return;
+    __try {
+        if ((unsigned char)p[0] == 0x81 && (unsigned char)p[1] == 0xF4) return;   /* 插过了 */
+        len = lstrlenA(p);
+        if (len <= 0 || len > 200) return;
+        memmove(p + BLMARKLEN, p, (size_t)len + 1);
+        p[0] = (char)0x81;
+        p[1] = (char)0xF4;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+/* 鼠标左键落到某个 ♪ 框里 → 播那一条 */
+static void BlBtnClick(int sx, int sy)
+{
+    HWND h;
+    POINT pt;
+    DWORD now = GetTickCount();
+    int i;
+
+    if (!g_blBtn || !g_blBtnN) return;
+    h = FindWindowA("Baranokinibaranohanasaku_reclass", NULL);
+    if (!h) h = GetForegroundWindow();
+    if (!h) return;
+    pt.x = sx;
+    pt.y = sy;
+    if (!ScreenToClient(h, &pt)) return;
+    for (i = 0; i < g_blBtnN; i++) {
+        BLBTNX *e = &g_blBtnX[i];
+        if (!e->id[0]) continue;
+        if ((DWORD)(now - e->t) > 800) continue;          /* 早就滚出屏幕了 */
+        /* ♪ 就在这一行文本的最左边：坐标是实机量出来的 ——
+           合成坐标 a3/a4 → 客户区文本左上角 ≈ (a3+14, a4+11)，行高 24px。
+           框比字形略大一点（上下各放几像素），免得非得点在笔画上。 */
+        if (pt.x >= e->x + 2 && pt.x <= e->x + 40 &&
+            pt.y >= e->y - 2 && pt.y <= e->y + 26) {
+            char b[96];
+            wsprintfA(b, "chap=%d rec=%d vid=%s at=%d,%d", e->chap, e->rec, e->id,
+                      (int)pt.x, (int)pt.y);
+            QLog("BL-CLICK", e->rec, b);
+            PlayMapped(e->id, -1, -1);
+            return;
+        }
+    }
+}
+
+static DWORD WINAPI BlBtnThread(LPVOID param)
+{
+    (void)param;
+    for (;;) {
+        int down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0;
+        if (down && !g_mouseWas) {
+            POINT pt;
+            if (GetCursorPos(&pt)) BlBtnClick((int)pt.x, (int)pt.y);
+        }
+        g_mouseWas = down;
+        Sleep(10);
+    }
+    return 0;
+}
+
 static void BlPlayOne(int chap, int rec)
 {
     const char *vid = VoiceOfRec(chap, rec);
@@ -3629,7 +3771,7 @@ static void BlPageEnd(void)
 }
 
 /* 履历里每认出一条（突发期间）就记一笔 */
-static void BlNote(int chap, int rec)
+static int BlNote(int chap, int rec)
 {
     int i;
     DWORD now;
@@ -3643,7 +3785,7 @@ static void BlNote(int chap, int rec)
         g_blPrevN = 0;
         g_blSeenN = 0;
         g_blLastY = 0;
-        return;
+        return 0;
     }
     /* 0.6 秒没有履历 compose = 已经退出履历，页表作废（下次进来重新算"刚打开"） */
     if (g_blTick && (DWORD)(now - g_blTick) > 600) {
@@ -3660,12 +3802,14 @@ static void BlNote(int chap, int rec)
     }
     g_blLastY = g_cmpY;
     for (i = 0; i < g_blCurN; i++)
-        if (g_blCurC[i] == chap && g_blCurR[i] == rec) return;
+        if (g_blCurC[i] == chap && g_blCurR[i] == rec) return 0;   /* 这一轮已经见过 */
     if (g_blCurN < BL_MAXLINE) {
         g_blCurC[g_blCurN] = chap;
         g_blCurR[g_blCurN] = rec;
         g_blCurN++;
+        return 1;                                  /* 这一轮第一次见到这一条 */
     }
+    return 0;
 }
 
 /* worker side of PlayMapped */
@@ -4804,6 +4948,8 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "recplay"))    g_recPlay = (int)strtol(val, NULL, 0);
     /* 履历（追憶）界面里回放补丁语音：滚轮每滚一格，播刚滚出来的那一句 */
     else if (TrimCmp(key, "blplay"))     g_blPlay = (int)strtol(val, NULL, 0);
+    /* 履历里的 ♪ 按钮：点它就重放那一句（画法是往合成文本行首插一个 ♪） */
+    else if (TrimCmp(key, "blbtn"))      g_blBtn = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -6012,6 +6158,8 @@ static void InitOnce(void)
     FlushLog();
 
     CloseHandle(CreateThread(NULL, 0, Worker, NULL, 0, NULL));
+    /* 履历 ♪ 按钮的点击检测：10ms 轮询左键（worker 那 40ms 会漏掉快按） */
+    CloseHandle(CreateThread(NULL, 0, BlBtnThread, NULL, 0, NULL));
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
