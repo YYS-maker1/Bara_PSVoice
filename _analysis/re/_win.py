@@ -144,6 +144,48 @@ def shot(hwnd, out):
     print("shot %s  %dx%d  printwindow=%s lines=%d" % (out, w, h, bool(ok), lines))
 
 
+def shot_full(hwnd, out):
+    """截**整个窗口**（含标题栏/边框）。
+
+    原来的 shot() 用 GetClientRect 定尺寸（800x600）却按 PW_RENDERFULLCONTENT
+    渲染整个窗口，于是图 = 窗口图左上 800x600 的一块：右边少 16px、下边少 39px
+    被切掉（客户区底部的内容看不见，曾经因此找不到「戻る」这类按钮）。
+    这里用 GetWindowRect 定尺寸，客户区坐标 = 图像坐标 - (8,31)。
+    """
+    from PIL import Image
+    wr = RECT()
+    u32.GetWindowRect(hwnd, ctypes.byref(wr))
+    w, h = wr.R - wr.L, wr.B - wr.T
+    hdc = u32.GetDC(hwnd)
+    mdc = g32.CreateCompatibleDC(hdc)
+    bmp = g32.CreateCompatibleBitmap(hdc, w, h)
+    old = g32.SelectObject(mdc, bmp)
+    ok = u32.PrintWindow(hwnd, mdc, 2)
+    if not ok:
+        u32.PrintWindow(hwnd, mdc, 0)
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                    ("biPlanes", wt.WORD), ("biBitCount", wt.WORD),
+                    ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                    ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                    ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+    bi = BIH()
+    bi.biSize = ctypes.sizeof(BIH)
+    bi.biWidth = w
+    bi.biHeight = -h
+    bi.biPlanes = 1
+    bi.biBitCount = 32
+    buf = ctypes.create_string_buffer(w * h * 4)
+    lines = g32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
+    img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+    g32.SelectObject(mdc, old)
+    g32.DeleteObject(bmp)
+    g32.DeleteDC(mdc)
+    u32.ReleaseDC(hwnd, hdc)
+    img.save(out)
+    print("shotfull %s  %dx%d  printwindow=%s lines=%d" % (out, w, h, bool(ok), lines))
+
+
 def _click(hwnd, x, y, hold, right=False):
     bring(hwnd)
     ox, oy = client_origin(hwnd)
@@ -188,6 +230,10 @@ def main():
         out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "_analysis", "_game.png")
         bring(w["hwnd"])
         shot(w["hwnd"], out)
+    elif cmd in ("shotfull", "shotf"):
+        out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "_analysis", "_game_full.png")
+        bring(w["hwnd"])
+        shot_full(w["hwnd"], out)
     elif cmd in ("click", "rclick"):
         x, y = int(sys.argv[2]), int(sys.argv[3])
         hold = int(sys.argv[4]) if len(sys.argv) > 4 else 450

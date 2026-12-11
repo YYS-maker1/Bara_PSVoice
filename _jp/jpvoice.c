@@ -179,6 +179,11 @@ static char g_pzOrigId[16];
 #define CHARA_MAX 16
 static int  g_charaComp[CHARA_MAX];      /* 角色分量（1/100 dB） */
 static int  g_charaCompOk[CHARA_MAX];
+/* chseed=1 才会做"静默预热测量角色分量"。默认 **0**：
+   实测这条路测不出东西 —— 我们自己 CallPC 播一条种子语音时，引擎并不会按角色重算音量
+   （它给的是通道记录里的旧值/0），所以 comp 恒为 0，却会把"已测准"标记上，
+   反而把 `g_charaVol`（观察引擎真实语音得到的表）挡住。角色音量改由后者提供。 */
+static int  g_chSeed = 0;
 static int  g_seedGrp = -1;
 static void *g_seedBuf;
 static volatile LONG g_seedTick;
@@ -5407,7 +5412,7 @@ static DWORD WINAPI Worker(LPVOID param){
                 if (g_curFile < 0 && nowt - t0 > 700) {
                     /* 角色音量预热只服务于"我们自己播放时的音量补偿"，native=0 时永远用不到，
        而且它会往引擎通道槽里写东西 —— 关掉原生通道就一并不做。 */
-    if (!g_safe && g_native) SeedOneChara();
+    if (!g_safe && g_native && g_chSeed) SeedOneChara();
                     t0 = nowt;
                 }
             }
@@ -5670,6 +5675,8 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "blid"))       g_blId = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
+    /* chseed=1：用"静默预热"去测角色音量分量（默认 0，见 g_chSeed 注释） */
+    else if (TrimCmp(key, "chseed"))     g_chSeed = (int)strtol(val, NULL, 0);
     /* arm=1：原生播放时补上"引擎 arm 语音"的那两笔记账（实验开关，见文件头注释） */
     else if (TrimCmp(key, "arm"))        g_armVoice = (int)strtol(val, NULL, 0);
     /* autowait=1（默认）：把引擎的"语音剩余毫秒"顶上我们的语音时长，
@@ -6095,36 +6102,42 @@ static int GroupOfId(const char *id)
 
 static LONG DesiredPzVol(void)
 {
-    int pct, i;
+    int pct, i, grp;
+    LONG vol, d;
+    int have;
+
     if (g_pzVolIni) return g_pzVolIni;
     if (ReadVoiceMuted()) return -10000;
-    /* 1) 「登場人物別音声」：这句原本的语音 ID 前缀 = 角色，引擎刚给它设过的音量直接复用 */
-    {
-        int grp = GroupOfId(g_pzOrigId);
-        LONG vol;
-        pct = ReadVoicePct();
-        vol = (pct >= 0) ? PctToDsVol(pct) : (g_lastVoiceVolOk ? g_lastVoiceVol : 0);
-        if (grp >= 0) {
-            if (grp < CHARA_MAX && g_charaCompOk[grp]) {
-                vol += g_charaComp[grp];
-                if (vol < -10000) vol = -10000;
-                if (g_verbose) {
-                    char m4[72];
-                    wsprintfA(m4, "id=%.8s grp=%d comp=%d", g_pzOrigId, grp, g_charaComp[grp]);
-                    QLog("PZVOLCHARA", (int)vol, m4);
-                }
-                return vol;
-            }
+
+    pct = ReadVoicePct();
+    vol = (pct >= 0) ? PctToDsVol(pct) : (g_lastVoiceVolOk ? g_lastVoiceVol : 0);
+
+    /* 「登場人物別音声」：两张表存的都是**分量**（= 引擎给该角色设的音量 − 当时的音声滑条值），
+       这里加到**当前**滑条值上，所以玩家中途改滑条也依然正确。
+       来源优先级：CHARASEED 实测（默认已关）> 观察引擎自己播语音得到的表。 */
+    grp = GroupOfId(g_pzOrigId);
+    if (grp >= 0) {
+        d = 0;
+        have = 0;
+        if (grp < CHARA_MAX && g_charaCompOk[grp]) {
+            d = g_charaComp[grp];
+            have = 1;
+        } else {
             for (i = 0; i < g_charaVolN; i++)
-                if (g_charaVol[i].grp == grp) {
-                    char m4[64];
-                    wsprintfA(m4, "chara=%.2s grp=%d vol=%d", g_pzOrigId, grp, (int)g_charaVol[i].vol);
-                    QLog("PZVOLCHARA", (int)g_charaVol[i].vol, m4);
-                    return g_charaVol[i].vol;
-                }
+                if (g_charaVol[i].grp == grp) { d = g_charaVol[i].vol; have = 1; break; }
         }
-        return vol;
+        if (have) {
+            vol += d;
+            if (vol < -10000) vol = -10000;
+            if (g_verbose) {
+                char m4[80];
+                wsprintfA(m4, "id=%.8s grp=%d delta=%d base=%d", g_pzOrigId, grp, (int)d,
+                          (int)PctToDsVol(pct >= 0 ? pct : 100));
+                QLog("PZVOLCHARA", (int)vol, m4);
+            }
+        }
     }
+    return vol;
 }
 
 /* 逐个角色静默"预热"：把该角色一条原版语音写进通道 0 让引擎播，
@@ -6154,7 +6167,7 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
-    if (g_seedGrp >= 0 && g_seedBuf && self == g_seedBuf) {
+    if (g_chSeed && g_seedGrp >= 0 && g_seedBuf && self == g_seedBuf) {
         int pct = ReadVoicePct();
         int comp = (int)v - (int)PctToDsVol(pct);
         char m5[80];
@@ -6180,15 +6193,32 @@ static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
     }
     if (IsVoiceBuf(self)) {
         g_lastVoiceVol = v; g_lastVoiceVolOk = 1;
-        if (g_chanPrefix[0] && (GetTickCount() - (DWORD)g_chanTick) < 400) {
+        /* 「登場人物別音声」观察（本版的主要数据源）：
+           引擎给**它自己那条**语音设的音量里含角色分量。这里存的是**分量**
+           （= 引擎值 − 当时的音声滑条值），用的时候再加回当前滑条值，
+           所以玩家中途改滑条、改某角色音量都会自然跟上。
+           跳过 -10000（静音/预热）——那种值不含角色信息。 */
+        if (v != -10000 && g_chanPrefix[0] &&
+            (GetTickCount() - (DWORD)g_chanTick) < 400) {
+            int pct2 = ReadVoicePct();
             int grp = g_chanId[0] ? GroupOfId(g_chanId) : GroupOfPrefix(g_chanPrefix), i, found = 0;
-            if (grp >= 0) {
+            if (pct2 >= 0 && grp >= 0) {
+                LONG base2 = PctToDsVol(pct2);
+                LONG delta = (LONG)v - base2;
+                if (delta > 2000) delta = 2000;        /* 正增益夹一下，别放大引擎的怪值 */
+                if (delta < -9900) delta = -9900;
                 for (i = 0; i < g_charaVolN; i++)
-                    if (g_charaVol[i].grp == grp) { g_charaVol[i].vol = v; found = 1; break; }
+                    if (g_charaVol[i].grp == grp) { g_charaVol[i].vol = delta; found = 1; break; }
                 if (!found && g_charaVolN < CHARVOL_MAX) {
                     g_charaVol[g_charaVolN].grp = grp;
-                    g_charaVol[g_charaVolN].vol = v;
+                    g_charaVol[g_charaVolN].vol = delta;
                     g_charaVolN++;
+                }
+                if (g_verbose) {
+                    char mc[88];
+                    wsprintfA(mc, "id=%.8s grp=%d engine=%d base=%d delta=%d",
+                              g_chanId, grp, (int)v, (int)base2, (int)delta);
+                    QLog("CHARAVOL", found ? 1 : 2, mc);
                 }
             }
         }
@@ -6557,28 +6587,11 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
             g_voiceBufs[g_voiceBufN++] = *buf;          /* 引擎自己的语音缓冲 */
         if (fmt && fmt[1] == 1 && g_pzWanted &&
             (GetTickCount() - (DWORD)g_pzWanted) < 800) {
-            LONG vol;
-            if (g_pzVolIni) {
-                vol = g_pzVolIni;
-                QLog("PZVOLSRC", 3, "ini");
-            } else if (ReadVoiceMuted()) {
-                vol = -10000;                  /* 静音 checkbox 打开 */
-                QLog("PZVOLMUTE", 0, "");
-            } else {
-                int pct = ReadVoicePct();
-                if (pct >= 0) {
-                    vol = PctToDsVol(pct);        /* 和引擎完全同一条曲线 */
-                    if (g_verbose) {
-                        char mv[64];
-                        wsprintfA(mv, "pct=%d dsvol=%d", pct, (int)vol);
-                        QLog("PZVOLPCT", pct, mv);
-                    }
-                } else if (g_lastVoiceVolOk) {
-                    vol = g_lastVoiceVol;         /* 读不到滑条时沿用引擎观测值 */
-                    QLog("PZVOLSRC", 2, "engine");
-                } else {
-                    vol = 0;
-                }
+            LONG vol = DesiredPzVol();
+            if (g_verbose) {
+                char mv[72];
+                wsprintfA(mv, "pct=%d dsvol=%d id=%.8s", ReadVoicePct(), (int)vol, g_pzOrigId);
+                QLog("PZVOLPCT", (int)vol, mv);
             }
             PFN_SETLONG sv = (PFN_SETLONG)OrigOf(*buf, 15);
             if (sv) {
