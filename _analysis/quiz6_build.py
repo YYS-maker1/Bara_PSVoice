@@ -147,6 +147,36 @@ def _pure_punct(s):
     return len(t) >= 2 and all(c in PURE_PUNCT for c in t)
 
 
+def _fix_junk(s, names):
+    """记录开头沾着乱码时先补救，再判"要不要整条丢掉"。
+
+    实测 0104 记录 203836 是 `黒\\ue62b\\ufffd\\r\\n「それにしても驚いたなあ。…」`：
+    垃圾**独占第一行**（后面没有名字），正文从第二行的引号开始。
+    旧规则只处理"垃圾紧贴名字/引号"（junk_head），这种"垃圾单独一行"就整条被丢了
+    （用户实测 0104 第 311/312 之间少了 抱月「それにしても驚いたなあ…」）。
+    """
+    if "\ufffd" not in s and not re.search(r"[\ue000-\uf8ff]", s):
+        return s
+    s2 = s.replace("\r\n", "\n")
+    lines = s2.split("\n")
+    if len(lines) > 1 and len(lines[0].strip()) <= 6:
+        cleaned = re.sub(r"[\ufffd\ue000-\uf8ff]", "", lines[0]).strip()
+        rest = "\n".join(lines[1:])
+        first = rest.split("\n")[0].strip()
+        if cleaned and cleaned in names:                 # 剥完正好是名字 → 留着说话人
+            s2 = "\n".join([cleaned] + lines[1:])
+        elif cleaned not in names and len(cleaned) <= 2 \
+                and (first[:1] in "「『（(" or first in names):
+            s2 = "\n".join(lines[1:])                    # 整行都是垃圾 → 丢掉这一行
+    if "\ufffd" in s2:
+        ks = [k for k in (s2.find(c) for c in "「『（(") if k >= 0]
+        if ks:
+            k = min(ks)
+            if k > 0 and "\ufffd" in s2[:k] and "\ufffd" not in s2[k:]:
+                s2 = s2[k:]                              # 乱码在正文之前 → 切到引号
+    return s2
+
+
 def spt_records_v3(path, names):
     """qb.spt_records 的修好版。
 
@@ -170,6 +200,7 @@ def spt_records_v3(path, names):
         s = raw.decode("cp932", "replace")
         s = junk_head.sub("", s)             # ← 「闔\ufffd + あずさ」这种
         s = LEAD_JUNK.sub("", s)             # ← 关键：先剥开头
+        s = _fix_junk(s, names)              # ← 「垃圾独占首行」这种（0104 抱月那句）
         if "\ufffd" in s or not (_ok_text(s) or _pure_punct(s)):
             continue                         # 正文里还有乱码 → 确实该丢
         s = s.replace("\r\n", "\n")
