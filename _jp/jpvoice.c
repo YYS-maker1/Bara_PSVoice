@@ -1622,9 +1622,11 @@ static void RecProbe(const char *src)
             g_recPlayNow = 0;
             g_lastHitChap = 0;
             isNew = BlNote(chap, rec);
-            /* ♪ 按钮只插在"这一条第一次出现的那一行"（折行的第二屏不插） */
-            g_recLineChap = (isNew && hit == 1) ? chap : 0;
-            g_recLineRec = (isNew && hit == 1) ? rec : 0;
+            /* ♪ 按钮只插在"这一条在这一轮第一次出现的那一行"（折行的第二屏不插）。
+               以前这里还要求 hit==1，结果**正显示的那一句**经常走 hit==2（见下面），
+               它就被漏掉了 —— 实机现象：履历页里最新那句没有 ♪。 */
+            g_recLineChap = isNew ? chap : 0;
+            g_recLineRec = isNew ? rec : 0;
             goto accpush;
         }
         /* hit==2：拼起来的文本 == 刚才那条记录的全文，就是同一句折行的后半屏。
@@ -1636,6 +1638,15 @@ static void RecProbe(const char *src)
             g_lastHitRec = rec;
             g_recLastChap = chap;
             QLog("RECCONT", rec, b);
+            /* 履历里：这条路也要记页 —— **正显示的那一句**经常是 hit==2
+               （它刚被剧情认领过，履历里再拼一遍正好等于那条记录的全文），
+               不记的话它不仅没有 ♪，连页表里都缺这一条。
+               真正的折行第二屏这时 isNew=0，不会重复插 ♪。 */
+            if (g_recBurstSuppress) {
+                int isNew = BlNote(chap, rec);
+                g_recLineChap = isNew ? chap : 0;
+                g_recLineRec = isNew ? rec : 0;
+            }
             goto accpush;
         }
         g_lastHitChap = chap;
