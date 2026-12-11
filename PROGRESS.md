@@ -1,6 +1,6 @@
 # 薔薇ノ木 復刻版 · JPVoice 当前状态（交接用）
 
-> 最后更新：2026-12-11 09:58。**给下一个对话看的**：先读这一页的「0. 本轮进展」，再按需翻后面的章节。
+> 最后更新：2026-12-11 10:31。**给下一个对话看的**：先读这一页的「0. 本轮进展」，再按需翻后面的章节。
 >
 > ⚠ **正在进行的大工程：场景对齐 / 台词级配对** —— 详见 **`_analysis/场景对齐_交接.md`**
 > （活动写真场景清单、问卷答案 `_answer\scene_match.tsv`、场景锚定 `scene_anchor_rev.tsv`、
@@ -99,6 +99,25 @@
 **细节与已知限制**：见 `_analysis\履历回放.md`。
 最大的一个：页里出现"别处的同一句"时会认错条号（序章 `うわっ！` 认成 176，该是 13），
 现在用 `BL-OUT` 兜底（宁可不播），要根治得做页内连续化。
+
+---
+
+## ★ 2026-12-11（五）：v1.1.5-beta 已上传 GitHub（pre-release）
+
+**https://github.com/YYS-maker1/Bara_PSVoice/releases/tag/v1.1.5-beta**
+
+- tag `v1.1.5-beta`（target `main`，远端 commit `011c3e4`），勾了 **pre-release**（Latest 仍是 v1.1.4）
+- 标题：`语音补丁 v1.1.5-beta（履历回放 + ♪ 按钮）`；正文 = `发布\release_notes_v1.1.5-beta.md`
+- 附件（哈希已核对，与本地一致）：
+
+| 附件 | 大小 | SHA256 |
+|---|---|---|
+| `voice_patch_v1.1.5-beta.zip` | 645.2 MB | `e3581f57…8fbce34` |
+| `source_v1.1.5-beta.zip` | 11.3 MB | `a83b42de…216cf158` |
+
+顺手把附件命名对齐了历次约定（`voice_patch_vX.zip` / `source_vX.zip`），
+所以本地那个 `Bara_re_语音补丁_v1.1.5-beta.zip` 已改名为 `voice_patch_v1.1.5-beta.zip`
+（`成果归档\发布\` 里的硬链接仍指同一份数据，只是名字还带旧前缀）。
 
 ---
 
