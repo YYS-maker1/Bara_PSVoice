@@ -154,11 +154,19 @@ def spt_records_v3(path, names):
     这里改成：先把开头的非法/半角垃圾剥掉，正文里**还有** U+FFFD 才丢。
     """
     b = bytes(v ^ 0xFF for v in open(path, "rb").read())
+    # 开头"一两个杂字 + 乱码"再紧跟说话人/引号：例如 0103 的 chunk 235639 是
+    # `闔\ufffdあずさ\r\n「仕方ないなあ…」`。`闔` 是合法汉字，LEAD_JUNK 会停在它上面，
+    # 后面那个 U+FFFD 就留下来 → 整条被判掉。
+    # 只在"乱码后面紧跟着说话人名字或引号"时才剥，避免把正文开头当成垃圾剪掉。
+    junk_head = re.compile(
+        r"^[^\ufffd]{0,3}\ufffd+(?=(?:「|（|『|" +
+        "|".join(re.escape(nm) for nm in sorted(names, key=len, reverse=True)) + r"))")
     out = []
     for raw in b.split(b"\x00"):
         if len(raw) < 4:
             continue
         s = raw.decode("cp932", "replace")
+        s = junk_head.sub("", s)             # ← 「闔\ufffd + あずさ」这种
         s = LEAD_JUNK.sub("", s)             # ← 关键：先剥开头
         if "\ufffd" in s or not (_ok_text(s) or _pure_punct(s)):
             continue                         # 正文里还有乱码 → 确实该丢
