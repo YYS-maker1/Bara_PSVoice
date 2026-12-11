@@ -127,8 +127,22 @@ def _ok_text(s):
         return True
     if not CJK.search(s):
         return False
-    ascii_n = sum(1 for c in s if ord(c) < 0x80)
-    return len(s) > 0 and ascii_n <= len(s) * 0.45
+    # 只数"非空白"的字：以前 CR/LF 也算 ASCII，于是像 `要\r\n「？」` 这种
+    # 短记录会被判成"ASCII 为主"整条丢掉（用户实测 0102 的 要「？」）。
+    body = "".join(c for c in s if not c.isspace())
+    ascii_n = sum(1 for c in body if ord(c) < 0x80)
+    return len(body) > 0 and ascii_n <= len(body) * 0.45
+
+
+def _pure_punct(s):
+    """整句只有标点（「？」「…………」「！？」这种）。
+
+    这类行原版**是有录音的**，但旧解析器的 `_ok_text` 要求"含假名或汉字"，
+    于是它们被整条丢掉（用户实测 0102 第 71/72 行之间的 要「？」）。
+    全语料只有 20 条这种，且全是正常台词，所以放行。
+    """
+    t = "".join(c for c in s if not c.isspace())
+    return len(t) >= 2 and all(c in PURE_PUNCT for c in t)
 
 
 def spt_records_v3(path, names):
@@ -146,8 +160,8 @@ def spt_records_v3(path, names):
             continue
         s = raw.decode("cp932", "replace")
         s = LEAD_JUNK.sub("", s)             # ← 关键：先剥开头
-        if "\ufffd" in s or not _ok_text(s):  # 正文里还有乱码 → 确实该丢
-            continue
+        if "\ufffd" in s or not (_ok_text(s) or _pure_punct(s)):
+            continue                         # 正文里还有乱码 → 确实该丢
         s = s.replace("\r\n", "\n")
         s = re.sub(r"^[\x20-\x7e\uff61-\uff9f]+", "", s).lstrip("\n")
         if not s:
@@ -174,7 +188,7 @@ def spt_records_v3(path, names):
             lines = lines[1:]
         lines = [l.strip("\u3000 ") for l in lines if l.strip()]
         s = "\n".join(lines)
-        if not s or not _ok_text(s):
+        if not s or not (_ok_text(s) or _pure_punct(s)):
             continue
         if "＿" in s:
             break
