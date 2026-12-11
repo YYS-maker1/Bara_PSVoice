@@ -73,6 +73,28 @@ python _analysis\eval_chapters.py          :: 全章召回/精确
 JPVoice.idx / voices.pak` 放进游戏目录，用 `StartJP.exe` 启动。
 日志在 `%TEMP%\JPVoice.log`（`AV-PLAY` 命中、`AV-PC` PC 本来就有、`NOMAP` 无对应录音）。
 
+### 两个启动器：`StartJP.exe` 与 `StartJPNoLocale.exe`
+
+同一份 `_jp/launcher.c` 编出来两个入口，区别只在**要不要假装日文环境**：
+
+| | `StartJP.exe`（转区） | `StartJPNoLocale.exe`（非转区） |
+|---|---|---|
+| 代码页 / LCID / 文件 API | 装（CP932 语义） | **不装**（只装捕获层 + 旁听 `spt\*.spt`） |
+| 注入 `JPShim.dll` | 是 | 是 |
+| 注入 `JPVoice.dll`（语音补丁） | 是 | **是**（同一条路，`-novoice` 才跳过） |
+| 适用 | 中文/其他区域的 Windows（默认选它） | Windows 的「非 Unicode 程序语言」本来就是**日文(932)** |
+
+非转区启动器启动前会查 `GetACP()`：不是 932 就弹窗提醒并**默认取消**
+（"游戏很可能报 LOADDWQ ERROR、文件名乱码"）。想确认到底跑的是哪种模式，
+看 `%TEMP%\JPShim.log` 那行 `locale=1`（转区）/ `locale=0`（非转区）。
+
+语音补丁本身不依赖转区那一层 —— 它要的是 TextOutA 捕获（`g_hooksText`）和 DirectSound 钩子，
+而这两个在**两种模式下都会装**（非转区模式还多一个 `CreateFileA` 旁听，用来认 `spt\*.spt` 章节），
+所以补丁在非转区模式下同样能工作。
+不过要说明：非转区模式需要系统「非 Unicode 程序语言」= 日文，
+手头这台机器是 936（简体中文），所以**这条路径没有在本机端到端实测过** ——
+本机启动它只会弹那个提醒框，不会真的进游戏。
+
 ## 原生通道版（native-channel，推荐）
 
 补上的语音不再由 DLL 用 waveOut 自己播，而是塞进引擎自己的通道：
