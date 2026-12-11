@@ -37,6 +37,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 #include <math.h>
 #include <mmsystem.h>
 #include <stdlib.h>
@@ -99,6 +100,44 @@ static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice
 static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
 static int  g_btraceN = 0;
 static int  g_blId = 1;       /* blid=1：把 pzNNNNNN 写进引擎的履历 voice id 表 */
+/* arm=N：原生播放时，除了写通道 id 槽，再照引擎自己 arm 一条语音的做法补记账。
+   引擎的 arm（实测 25ms 采样，13 次原生语音完全一致）只写三样：
+       [obj+0x6ED8+ch*40] = id 槽
+       [obj+0x76D4+ch*4]  = 1        （帧回调 0x4318D0 每帧 dec；>0 时 0x42E1C0 会去播）
+       [obj+0x6DCC]       = 这条语音的记录指针
+   做成位掩码，方便二分出到底是哪一笔让「自動字幕送り」等我们的语音：
+       arm=1 两笔都写 / arm=2 只写 0x6DCC / arm=4 只写 0x76D4
+   默认 0：纯实验开关，不生效就设回 0，行为与以前完全一致。 */
+static int  g_armVoice = 0;
+/* autowait=1（默认）：原生播放时把引擎的"语音剩余毫秒"顶上去，
+   让「自動字幕送り」也等我们的补丁语音。见 PzDurMs/AutoWaitBump 的注释。 */
+static int  g_autoWait = 1;
+/* 补丁语音的"自动翻页等待"保持到什么时候（tick）。worker 每 40ms 把
+   [场景对象+0x10810 / +0x1067C] 的剩余时间顶回"还剩多少"，
+   因为实测引擎在某些帧会把它改回去，单次写不够稳。 */
+static volatile LONG g_waitUntil;
+static volatile LONG g_waitDur;
+
+/* ---- 硬件「写入」断点（纯调试用，默认关：bpoff=-1）-------------------------
+   游戏是 32 位，我们的 Python 是 64 位，外部调试器没法附加（跨位数不支持），
+   所以在进程内自己做：
+     · AddVectoredExceptionHandler 收 EXCEPTION_SINGLE_STEP；
+     · 给本进程所有线程设 DR0 = CGame+off、DR7 = 写断点(4 字节)。
+   命中时打一行 `BP <n> eip=... rva=...`（EIP 是**触发写的那条指令的下一条**），
+   并用 Dr6=0 清掉标志，否则会反复触发。
+   用途：像 CGame+0x7360（实测在"引擎语音播完"那一刻 +1）这种字段，
+   挂上去就能知道"播完"到底是哪段代码在写。 */
+#define BP_RING 128
+#define BP_MAX 4
+static int       g_bpOff[BP_MAX];       /* 相对 CGame 的偏移；0 个 = 不开 */
+static int       g_bpCnt;
+static int       g_bpChain[2];          /* bpchain=off1,off2：抓到 esi 后接续盯 esi+off */
+static int       g_bpChainN;
+static volatile LONG g_bpArmed;
+static DWORD_PTR g_bpAddr[BP_MAX];
+static volatile LONG g_bpN;
+static PVOID     g_bpVeh;
+static DWORD     g_bpEip[BP_RING];
 /* 引擎给它自己语音设的音量，按"语音ID前缀"记（ka/kn/mn/... 同一角色可能有多个前缀）。
    这样补上去的语音也能跟着「登場人物別音声」走：引擎刚为某角色设过的音量直接复用。 */
 /* 语音 ID 前缀 -> 角色分组。来源：JPVoice.map 里 28,617 行"台词说话人 + ID 前缀"统计
@@ -3517,6 +3556,101 @@ static void RestoreSlot(int force)
     g_slotBakN = 0;
 }
 
+/* ---- 让「自動字幕送り」也等我们的语音（autowait=1，默认开）-------------------
+   实测机制（硬件断点 rva=0x8C143 + 静态确认）：
+       mov ecx,[edi+0x10]          ; edi = CGame+0x34 指的那个对象（场景/消息管理器）
+       mov eax,[ecx+0x7494]        ; 每帧的毫秒增量
+       sub [edi+0x10810], eax      ; ★ 语音剩余毫秒 -= 增量（每帧）
+   减到 <=0 才继续，所以自动翻页的间隔 = max(文字延时, 语音剩余 + 1.7s)。
+   引擎自己的语音由脚本语音指令把时长写进 CGame+0x2D4，再被拷进 [obj+0x10810]；
+   我们的补丁语音不经过那条路，所以这里**开播时自己把剩余时间顶上去**。 */
+static int PzDurMs(int entry)
+{
+    char path[MAX_PATH], *buf;
+    HANDLE h;
+    DWORD got = 0, sz, off = 0xFFFFFFFFu, i, n;
+    BYTE hdr[0x80];
+    int ms = 0;
+
+    if (!g_dllDir[0] || entry < 0) return 0;
+    wsprintfA(path, "%s\\cdvaw\\pz.vtb", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz < 12 || sz > 8u * 1024 * 1024) {
+        CloseHandle(h);
+        return 0;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, sz);
+    if (!buf) { CloseHandle(h); return 0; }
+    if (ReadFile(h, buf, sz, &got, NULL) && got == sz) {
+        n = sz / 12;
+        for (i = 0; i < n; i++) {
+            const BYTE *e = (const BYTE *)buf + (size_t)i * 12;
+            int v = 0, k, ok = 1;
+            if (e[0] != 'p' || e[1] != 'z') continue;
+            for (k = 2; k < 8; k++) {
+                if (e[k] < '0' || e[k] > '9') { ok = 0; break; }
+                v = v * 10 + (e[k] - '0');
+            }
+            if (ok && v == entry) { off = *(DWORD *)(e + 8); break; }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    CloseHandle(h);
+    if (off == 0xFFFFFFFFu) return 0;
+
+    wsprintfA(path, "%s\\cdvaw\\pz.vpk", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    SetFilePointer(h, (LONG)(0x40 + off), NULL, FILE_BEGIN);
+    if (ReadFile(h, hdr, sizeof(hdr), &got, NULL) && got >= 0x40) {
+        DWORD rate = *(DWORD *)(hdr + 24);
+        DWORD dsz = *(DWORD *)(hdr + 40);
+        if (rate) ms = (int)((double)dsz / 2.0 / (double)rate * 1000.0);
+    }
+    CloseHandle(h);
+    return ms;
+}
+
+/* 场景/消息管理器对象：CGame+0x34（实测它 +0x10 指回 CGame） */
+static void *SceneObj(void *cg)
+{
+    void *so = NULL;
+
+    if (!cg) return NULL;
+    __try {
+        so = *(void **)((BYTE *)cg + 0x34);
+        if (so && *(void **)((BYTE *)so + 0x10) != cg) so = NULL;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        so = NULL;
+    }
+    return so;
+}
+
+/* 把"语音剩余毫秒"顶到至少 dur（引擎每帧从这个值里减） */
+static int AutoWaitBump(void *cg, int dur)
+{
+    void *so;
+    int old = -1;
+
+    if (!g_autoWait || dur <= 0) return -1;
+    so = SceneObj(cg);
+    if (!so) return -1;
+    __try {
+        DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
+        DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
+        old = (int)*rem;
+        if ((int)*rem < dur) *rem = (DWORD)dur;
+        if ((int)*len < dur) *len = (DWORD)dur;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return old;
+}
+
 static int NativePlay(int entry)
 {
     void *obj;
@@ -3556,7 +3690,35 @@ static int NativePlay(int entry)
             g_slotBak[k].tick = GetTickCount();
         }
         lstrcpynA(slot, pz, CHANID_STRIDE);
+        /* arm=1：把引擎 arm 一条语音时的那两笔记账也补上（见 g_armVoice 的注释）。
+           实测引擎的 arm 只写三样：id 槽、[+0x76D4+ch*4]=1、[+0x6DCC]=记录指针。 */
+        if (g_armVoice) {
+            volatile int armOk = 0;
+            __try {
+                if (g_armVoice & 4)
+                    *(DWORD *)((BYTE *)obj + 0x76D4 + (SIZE_T)ch * 4) = 2;
+                if (g_armVoice & 2)
+                    *(DWORD_PTR *)((BYTE *)obj + 0x6DCC) = (DWORD_PTR)slot;
+                armOk = 1;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                armOk = 0;
+            }
+            QLog(armOk ? "ARM" : "ARM-FAULT", g_armVoice, pz);
+        }
         QLog("NATIVE-PLAY", ch, pz);
+        /* 让「自動字幕送り」也等这一条（见 AutoWaitBump 的注释）。
+           先写一次，然后交给 worker 每 40ms 保着，直到这条语音该结束。 */
+        if (g_autoWait) {
+            int dur = PzDurMs(entry);
+            int old = AutoWaitBump(obj, dur);
+            if (dur > 0) {
+                char b[72];
+                InterlockedExchange(&g_waitDur, (LONG)dur);
+                InterlockedExchange(&g_waitUntil, (LONG)GetTickCount() + (LONG)dur);
+                wsprintfA(b, "dur=%d old=%d", dur, old);
+                QLog("AUTOWAIT", ch, b);
+            }
+        }
         g_pzWanted = (LONG)GetTickCount();
         g_watchTick = (LONG)GetTickCount();
         g_snapN = 0;
@@ -5086,8 +5248,140 @@ static void Replay(const char *id, int viaChannel)
     if (!PlayEmbedded()) QLog("WAV-FAIL", 0, copy);
 }
 
-static DWORD WINAPI Worker(LPVOID param)
+/* ---- 硬件写入断点：VEH + 给全进程线程设 DR -------------------------------- */
+/* DR7 的编码：Lk = bit 2k；RWk（bit 16+4k）01=只写 11=读写；LENk=11(4字节) 在 bit 18+4k */
+static DWORD BpDr7(void)
 {
+    DWORD dr7 = 0;
+    int k;
+    for (k = 0; k < g_bpCnt && k < BP_MAX; k++)
+        dr7 |= (1u << (2 * k)) | (3u << (16 + 4 * k)) | (3u << (18 + 4 * k));
+    return dr7;
+}
+
+static LONG CALLBACK JV_OnBp(EXCEPTION_POINTERS *ep)
+{
+    CONTEXT *c;
+    DWORD hit;
+    int k;
+    LONG i;
+    DWORD base;
+
+    if (!g_bpArmed || !ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP)
+        return EXCEPTION_CONTINUE_SEARCH;
+    c = ep->ContextRecord;
+    if (!c) return EXCEPTION_CONTINUE_SEARCH;
+    hit = (DWORD)c->Dr6 & 0xF;                 /* DR0..DR3 */
+    if (!hit) return EXCEPTION_CONTINUE_SEARCH;
+    for (k = 0; k < BP_MAX; k++)
+        if (hit & (1u << k)) break;
+    if (k >= BP_MAX) return EXCEPTION_CONTINUE_SEARCH;
+
+    i = InterlockedIncrement(&g_bpN);
+    base = (DWORD)(DWORD_PTR)g_exe;
+    if (i <= BP_RING) g_bpEip[(i - 1) & (BP_RING - 1)] = c->Eip;
+    if (i <= 120) {
+        /* 命中的常常是 memcpy 内部的存储指令，光看 EIP 只知道"在搬字节"。
+           所以顺手把栈上落在模块代码段里的返回地址也打出来（最多 3 个），
+           那就是真正的调用者。 */
+        char b[200];
+        char sb[80];
+        const DWORD *st = (const DWORD *)(DWORD_PTR)c->Esp;
+        DWORD lim = base + (g_exe ? ImageSize((HMODULE)g_exe) : 0);
+        int j, n = 0;
+
+        sb[0] = 0;
+        if (g_exe && lim > base) {
+            __try {
+                for (j = 0; j < 32 && n < 3; j++) {
+                    DWORD v = st[j];
+                    if (v >= base && v < lim) {
+                        char one[32];
+                        wsprintfA(one, "%scaller%x", n ? "," : "", (unsigned)(v - base));
+                        lstrcatA(sb, one);
+                        n++;
+                    }
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                sb[0] = 0;
+            }
+        }
+        wsprintfA(b, "slot=%d off=%X eip=%08X rva=%X ecx=%X esi=%X edi=%X %s", k, g_bpOff[k],
+                  (unsigned)c->Eip, (unsigned)(c->Eip - base),
+                  (unsigned)c->Ecx, (unsigned)c->Esi, (unsigned)c->Edi, sb);
+        QLog("BP", (int)i, b);
+    }
+    /* 关键：**在同一个 context 里把 DR 重新装好**。实测异常返回后 DR 会被清掉，
+       只清 Dr6 的话第一次命中之后就再也不会触发了。 */
+    /* bpchain：在"取语音时长"的 getter（RVA 0x1116 = mov eax,[ecx+2d4];ret）命中时，
+       它的 esi 就是那个"把时长存到 +0x1067C/+0x10810"的对象；自动把 slot2/3 改成
+       盯 esi+off1 / esi+off2，这样重启后地址变了也能自己接上。 */
+    if (g_bpChainN > 0 && (DWORD)(c->Eip - base) == 0x1116u && c->Esi) {
+        int k2 = g_bpCnt;
+        if (k2 + g_bpChainN <= BP_MAX) {
+            int j;
+            for (j = 0; j < g_bpChainN && j < 2; j++) {
+                g_bpAddr[k2 + j] = (DWORD_PTR)c->Esi + (DWORD_PTR)g_bpChain[j];
+                if (k2 + j == 2) c->Dr2 = g_bpAddr[k2 + j];
+                if (k2 + j == 3) c->Dr3 = g_bpAddr[k2 + j];
+            }
+            g_bpCnt = k2 + g_bpChainN;
+            c->Dr7 = BpDr7();
+            QLog("BP-CHAIN", g_bpCnt, "chained");
+        }
+    }
+    c->Dr0 = g_bpAddr[0];
+    c->Dr1 = g_bpAddr[1];
+    c->Dr2 = g_bpAddr[2];
+    c->Dr3 = g_bpAddr[3];
+    c->Dr6 = 0;
+    c->Dr7 = BpDr7();
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+/* 每 ~500ms 给所有线程刷一次 DR（新开的线程也要设） */
+static void BpRefresh(void)
+{
+    HANDLE snap;
+    THREADENTRY32 te;
+    DWORD pid = GetCurrentProcessId();
+    DWORD me = GetCurrentThreadId();
+    DWORD dr7 = BpDr7();
+    int k;
+
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    te.dwSize = sizeof(te);
+    if (Thread32First(snap, &te)) {
+        do {
+            HANDLE th;
+            CONTEXT c;
+            if (te.th32OwnerProcessID != pid) continue;
+            if (te.th32ThreadID == me) continue;
+            th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME,
+                            FALSE, te.th32ThreadID);
+            if (!th) continue;
+            SuspendThread(th);
+            ZeroMemory(&c, sizeof(c));
+            c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+            if (GetThreadContext(th, &c)) {
+                c.Dr0 = g_bpAddr[0];
+                c.Dr1 = g_bpAddr[1];
+                c.Dr2 = g_bpAddr[2];
+                c.Dr3 = g_bpAddr[3];
+                c.Dr6 = 0;
+                c.Dr7 = dr7;
+                SetThreadContext(th, &c);
+            }
+            ResumeThread(th);
+            CloseHandle(th);
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+}
+
+static DWORD WINAPI Worker(LPVOID param){
     BYTE was1 = 0, was2 = 0, was3 = 0, was4 = 0;
     (void)param;
 
@@ -5140,6 +5434,53 @@ static DWORD WINAPI Worker(LPVOID param)
             } else if ((DWORD)(GetTickCount() - g_t0) > 60000) {
                 InterlockedExchange(&g_pzHeat, -1);      /* 拿不到音频管理器，放弃 */
                 QLog("PZHEAT", -1, "no audio mgr / no trampoline");
+            }
+        }
+        /* 补丁语音期间一直保着"语音剩余毫秒"，让自动翻页继续等（见 g_waitUntil 注释） */
+        if (g_autoWait && g_waitUntil) {
+            DWORD noww = GetTickCount();
+            LONG left = (LONG)(g_waitUntil - (LONG)noww);
+            if (left <= 0) {
+                InterlockedExchange(&g_waitUntil, 0);
+            } else {
+                void *cg2 = GameObj();
+                void *so = cg2 ? SceneObj(cg2) : NULL;
+                if (so) {
+                    __try {
+                        DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
+                        DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
+                        if ((LONG)*rem < left) *rem = (DWORD)left;
+                        if ((LONG)*len < left) *len = (DWORD)left;
+                    } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    }
+                }
+            }
+        }
+        /* 硬件写断点（调试用）：CGame 一换就重算地址，并定期刷新所有线程的 DR */
+        if (g_bpCnt > 0 && !g_safe) {
+            static DWORD tBp;
+            DWORD nb = GetTickCount();
+            void *cg = GameObj();
+            if (cg) {
+                DWORD_PTR want = (DWORD_PTR)cg + (DWORD_PTR)g_bpOff[0];
+                if (want != g_bpAddr[0]) {
+                    int k;
+                    InterlockedExchange(&g_bpArmed, 0);
+                    for (k = 0; k < BP_MAX; k++)
+                        g_bpAddr[k] = (k < g_bpCnt)
+                                      ? (DWORD_PTR)cg + (DWORD_PTR)g_bpOff[k] : 0;
+                    if (!g_bpVeh) g_bpVeh = AddVectoredExceptionHandler(1, JV_OnBp);
+                    InterlockedExchange(&g_bpN, 0);
+                    InterlockedExchange(&g_bpArmed, 1);
+                    {
+                        char b[96];
+                        wsprintfA(b, "n=%d a0=%08X a1=%08X a2=%08X a3=%08X",
+                                  g_bpCnt, (unsigned)g_bpAddr[0], (unsigned)g_bpAddr[1],
+                                  (unsigned)g_bpAddr[2], (unsigned)g_bpAddr[3]);
+                        QLog("BP-ARM", 0, b);
+                    }
+                }
+                if (!tBp || nb - tBp >= 500) { tBp = nb; BpRefresh(); }
             }
         }
         now1 = (BYTE)(GetAsyncKeyState(g_hot1) >> 15);
@@ -5329,6 +5670,31 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "blid"))       g_blId = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
+    /* arm=1：原生播放时补上"引擎 arm 语音"的那两笔记账（实验开关，见文件头注释） */
+    else if (TrimCmp(key, "arm"))        g_armVoice = (int)strtol(val, NULL, 0);
+    /* autowait=1（默认）：把引擎的"语音剩余毫秒"顶上我们的语音时长，
+       让「自動字幕送り」也等补丁语音；设 0 回到旧行为 */
+    else if (TrimCmp(key, "autowait"))   g_autoWait = (int)strtol(val, NULL, 0);
+    /* bpchain=0x1067C,0x10810：抓到"取时长"那一枪的 esi 之后，接续盯 esi+这两个偏移 */
+    else if (TrimCmp(key, "bpchain")) {
+        const char *q = val;
+        g_bpChainN = 0;
+        while (*q && g_bpChainN < 2) {
+            g_bpChain[g_bpChainN++] = (int)strtol(q, NULL, 0);
+            while (*q && *q != ',') q++;
+            if (*q == ',') q++;
+        }
+    }
+    /* bpoff=0x6ED8,0x76E4：在 CGame+off 上挂硬件写断点（最多 4 个，调试用） */
+    else if (TrimCmp(key, "bpoff")) {
+        const char *q = val;
+        g_bpCnt = 0;
+        while (*q && g_bpCnt < BP_MAX) {
+            g_bpOff[g_bpCnt++] = (int)strtol(q, NULL, 0);
+            while (*q && *q != ',') q++;
+            if (*q == ',') q++;
+        }
+    }
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "loose"))      g_loose = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "minlen"))     g_minLen = (int)strtol(val, NULL, 0);

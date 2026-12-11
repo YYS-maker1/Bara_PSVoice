@@ -39,15 +39,18 @@ for s in open(log, encoding="utf-8", errors="replace"):
     elif k == "CMPTXT":
         frags.append((last_y, rest))
 
-# 连续重复的先压掉（同一行每帧都重合成一次）
+# 最近窗口去重：同一页每帧都会重合成一次，序列是 A,B,A,B…，连续去重压不掉
+RECENT = 6
 dedup = []
 for y, t in frags:
-    if dedup and dedup[-1][1] == t:
+    n = norm(t)
+    if any(norm(p) == n for _, p in dedup[-RECENT:]):
         continue
     dedup.append((y, t))
-# 只留正文（跳过场景列表那种 8~12 字的片名）
-body = [(y, t) for y, t in dedup if len(norm(t)) >= 6]
-print("日志 %s：CMPTXT 片段 %d 条（正文 %d）" % (os.path.basename(log), len(frags), len(body)))
+# 只留正文（跳过场景列表那种短片名）
+body = [(y, t) for y, t in dedup if len(norm(t)) >= 5]
+print("日志 %s：CMPTXT %d 条 → 去重后 %d（正文 %d）" % (
+    os.path.basename(log), len(frags), len(dedup), len(body)))
 
 hit = 0
 used = 0
