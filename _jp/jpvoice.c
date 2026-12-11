@@ -409,6 +409,8 @@ int __cdecl JV_OnLoadPack(void *mgr, const char *id);
 int __cdecl JV_OnPlayChannel(void *obj, int ch);
 static void StopWave(void);
 static void StopPrevVoice(void);
+/* PlayVoice 钩子里记下的"调用者返回地址"：用来找**谁**要放这条 id（履历 ♪ 的逆向） */
+static DWORD g_pvRet;
 
 /* The stubs replace the whole function entry: they save the registers the
  * original prologue would have touched, call the handler (which performs the
@@ -425,6 +427,8 @@ __declspec(naked) void JV_HookPV(void)
     __asm {
         pushfd
         pushad
+        mov  ecx, dword ptr [esp+36]      /* 调用者的返回地址（谁要求放这条 id） */
+        mov  dword ptr [g_pvRet], ecx
         mov  eax, dword ptr [esp+24]      /* saved ecx  = self */
         mov  edx, dword ptr [esp+40]      /* stack arg  = id   */
         push edx
@@ -2043,6 +2047,16 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
     g_pvThis = (LONG)(LONG_PTR)self;
 
     if (g_verbose) QLog("PV", (int)(INT_PTR)self, copy);
+    /* id 指针本身：履历的 ♪ 会把"那一行的 id 槽指针"直接传进来，
+       拿到这个地址就能反推记录表的基址/步长（静态逆向 0x498E15）。 */
+    if (g_verbose) QLog("PVID", (int)(INT_PTR)id, copy);
+    /* 调用者是引擎里哪一段（模块内 RVA）：点履历的 ♪ 时看这一行就知道谁在读 voice id */
+    if (g_verbose && g_exe && g_pvRet) {
+        char b[64];
+        wsprintfA(b, "caller=%08X rva=%X", (unsigned)g_pvRet,
+                  (unsigned)(g_pvRet - (DWORD)(DWORD_PTR)g_exe));
+        QLog("PVRET", (int)(INT_PTR)self, b);
+    }
 
     if ((copy[0] == '!' || copy[0] == 0) && NextSeq(repl)) {
         QLog("SUBST-PV", 0, repl);
