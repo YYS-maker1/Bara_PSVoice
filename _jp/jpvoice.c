@@ -42,6 +42,7 @@
 #include <mmsystem.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <intrin.h>
 
 /* ------------------------------------------------------------------ */
 /* embedded sample (voice_mn070040.wav, PCM 48k mono 16 bit)           */
@@ -131,6 +132,10 @@ static volatile LONG g_waitDur;
 #define BP_MAX 4
 static int       g_bpOff[BP_MAX];       /* 相对 CGame 的偏移；0 个 = 不开 */
 static int       g_bpCnt;
+static DWORD     g_bpExecRva[BP_MAX];   /* bpexec=RVA,...：在这些地址上挂**执行**断点 */
+static int       g_bpExecCnt;
+static int       g_bpKind[BP_MAX];      /* 0 = 数据读写(4 字节)，1 = 执行 */
+static volatile LONG g_bpExecArmed;
 static int       g_bpChain[2];          /* bpchain=off1,off2：抓到 esi 后接续盯 esi+off */
 static int       g_bpChainN;
 static volatile LONG g_bpArmed;
@@ -5259,8 +5264,11 @@ static DWORD BpDr7(void)
 {
     DWORD dr7 = 0;
     int k;
-    for (k = 0; k < g_bpCnt && k < BP_MAX; k++)
-        dr7 |= (1u << (2 * k)) | (3u << (16 + 4 * k)) | (3u << (18 + 4 * k));
+    for (k = 0; k < g_bpCnt && k < BP_MAX; k++) {
+        dr7 |= (1u << (2 * k));                      /* Lk = 1 */
+        if (g_bpKind[k] == 1) continue;              /* 执行断点：RW=00 LEN=00 */
+        dr7 |= (3u << (16 + 4 * k)) | (3u << (18 + 4 * k));
+    }
     return dr7;
 }
 
@@ -5286,6 +5294,37 @@ static LONG CALLBACK JV_OnBp(EXCEPTION_POINTERS *ep)
     i = InterlockedIncrement(&g_bpN);
     base = (DWORD)(DWORD_PTR)g_exe;
     if (i <= BP_RING) g_bpEip[(i - 1) & (BP_RING - 1)] = c->Eip;
+    if (g_bpKind[k] == 1) {
+        /* 执行断点：EIP 就是被盯的那条指令，[esp] = 调用者的返回地址，
+           [esp+4] = 第一个栈参数（对我们关心的是"百分比"）。 */
+        static DWORD seenRet[16];
+        static int nseen;
+        DWORD ret = 0, arg0 = 0;
+        int j, dup = 0;
+        __try {
+            ret = ((const DWORD *)(DWORD_PTR)c->Esp)[0];
+            arg0 = ((const DWORD *)(DWORD_PTR)c->Esp)[1];
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ret = 0;
+            arg0 = 0;
+        }
+        for (j = 0; j < nseen; j++) if (seenRet[j] == ret) dup = 1;
+        if (!dup && nseen < 16) {
+            char b[160];
+            seenRet[nseen++] = ret;
+            wsprintfA(b, "hit=%X ret=%X arg0=%d (seen=%d)",
+                      (unsigned)(c->Eip - base), (unsigned)(ret ? ret - base : 0),
+                      (int)arg0, nseen);
+            QLog("BPEXEC", (int)i, b);
+        }
+        c->Dr0 = g_bpAddr[0];
+        c->Dr1 = g_bpAddr[1];
+        c->Dr2 = g_bpAddr[2];
+        c->Dr3 = g_bpAddr[3];
+        c->Dr6 = 0;
+        c->Dr7 = BpDr7();
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (i <= 120) {
         /* 命中的常常是 memcpy 内部的存储指令，光看 EIP 只知道"在搬字节"。
            所以顺手把栈上落在模块代码段里的返回地址也打出来（最多 3 个），
@@ -5461,8 +5500,10 @@ static DWORD WINAPI Worker(LPVOID param){
                 }
             }
         }
-        /* 硬件写断点（调试用）：CGame 一换就重算地址，并定期刷新所有线程的 DR */
-        if (g_bpCnt > 0 && !g_safe) {
+        /* 硬件写断点（调试用）：CGame 一换就重算地址，并定期刷新所有线程的 DR。
+           注意：执行断点（bpexec）会占用同一组 DR 槽，两者互斥 ——
+           否则这段会每轮把 bpexec 的地址改回 CGame+off。 */
+        if (g_bpCnt > 0 && g_bpExecCnt == 0 && !g_safe) {
             static DWORD tBp;
             DWORD nb = GetTickCount();
             void *cg = GameObj();
@@ -5487,6 +5528,32 @@ static DWORD WINAPI Worker(LPVOID param){
                 }
                 if (!tBp || nb - tBp >= 500) { tBp = nb; BpRefresh(); }
             }
+        }
+        /* 硬件**执行**断点（bpexec=）：不需要 CGame，装一次就够 */
+        if (g_bpExecCnt > 0 && !g_safe) {
+            static DWORD tBpE;
+            DWORD nb = GetTickCount();
+            if (!g_bpExecArmed && g_exe) {
+                int k;
+                InterlockedExchange(&g_bpArmed, 0);
+                for (k = 0; k < g_bpExecCnt && k < BP_MAX; k++) {
+                    g_bpAddr[k] = (DWORD_PTR)g_exe + (DWORD_PTR)g_bpExecRva[k];
+                    g_bpKind[k] = 1;
+                }
+                g_bpCnt = g_bpExecCnt;
+                if (!g_bpVeh) g_bpVeh = AddVectoredExceptionHandler(1, JV_OnBp);
+                InterlockedExchange(&g_bpN, 0);
+                InterlockedExchange(&g_bpArmed, 1);
+                InterlockedExchange(&g_bpExecArmed, 1);
+                {
+                    char b[128];
+                    wsprintfA(b, "n=%d a0=%08X a1=%08X a2=%08X a3=%08X",
+                              g_bpExecCnt, (unsigned)g_bpAddr[0], (unsigned)g_bpAddr[1],
+                              (unsigned)g_bpAddr[2], (unsigned)g_bpAddr[3]);
+                    QLog("BP-ARM-EXEC", 0, b);
+                }
+            }
+            if (!tBpE || nb - tBpE >= 500) { tBpE = nb; BpRefresh(); }
         }
         now1 = (BYTE)(GetAsyncKeyState(g_hot1) >> 15);
         now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
@@ -5693,11 +5760,21 @@ static void ReadConfig(void)
         }
     }
     /* bpoff=0x6ED8,0x76E4：在 CGame+off 上挂硬件写断点（最多 4 个，调试用） */
-    else if (TrimCmp(key, "bpoff")) {
-        const char *q = val;
+    else if (TrimCmp(key, "bpoff")) {        const char *q = val;
         g_bpCnt = 0;
         while (*q && g_bpCnt < BP_MAX) {
             g_bpOff[g_bpCnt++] = (int)strtol(q, NULL, 0);
+            while (*q && *q != ',') q++;
+            if (*q == ',') q++;
+        }
+    }
+    /* bpexec=0xF99C0[,0x2F100]：在 exe+RVA 上挂**执行**硬件断点，命中时记
+       调用者的返回地址和第一个栈参数（调试用，默认关） */
+    else if (TrimCmp(key, "bpexec")) {
+        const char *q = val;
+        g_bpExecCnt = 0;
+        while (*q && g_bpExecCnt < BP_MAX) {
+            g_bpExecRva[g_bpExecCnt++] = (DWORD)strtol(q, NULL, 0);
             while (*q && *q != ',') q++;
             if (*q == ',') q++;
         }
@@ -6163,10 +6240,37 @@ static void SeedOneChara(void)
     }
 }
 
+/* 「这段音量是谁算的」：SetVolume 是引擎**间接**调进来的，钩子里的返回地址
+   就是引擎那段代码的调用点。用来定位"引擎给原生语音算角色分量"的那段代码
+   （拿到 RVA 之后反汇编，就能看出它从哪儿读那 8 个角色音量）。
+   每种调用点只记一次，最多 16 个，避免刷屏。 */
+static void LogSetVolCaller(void *self, LONG v)
+{
+    static DWORD seen[16];
+    static int nseen;
+    void *ra;
+    DWORD rva;
+    int i;
+
+    if (!g_verbose || !g_exe) return;
+    ra = _ReturnAddress();
+    rva = (DWORD)((BYTE *)ra - (BYTE *)g_exe);
+    if (rva >= 0x180000) return;
+    for (i = 0; i < nseen; i++) if (seen[i] == rva) return;
+    if (nseen >= 16) return;
+    seen[nseen++] = rva;
+    {
+        char b[72];
+        wsprintfA(b, "v=%d buf=%p seen=%d", (int)v, self, nseen);
+        QLog("DSVOLRA", (int)rva, b);
+    }
+}
+
 static HRESULT __stdcall ProbeSetVol(void *self, LONG v)
 {
     PFN_SETLONG f = (PFN_SETLONG)OrigOf(self, 15);
     ProbeStack("DSVOL", (int)v);
+    LogSetVolCaller(self, v);
     if (g_chSeed && g_seedGrp >= 0 && g_seedBuf && self == g_seedBuf) {
         int pct = ReadVoicePct();
         int comp = (int)v - (int)PctToDsVol(pct);
