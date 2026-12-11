@@ -32,6 +32,8 @@ A = qb.A
 ROOT = qb.ROOT
 OUT = os.path.join(A, "quiz6")
 
+INS_ROW = []          # 补回来的行：(章, PS编号, 说话人, 正文)，最后写到 quiz6/inserted.tsv
+
 KANA = re.compile(r"[\u3041-\u309f\u30a0-\u30ff]")
 CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 PURE_PUNCT = set("「」『』（）()…―—－-〜~!！?？、。,.・:：♪☆★")
@@ -343,15 +345,80 @@ def old_prefill(ch, units, names):
     return pre, n_seq, n_txt, n_suf
 
 
-
 def is_pure(s):
+    """整句只有标点（「…………」「！！」这种）。"""
     b = "".join(ch for ch in (s or "") if not ch.isspace())
     return bool(b) and all(ch in PURE_PUNCT for ch in b)
+
+
+def ps_numbering(ch, tab):
+    """PS 侧的编号（和 quiz_full.build_chapter 里的算法一致：先过滤，再按 rec 排，给带 vid 的行编号）。"""
+    rows = []
+    for rec, vid, text in tab.get(ch, []):
+        sp, body, kind = qb.ps_info(text)
+        if not body:
+            continue
+        if re.match(r"^[a-z]{2,4}[0-9]{3,}[a-z]?$", body.strip()):
+            continue
+        if re.match(r"^bg[\u3040-\u30ff\u4e00-\u9fff_A-Za-z0-9]+$", body):
+            continue
+        rows.append((rec, vid, body, sp))
+    rows.sort(key=lambda r: r[0])
+    num = {}
+    n = 0
+    for rec, vid, body, sp in rows:
+        if vid and not vid.startswith("!"):
+            n += 1
+            num[n] = (qb.norm(body), sp, body)
+    return num
+
+
+def insert_shared_lines(ch, units, tab, pre):
+    """spt 里**同一个字面量只存一份**时，另一处场景在扁平文本里就"少一行"（记录整个没有，
+    或者只剩一条空记录）。判断（只看编号，不靠序列对齐）：
+
+      相邻两条已填（有旧答案）的单元，编号 nA、nB，2 ≤ nB-nA ≤ 4；
+      缺的号 m 的 PS 正文在 PC 整章里**恰好出现一次**（= 共享字面量）；
+      → 在这两条之间补一行（文本取 PS 的）。
+
+    返回 (前一条的下标, PS 编号, 单元)；顺带把**已有那一份**也标上同一个编号
+    （PS 只有一条这行，两处场景放的本来就是同一段录音）。
+    """
+    num_text = ps_numbering(ch, tab)
+    keys = [u["key"] for u in units]
+    have = collections.Counter(k for k in keys if k)
+    where = collections.defaultdict(list)
+    for u in units:
+        if u["key"]:
+            where[u["key"]].append(u["no"])
+    idxs = sorted(int(k) for k in pre)
+    out, also = [], []
+    for a, b in zip(idxs, idxs[1:]):
+        if b != a + 1:
+            continue
+        nA, nB = pre[str(a)][0], pre[str(b)][0]
+        if not (2 <= nB - nA <= 4):
+            continue                       # 大跳多半是换段，不当缺口
+        for m in range(nA + 1, nB):
+            t = num_text.get(m)
+            if not t:
+                continue
+            k, sp, body = t
+            if not k or have.get(k) != 1:
+                continue
+            body0 = qb.body_of(body)
+            kind = "line" if body0[:1] in ("「", "『") else ("psych" if body0[:1] in ("（", "(") else "nar")
+            out.append((a, m, {"kind": kind, "speaker": sp, "text": body0,
+                               "body": body0, "key": qb.norm(body0)}))
+            for un in where.get(k, []):    # 已有那一份 → 同一个 PS 编号
+                also.append((un, m))
+    return out, also
 
 
 def main():
     only = None
     dry = False
+    INS_ROW.clear()
     for a in sys.argv[1:]:
         if a == "--dry":
             dry = True
@@ -414,6 +481,51 @@ def main():
 
         # 预填**只来自旧问卷答案**（不掺 quiz_full 的自动文本配对）
         pre, n_seq, n_txt, n_suf = old_prefill(ch, units, names)
+
+        # spt 里同一个字面量只存一份时，第二处场景在扁平文本里会"少一行"（0102 的「先生……？」）。
+        # 这里按"编号缺口 + 该正文在 PC 里恰好出现一次"找出来，**直接插进 data["pc"]**
+        # （不重建 units —— 重建会改变"原生语音"的判定，牵连一片旧答案）。
+        ins, also = insert_shared_lines(ch, units, tab, pre)
+        if ins:
+            ins_at = collections.defaultdict(list)
+            for a, m, u in ins:
+                ins_at[a].append((m, u))
+            pc2, mapping, add = [], {}, 0
+            for i, row in enumerate(data["pc"]):
+                mapping[i] = i + add
+                pc2.append(row)
+                for m, nu in ins_at.get(i, []):
+                    pc2.append({
+                        "kind": nu["kind"], "speaker": nu["speaker"], "text": nu["text"],
+                        "state": "map", "nvid": "", "mps": "",
+                        "native": False, "voiced": True, "mapped": True, "no": 0,
+                    })
+                    add += 1
+            newpre = {}
+            for kk, v in pre.items():
+                oi = int(kk)
+                if oi in mapping:
+                    newpre[str(mapping[oi])] = v
+            for i, row in enumerate(pc2):
+                row["no"] = i
+            for i in range(len(data["pc"])):
+                base = mapping[i]
+                for j, (m, nu) in enumerate(ins_at.get(i, [])):
+                    newpre[str(base + 1 + j)] = [m, 0.5]     # 插进来的行按 PS 编号预填（黄框提醒核对）
+            n_also = 0
+            for un, m in also:                               # 已有那一份也补上同一个编号
+                kk = str(mapping.get(un, un))
+                if kk not in newpre:
+                    newpre[kk] = [m, 0.5]
+                    n_also += 1
+            pre = newpre
+            data["pc"] = pc2
+            print("  ※ 补回共享字面量 %d 行：%s（另有 %d 处已有副本补上同一编号）"
+                  % (len(ins), "、".join("%s→%d" % (nu["text"][:10], m) for _, m, nu in ins[:6]), n_also))
+            for a, lst in ins_at.items():
+                for j, (m, nu) in enumerate(lst):
+                    INS_ROW.append((ch, mapping[a] + 1 + j, m, nu["speaker"] or "-", nu["text"]))
+
         # 已经判成"原生语音"的行不需要答案：旧答案落在这些行上的就丢掉，
         # 否则导出时会给原生行也写一个补丁 id（= 双声）。这类行会显示「原生语音」。
         nat_nos = {p["no"] for p in data["pc"] if p["state"] == "native"}
@@ -476,6 +588,15 @@ th{background:#f0f3f7}a{color:#2563eb}small{color:#666}.note{background:#fff8e1;
             for ch, no, spk, text, num, nvid in dropped:
                 f.write("%s\t%d\t%s\t%s\t%d\t%s\n" % (ch, no, spk, text, num, nvid))
         print("写出 %s（%d 条）" % (p, len(dropped)))
+
+    if not dry and INS_ROW:
+        p = os.path.join(OUT, "inserted.tsv")
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write("# spt 文本表里被去重、扁平文本看不见，按 PS 编号缺口补回来的行\n")
+            f.write("# 章\t新行下标\tPS编号\t说话人\t正文\n")
+            for ch, idx, m, spk, text in INS_ROW:
+                f.write("%s\t%d\t%d\t%s\t%s\n" % (ch, idx, m, spk, text.replace("\n", "\\n")))
+        print("写出 %s（%d 行）" % (p, len(INS_ROW)))
     return 0
 
 
