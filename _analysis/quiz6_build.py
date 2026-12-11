@@ -37,6 +37,18 @@ CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 PURE_PUNCT = set("「」『』（）()…―—－-〜~!！?？、。,.・:：♪☆★")
 LEAD_JUNK = re.compile(r"^[\x20-\x7e\uff61-\uff9f\ufffd]+")
 
+# 原始（严格）解析：旧答案文件 `_answer/scene_<章>.tsv` 的 pc_no 是按它算的，
+# 所以预填要先用它还原"旧行号 → 旧行文本"，再按文本/顺序对到新编号上。
+_STRICT = qb.spt_records
+
+
+def old_units_of(ch, names):
+    qb.spt_records = _STRICT
+    try:
+        return qb.pc_units(ch, names)
+    finally:
+        qb.spt_records = spt_records_v3
+
 
 def _ok_text(s):
     if KANA.search(s):
@@ -114,7 +126,11 @@ def chapter_units(ch, names):
 
 
 def load_old_answers(ch):
-    """{归一化正文: (ps_num, score)} —— 旧答案（旧编号，所以按文本对）。"""
+    """旧答案：{旧 pc_no: (ps_num, score, 归一化正文)}（旧编号，见 _STRICT）。
+
+    旧问卷的 pc_no 是"严格解析"的行号，而这次修了解析器（多了行、也修了几条被削的），
+    所以这里既保留 pc_no，也带上正文，供"顺序对齐"和"文本兜底"两条路用。
+    """
     p = os.path.join(ROOT, "_answer", "scene_%s.tsv" % ch)
     out = {}
     if not os.path.exists(p):
@@ -123,10 +139,6 @@ def load_old_answers(ch):
         c = line.rstrip("\n").split("\t")
         if len(c) < 10 or c[0] == "chapter" or not c[3].isdigit():
             continue
-        txt = c[4].replace("⏎", "\n")
-        key = qb.norm(qb.body_of(txt))
-        if not key:
-            continue
         num = c[5].strip()
         if not num.isdigit():
             continue
@@ -134,10 +146,108 @@ def load_old_answers(ch):
             score = float(c[9])
         except ValueError:
             score = 1.0
-        prev = out.get(key)
-        if prev is None or score > prev[1]:
-            out[key] = (int(num), score)
+        txt = c[4].replace("⏎", "\n")
+        out[int(c[3])] = (int(num), score, qb.norm(qb.body_of(txt)))
     return out
+
+
+def align_units(old_units, new_units):
+    """旧单元下标 -> 新单元下标（按正文 key 序列对齐，重复句靠位置区分）。"""
+    ok = [u["key"] for u in old_units]
+    nk = [u["key"] for u in new_units]
+    sm = difflib.SequenceMatcher(None, ok, nk, autojunk=False)
+    m = {}
+    for a, b, size in sm.get_matching_blocks():
+        for i in range(size):
+            m[a + i] = b + i
+    return m
+
+
+def old_prefill(ch, units, names):
+    """旧答案 -> 新行号。三条路，优先级从高到低：
+
+    1) **顺序对齐**：旧（严格）解析 vs quiz6 解析的正文序列做 difflib 对齐，按位置搬 ——
+       重复句（「…………」这种）也各归各位，和 quiz5 的做法一致；
+    2) **位置估计**：difflib 在"短句/重复句扎堆"的地方会漏掉几行（0306 就漏了 31 条），
+       这些按正文找回候选，多个候选时用"左右已对齐答案的新位置"估一个期望位置，挑最近的；
+    3) **suffix 容错**：旧解析被 bug ② 削过开头的行（「要に、光伸は…」），
+       正文变成新行的后缀 —— 唯一匹配才认，分数压到 0.9 提醒看一眼。
+    """
+    ans = load_old_answers(ch)
+    pre = {}
+    n_seq = n_txt = n_suf = 0
+
+    old_units = old_units_of(ch, names)
+    amap = align_units(old_units, units)
+    for oi, ni in amap.items():
+        a = ans.get(oi + 1)
+        if not a:
+            continue
+        pre[str(ni)] = [a[0], a[1]]
+        n_seq += 1
+
+    def estimate(oi):
+        """按已对齐的邻居估一个"应该在的位置"（新行号）。"""
+        lo = [(o, n) for o, n in amap.items() if o < oi]
+        hi = [(o, n) for o, n in amap.items() if o > oi]
+        if lo:
+            o0, n0 = max(lo)
+            base = n0 + (oi - o0)
+        elif hi:
+            o1, n1 = min(hi)
+            base = n1 - (o1 - oi)
+        else:
+            return None
+        if hi:
+            o1, n1 = min(hi)
+            cap = n1 - (o1 - oi)
+            return min(base, cap)
+        return base
+
+    # 2) 顺序漏掉的：按正文找候选，挑离"估计位置"最近的
+    #    注意 ans 的键是 pc_no（1 起），amap 的键是旧数组下标（0 起）——这里统一用下标。
+    bykey = {}
+    for u in units:
+        if u["key"]:
+            bykey.setdefault(u["key"], []).append(u["no"])
+    for oi in sorted(ans):
+        if (oi - 1) in amap:
+            continue
+        num, score, key = ans[oi]
+        if not key or len(key) < 2:
+            continue
+        cand = [n for n in bykey.get(key, []) if str(n) not in pre]
+        if not cand:
+            continue
+        est = estimate(oi - 1)
+        if est is None:
+            pick = cand[0] if len(cand) == 1 else None
+        else:
+            pick = min(cand, key=lambda n: abs(n - est))
+            if len(cand) > 1:
+                score = min(score, 0.9)      # 有歧义，提醒核对
+        if pick is None:
+            continue
+        pre[str(pick)] = [num, score]
+        n_txt += 1
+
+    # 3) 旧解析被削过开头的行：正文是新行的后缀（唯一才认）
+    #    用过的答案不能再给第二行（同一条台词不会有两行；否则会出现"多预填几条"）
+    used_num = {v[0] for v in pre.values()}
+    for oi in sorted(ans):
+        num, score, key = ans[oi]
+        if not key or len(key) < 8 or num in used_num:
+            continue
+        cand = [u["no"] for u in units
+                if u["key"] and len(u["key"]) > len(key) and u["key"].endswith(key)
+                and str(u["no"]) not in pre]
+        if len(cand) == 1:
+            pre[str(cand[0])] = [num, min(score, 0.9)]
+            used_num.add(num)
+            n_suf += 1
+
+    return pre, n_seq, n_txt, n_suf
+
 
 
 def is_pure(s):
@@ -204,37 +314,24 @@ def main():
                                     "window": info["window"] or (0, 0)})
         data = qf.build_chapter(ch, units, tab, scenes_meta, mapkeys)
 
-        # 预填第一层：quiz_full 自带的"全章文本完全相同的配对"（可靠但可能撞重复句）
-        pre = dict(data.get("pre") or {})
-        auto_n = len(pre)
-        # 预填第二层：旧答案按文本覆盖（人工填过，优先）
-        old = load_old_answers(ch)
-        n_old = 0
-        for u in units:
-            key = u["key"]
-            if not key:
-                continue
-            hit = old.get(key)
-            if not hit:
-                continue
-            pre[str(u["no"])] = [hit[0], hit[1]]
-            n_old += 1
-        # 纯标点行（「…………」这种）文本都一样，预填只能靠位置猜 → 标低分提醒核对
+        # 预填**只来自旧问卷答案**（不掺 quiz_full 的自动文本配对）
+        pre, n_seq, n_txt, n_suf = old_prefill(ch, units, names)
+        # 纯标点行（「…………」这种）文本都一样，位置对上了也可能错 → 标低分提醒核对
         for u in units:
             if is_pure(u["text"]):
                 v = pre.get(str(u["no"]))
                 if v:
-                    v[1] = 0.5
+                    v[1] = min(v[1], 0.5)
         data["pre"] = pre
         n_new = len(units)
         n_dial = sum(1 for u in units if u["kind"] in ("line", "psych"))
         n_todo = sum(1 for e in data["pc"] if e["mapped"])
-        print("%s  PC 行 %d（台词行 %d）｜待补 %d｜预填 %d（旧答案 %d / 文本自动 %d）"
-              % (ch, n_new, n_dial, n_todo, len(pre), n_old, auto_n))
+        print("%s  PC 行 %d（台词行 %d）｜待补 %d｜预填 %d（顺序 %d / 文本 %d / 容错 %d）"
+              % (ch, n_new, n_dial, n_todo, len(pre), n_seq, n_txt, n_suf))
         if not dry:
             qf.OUT = OUT
             p = qf.gen(ch, data)
-            made.append((ch, p, n_todo, len(pre), n_old, n_dial))
+            made.append((ch, p, n_todo, len(pre), n_seq, n_dial))
 
     if not dry and len(made) > 1:
         # 索引里点章节号 = 新窗口打开（原来的问卷是原地跳转，容易把索引页面刷掉）
@@ -247,11 +344,11 @@ def main():
 table{border-collapse:collapse;background:#fff}th,td{border:1px solid #dde3ea;padding:6px 10px}
 th{background:#f0f3f7}a{color:#2563eb}small{color:#666}.note{background:#fff8e1;border:1px solid #f0d78c;padding:8px 12px;border-radius:6px}</style></head><body>
 <h1 style="font-size:17px">问卷 quiz6（修好解析器之后的完整剧本）</h1>
-<p class="note"><b>和 quiz5 的区别</b>：这次修掉了"记录开头那个字节不是合法 cp932 就整条丢弃"的 bug，
-全语料<b>恢复了 2674 条</b>被吃掉的记录（0106 恢复 238 条）。<br>
-因为插进了这些行，<b>行号会和 quiz5 不一样</b>（同一章里从被恢复的那一行起整体后移）。<br>
-旧答案已经<b>按文本</b>预填回来了（不是按行号对的），所以大部分行还是原来的编号；
-预填分两档：人工填过的沿用原分数，靠"全章文本完全相同"自动配的是黄框，请顺手核对。</p>
+<p class="note"><b>和 quiz5 的区别</b>：这次修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
+"名字回溯把正文削掉"），全语料<b>恢复了 2,031 行</b>被吃掉的记录。<br>
+因为插进了这些行，<b>行号会和 quiz5 不一样</b>（同一章里从插入点起整体后移）。<br>
+<b>预填只来自旧问卷答案</b>（`_answer/scene_XXX.tsv`，按正文顺序对齐搬过来，重复句也各归各位）；
+这次新恢复的行<b>没有预填</b>，需要你填。</p>
 <p><small>行号是<b>新编号</b>。导出的文件名是 <code>scene6_XXX.tsv</code>，不会覆盖旧答案。</small></p>
 <table><thead><tr><th>#</th><th>章</th><th>待补台词</th><th>台词行</th><th>已预填</th><th>其中旧答案</th></tr></thead>
 <tbody>%s</tbody></table></body></html>""" % rows
