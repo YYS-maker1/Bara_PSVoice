@@ -98,6 +98,7 @@ static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通�
 static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice(CallPV) 0=自己播 */
 static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
 static int  g_btraceN = 0;
+static int  g_blId = 1;       /* blid=1：把 pzNNNNNN 写进引擎的履历 voice id 表 */
 /* 引擎给它自己语音设的音量，按"语音ID前缀"记（ka/kn/mn/... 同一角色可能有多个前缀）。
    这样补上去的语音也能跟着「登場人物別音声」走：引擎刚为某角色设过的音量直接复用。 */
 /* 语音 ID 前缀 -> 角色分组。来源：JPVoice.map 里 28,617 行"台词说话人 + ID 前缀"统计
@@ -114,6 +115,8 @@ static const struct { char p[4]; int grp; } g_prefGrp[] = {
 };
 static void SeedOneChara(void);
 static void LoadSeedTable(void);
+static void BlIdWrite(unsigned src, const char *vid, int chap, int rec);
+static void BlIdBind(const char *why);
 
 static int GroupOfPrefix(const char *p)
 {
@@ -825,6 +828,14 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
                 /* 按钮框：以这一行文本的左上角为基准（a3/a4 就是合成用的那对坐标） */
                 BlBtnAdd(g_recLineChap, g_recLineRec, a3, a4, vid);
             }
+        }
+        /* 履历页里"我们补过音"的行：把 pzNNNNNN 写进引擎的 voice id 表。
+           写进去引擎就自己画原生 ♪、自己接点击、自己走 PlayVoice→LoadPack，
+           我们不用再插字符、也不用自己轮询鼠标（blbtn 可以关掉）。 */
+        if (g_blId && g_recBurstSuppress && g_recLineChap > 0) {
+            const char *vid2 = VoiceOfRec(g_recLineChap, g_recLineRec);
+            if (vid2 && !(vid2[0] == '-' && vid2[1] == 0))
+                BlIdWrite(src, vid2, g_recLineChap, g_recLineRec);
         }
     }
 
@@ -2061,6 +2072,14 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
     if ((copy[0] == '!' || copy[0] == 0) && NextSeq(repl)) {
         QLog("SUBST-PV", 0, repl);
         return CallPV(self, repl);
+    }
+    /* 履历里点原生 ♪（调用者 rva=98E2C）要播的正是我们写进 id 表的那条 pz：
+       先把我们自己那条（blplay 自动翻页播的）停掉，否则两条会叠在一起响。 */
+    if (g_exe && g_pvRet &&
+        (unsigned)(g_pvRet - (DWORD)(DWORD_PTR)g_exe) == 0x98E2Cu) {
+        StopPrevVoice();
+        StopWave();
+        QLog("PV-BLCLICK", 0, copy);
     }
     return CallPV(self, id);
 }
@@ -3575,6 +3594,226 @@ static void PlayMapped(const char *id, int file, int rec)
 }
 
 /* ------------------------------------------------------------------ */
+/* 履历 voice id 表：把补丁语音做成"引擎眼里的一等公民"                */
+/*                                                                     */
+/* 实机钉死（2026-12-11，过程见 _analysis/履历原生通道.md §7）：        */
+/*   [CCommonBackLog+0x1E0] = id 表基址，char[16]/行，首字节 0 = 没语音 */
+/*   [CCommonBackLog+0x1DC] = 同索引的文本池，步长 0x400                */
+/*   合成钩子拿到的 src 就落在那个文本池里 → 行号 = (src-文本池)>>10    */
+/*   行号是**绝对行号**（不是"页内第几行"）；画 ♪ / 点 ♪ 的那段        */
+/*   （0x498B80）用 index = [obj+0x1F4]-3+ebx 从 id 表里取槽           */
+/*                                                                     */
+/* 所以：认出一行 = 拿到它的文本地址 = 知道该写哪个 id 槽。写进去之后   */
+/* 引擎自己画 ♪、自己接点击、自己 PlayVoice→LoadPack 播放，音量/混音/   */
+/* 人物音量/自动模式全都不用我们管。                                    */
+/* ------------------------------------------------------------------ */
+#define RVA_BL_VT     0x189460u     /* CCommonBackLog vftable 的 RVA */
+#define OFF_BL_TXT    0x1DC         /* 文本池指针 */
+#define OFF_BL_ID     0x1E0         /* id 表指针 */
+#define BL_TXT_STRIDE 0x400u
+#define BL_ID_STRIDE  16
+
+static int    g_blIdWant;              /* (g_blId 定义在文件头，合成钩子要用) */
+static volatile LONG g_blObj;          /* CCommonBackLog 实例 */
+static volatile LONG g_blWantBind;     /* 合成钩子发现"进了履历"，让 worker 去绑 */
+static volatile LONG g_pzHeat;         /* pz 包预热：0 该预热，1 已预热，-1 放弃 */
+static DWORD  g_pzHeatTick;            /* 上次预热时刻（过一阵再补一次保险） */
+static char   g_pzHeatId[16];          /* 用第一次真写进去的那个 id 去预热 */
+static int    g_blIdWrites;            /* 累计写了几格 */
+static int    g_blIdNat;               /* 原生 id 让路了几次（日志上限） */
+
+/* 日志节流：同一格同一个 id 3 秒内只记一条（履历每 47ms 重画一轮） */
+#define BLID_MEMO 64
+static struct { LONG idx; char pz[9]; DWORD t; } g_blIdMemo[BLID_MEMO];
+static int g_blIdMemoI;
+
+/* 找 CCommonBackLog 实例：扫进程内存里"第一个 dword == vftable"的对象。
+   约几十毫秒，所以只在 worker 线程里做，绝不在合成钩子里卡帧。
+   命中 dword 后还要过 BlIdCheck（+0x1DC/+0x1E0 得是能读的指针）——
+   代码段里恰好等于 vftable 的假命中就是靠这一步筛掉的。 */
+static DWORD_PTR BlFindObj(int *nraw)
+{
+    BYTE *exe = (BYTE *)g_exe;
+    DWORD_PTR want, a = 0x10000, hit = 0;
+    int raw = 0;
+    MEMORY_BASIC_INFORMATION mbi;
+
+    if (nraw) *nraw = 0;
+    if (!exe) return 0;
+    want = (DWORD_PTR)exe + RVA_BL_VT;
+    while (a < 0x7FFF0000) {
+        if (!VirtualQuery((LPCVOID)a, &mbi, sizeof(mbi))) break;
+        if (mbi.RegionSize == 0) break;
+        if (mbi.State == MEM_COMMIT &&
+            !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+            (mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
+                            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            DWORD_PTR p = (DWORD_PTR)mbi.BaseAddress;
+            DWORD_PTR end = p + mbi.RegionSize;
+            for (; p + 4 <= end; p += 4) {
+                volatile DWORD_PTR v = 0;
+                __try {
+                    v = *(DWORD_PTR *)p;
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    break;
+                }
+                if (v == want) {
+                    raw++;
+                    if (BlIdCheck(p)) { hit = p; break; }
+                }
+            }
+            if (hit) break;
+        }
+        a = (DWORD_PTR)mbi.BaseAddress + mbi.RegionSize;
+    }
+    if (nraw) *nraw = raw;
+    return hit;
+}
+
+/* 绑定是否还有效：vftable 对，且 +0x1DC/+0x1E0 都是四字节对齐的可读指针 */
+static int BlIdCheck(DWORD_PTR obj)
+{
+    DWORD_PTR t = 0, i = 0;
+
+    if (!obj || !PlausiblePtr((void *)obj)) return 0;
+    __try {
+        if (*(DWORD_PTR *)obj != (DWORD_PTR)((BYTE *)g_exe + RVA_BL_VT)) return 0;
+        t = *(DWORD_PTR *)((BYTE *)obj + OFF_BL_TXT);
+        i = *(DWORD_PTR *)((BYTE *)obj + OFF_BL_ID);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    if (!PlausiblePtr((void *)t) || !PlausiblePtr((void *)i)) return 0;
+    if (((t | i) & 3) != 0) return 0;
+    return 1;
+}
+
+static void BlIdBind(const char *why)
+{
+    DWORD_PTR obj;
+    int raw = 0;
+    char b[112];
+
+    obj = (DWORD_PTR)g_blObj;
+    if (obj && BlIdCheck(obj)) return;
+    g_blObj = 0;
+    obj = BlFindObj(&raw);
+    if (!obj || !BlIdCheck(obj)) {
+        wsprintfA(b, "why=%s raw=%d hit=%08X", why ? why : "", raw, (unsigned)obj);
+        QLog("BLID-NOBJ", -1, b);
+        return;
+    }
+    g_blObj = (LONG)obj;
+    g_blIdMemoI = 0;
+    g_blIdNat = 0;
+    __try {
+        wsprintfA(b, "obj=%08X txt=%08X idtab=%08X anchor=%d why=%s", (unsigned)obj,
+                  *(unsigned *)((BYTE *)obj + OFF_BL_TXT),
+                  *(unsigned *)((BYTE *)obj + OFF_BL_ID),
+                  (int)*(DWORD *)((BYTE *)obj + 0x1F4), why ? why : "");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        wsprintfA(b, "obj=%08X (fields unreadable)", (unsigned)obj);
+    }
+    QLog("BLID-OBJ", -1, b);
+}
+
+static void BlIdLog(LONG idx, const char *pz, int chap, int rec, const char *how)
+{
+    DWORD now = GetTickCount();
+    int i;
+    char b[112];
+
+    for (i = 0; i < BLID_MEMO; i++) {
+        if (g_blIdMemo[i].idx == idx && lstrcmpA(g_blIdMemo[i].pz, pz) == 0) {
+            if ((DWORD)(now - g_blIdMemo[i].t) < 3000) return;
+            g_blIdMemo[i].t = now;
+            break;
+        }
+    }
+    if (i == BLID_MEMO) {
+        int k = g_blIdMemoI++ % BLID_MEMO;
+        g_blIdMemo[k].idx = idx;
+        lstrcpynA(g_blIdMemo[k].pz, pz, 9);
+        g_blIdMemo[k].t = now;
+    }
+    if (chap > 0)
+        wsprintfA(b, "line=%d %s chap=%d rec=%d %s", (int)idx, pz, chap, rec,
+                  how ? how : "");
+    else
+        wsprintfA(b, "line=%d %s %s", (int)idx, pz, how ? how : "");
+    QLog("BLID-W", (int)idx, b);
+}
+
+/* 把"这一行"（文本地址 = src）的 id 槽写成 pzNNNNNN。
+   只在格子空着的时候写；引擎自己填了原生 id 就一律不抢。 */
+static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
+{
+    char pz[16];
+    char old[16];
+    char nat[9];
+    DWORD_PTR obj, txt, idt, d;
+    LONG idx;
+    char *slot;
+    int k;
+
+    if (!g_blId || !vid || !vid[0]) return;
+    if (vid[0] == '-' && vid[1] == 0) return;          /* 问卷写 "-" = 这行不补 */
+    if (!PlausiblePtr((void *)(SIZE_T)src)) return;
+
+    k = LookupIdx(vid);
+    if (k < 0) return;
+    wsprintfA(pz, "pz%06d", k);
+
+    obj = (DWORD_PTR)g_blObj;
+    if (!obj || !BlIdCheck(obj)) {
+        g_blObj = 0;
+        InterlockedExchange(&g_blWantBind, 1);         /* 让 worker 去扫实例 */
+        return;
+    }
+    __try {
+        txt = *(DWORD_PTR *)((BYTE *)obj + OFF_BL_TXT);
+        idt = *(DWORD_PTR *)((BYTE *)obj + OFF_BL_ID);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_blObj = 0;
+        InterlockedExchange(&g_blWantBind, 1);
+        return;
+    }
+    d = (DWORD_PTR)src;
+    if (d < txt || ((d - txt) & (BL_TXT_STRIDE - 1)) != 0) return;  /* 不是这行文本的地址 */
+    idx = (LONG)((d - txt) >> 10);
+    if (idx < 0 || idx > 0x8000) return;
+
+    slot = (char *)(idt + (DWORD_PTR)idx * BL_ID_STRIDE);
+    __try {
+        memcpy(old, slot, BL_ID_STRIDE);
+        if (old[0] && memcmp(old, pz, 8) == 0) return;      /* 已经是我们要的 */
+        if (old[0]) {                                       /* 原生 id：原生优先 */
+            memcpy(nat, old, 8);
+            nat[8] = 0;
+            if (g_blIdNat < 6) {
+                g_blIdNat++;
+                BlIdLog(idx, nat, 0, 0, "(native, keep)");
+            }
+            return;
+        }
+        memset(slot, 0, BL_ID_STRIDE);
+        lstrcpynA(slot, pz, BL_ID_STRIDE);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_blObj = 0;
+        InterlockedExchange(&g_blWantBind, 1);
+        return;
+    }
+    g_blIdWrites++;
+    /* 第一次写、或者离上次预热超过 30 秒 → 让 worker 再让引擎加载一遍 pz 包。
+       不预热的话第一次点原生 ♪ 会是 LOADMISS（静音），见 履历原生通道.md §3。 */
+    if (g_pzHeat == 0 || (DWORD)(GetTickCount() - g_pzHeatTick) > 30000) {
+        lstrcpynA(g_pzHeatId, pz, (int)sizeof(g_pzHeatId));
+        if (g_pzHeat > 0) InterlockedExchange(&g_pzHeat, 0);
+    }
+    BlIdLog(idx, pz, chap, rec, "write");
+}
+
+/* ------------------------------------------------------------------ */
 /* 履历（追憶）界面的回放：机制说明见 RecProbe 上面那段                */
 /* ------------------------------------------------------------------ */
 
@@ -3590,7 +3829,8 @@ static void PlayMapped(const char *id, int file, int rec)
 #define BLMARKLEN 2
 #define BLBTN_KEEP 32
 typedef struct { int chap, rec, x, y; char id[9]; DWORD t; } BLBTNX;
-static int   g_blBtn = 1;          /* blbtn=1 */
+static int   g_blBtn = 0;          /* blbtn=0：默认关。blid=1 之后引擎自己画原生 ♪，
+                                      这条路只在"想自己画/自己接点击"时当回退方案用 */
 static BLBTNX g_blBtnX[BLBTN_KEEP];
 static int   g_blBtnN, g_blBtnI;
 static int   g_mouseWas;
@@ -4796,6 +5036,29 @@ static DWORD WINAPI Worker(LPVOID param)
             }
             if (g_seedGrp >= 0 && nowt - (DWORD)g_seedTick > 1500) { g_seedGrp = -1; g_seedBuf = NULL; }
         }
+        /* 履历 id 表：合成钩子发现"进了履历"就在这里扫一次实例（扫内存要几十毫秒，
+           放在 worker 里做才不卡帧）。绑过一次就一直有效，失效了再扫。 */
+        if (g_blId && g_blWantBind && !g_safe) {
+            InterlockedExchange(&g_blWantBind, 0);
+            BlIdBind("open");
+        }
+        else if (g_blObj && !BlIdCheck((DWORD_PTR)g_blObj)) {
+            g_blObj = 0;
+        }
+        /* pz 包预热：点原生 ♪ 走 PlayVoice→LoadPack，这一局若还没加载过 pz 包
+           第一次是 LOADMISS（静音）。所以第一次把 id 写进表的时候，就用那个
+           真 id 让引擎先加载一遍（同一个 id 一定在包里）。 */
+        if (g_pzHeat == 0 && g_pzHeatId[0]) {
+            if (g_audioMgr && g_trLP) {
+                InterlockedExchange(&g_pzHeat, 1);
+                g_pzHeatTick = GetTickCount();
+                CallLP((void *)(DWORD_PTR)g_audioMgr, g_pzHeatId);
+                QLog("PZHEAT", 0, g_pzHeatId);
+            } else if ((DWORD)(GetTickCount() - g_t0) > 60000) {
+                InterlockedExchange(&g_pzHeat, -1);      /* 拿不到音频管理器，放弃 */
+                QLog("PZHEAT", -1, "no audio mgr / no trampoline");
+            }
+        }
         now1 = (BYTE)(GetAsyncKeyState(g_hot1) >> 15);
         now2 = (BYTE)(GetAsyncKeyState(g_hot2) >> 15);
         now3 = (BYTE)(GetAsyncKeyState(g_hot3) >> 15);
@@ -4979,6 +5242,8 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "blplay"))     g_blPlay = (int)strtol(val, NULL, 0);
     /* 履历里的 ♪ 按钮：点它就重放那一句（画法是往合成文本行首插一个 ♪） */
     else if (TrimCmp(key, "blbtn"))      g_blBtn = (int)strtol(val, NULL, 0);
+    /* 履历的 voice id 表：把 pzNNNNNN 写成引擎认的 id（原生 ♪ / 原生播放） */
+    else if (TrimCmp(key, "blid"))       g_blId = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "glyphs"))     g_glyphFrames = (int)strtol(val, NULL, 0);
@@ -6127,6 +6392,7 @@ static void InitOnce(void)
     /* 探针开着就直接说一声：不然一旦 ini 没读到，实机那一趟就白测了 */
     if (g_blProbe) QLog("BLPROBE", 1, "no audio; log LINE/LP/FR only");
     if (g_recPlay && g_blPlay) QLog("BLPLAY", 1, "backlog replay on (blplay=1)");
+    if (g_blId) QLog("BLID", 1, "engine voice-id writer on (blid=1)");
     {
         char b[300];
         wsprintfA(b, "id=%s wav=%s hotkey=%d hotkey2=%d hotkey3=%d verbose=%d subst=%d seq=%d native=%d mixdump=%d pzdump=%d",

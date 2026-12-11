@@ -681,3 +681,26 @@ backlog 的 ♪ 仍要单独做。
 已知代价：体积 806MB（Vorbis 包 631MB）；「念完再翻页」失去引擎侧基础；
 backlog 的 ♪ 仍缺。若以后能拿到 Vorbis 解码器（如 `stb_vorbis.c` 放进 `_jp/`），
 可换回 631MB 的 Vorbis 包，尾音问题同样不复存在。
+
+---
+
+## 履历 ♪ 变成"引擎眼里的原生语音"（2026-12-11，分支 `backlog-native-id`）
+
+履历里"我们补过音"的行，现在由 **DLL 把 `pzNNNNNN` 写进引擎自己的 voice id 表**，
+于是 ♪ 是引擎画的（粉色、原生列）、点击是引擎接的、播放走
+`PlayVoice → LoadPack → 通道`（音量/混音/人物音量都跟着游戏设置）。
+以前"自己插 ♪ + 轮询鼠标"那条路（`blbtn`）默认关掉。
+
+结构（详见 `_analysis/履历原生通道.md` §7）：
+
+```
+行号 = (src - [CCommonBackLog+0x1DC]) >> 10     ; src = 合成钩子收到的文本指针
+id 槽 = [CCommonBackLog+0x1E0] + 行号*16         ; char[16]，首字节 0 = 没语音
+可见行 = [CCommonBackLog+0x1F4] .. +14
+```
+
+- ini 新开关 `blid`（默认 1）：写字；`blbtn` 默认改 0。
+- 预热 `PZHEAT`：第一次写 id 时顺手让引擎加载一遍 pz 包，否则第一次点 ♪ 是 `LOADMISS`。
+- 实机验证两个存档：data2（`chap=107`，有原生配音）写 3 格、data3（`chap=102`，纯缺口）
+  写 4 格；点 ♪ 都是 `PV pz… / PVID … / PVRET rva=98E2C / LOAD`（不是 LOADMISS）。
+- 一处顺带修：从履历点 ♪ 时先停掉我们自己那条（`blplay` 自动翻的），日志 `PV-BLCLICK`。
