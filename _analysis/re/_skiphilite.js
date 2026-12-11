@@ -87,6 +87,11 @@ const probe = `
       out.pickVal = ans[pr] === undefined ? '(空)' : String(ans[pr]);
       out.pickText = DATA.pc[pr] ? DATA.pc[pr].text.slice(0, 30).replace(/\\n/g, '') : '';
     }
+    // 断档跳转：连点两次 ▼ 应该落到两个不同的行
+    lastSkipNo = -1;
+    jumpSkip(1); out.jump1 = (document.getElementById('findinfo') || {}).textContent;
+    jumpSkip(1); out.jump2 = (document.getElementById('findinfo') || {}).textContent;
+    jumpSkip(-1); out.jump3 = (document.getElementById('findinfo') || {}).textContent;
   } catch (e) {
     out.error = e.message;
     out.stack = (e.stack || '').split('\\n').slice(0, 4).join(' | ');
@@ -108,4 +113,7 @@ if (r.info) console.log('  页面提示：%s', r.info);
 console.log('  hlPS(行%d) → pcsel=%s（期望 true）', focusRow, r.pcsel);
 console.log('  setv(行%d→1347) 水蓝 %s → %s（期望变 false）', editRow, r.before, r.after);
 if (r.pickRow) console.log('  行%d 的答案=%s  %s', r.pickRow, r.pickVal, r.pickText || '');
+if (r.jump1) {
+  console.log('  断档跳转：▼ %s  → ▼ %s  → ▲ %s', r.jump1, r.jump2, r.jump3);
+}
 process.exit(0);

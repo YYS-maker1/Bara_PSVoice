@@ -62,6 +62,8 @@
   <button class="primary" onclick="exportTSV()">导出 TSV</button>
   <button onclick="pickTSV()" title="把之前导出的 scene_XXXX.tsv 灌回来">载入 TSV</button>
   <button onclick="resetPre()">恢复预填</button>
+ <button onclick="jumpSkip(-1)" title="跳到上一个断档（水蓝行）">▲ 断档</button>
+ <button onclick="jumpSkip(1)" title="跳到下一个断档（水蓝行）">▼ 断档</button>
  <button onclick="var n=applyAutoFill(1); if(!n) alert('没有可自动补齐的（只差 2 且文本对得上的空格）');">自动补齐（差2）</button>
   <button onclick="clearAll()">清空</button>
   <input id="find" type="text" placeholder="查 PS 台词…（输入即跳，Enter＝下一处）"
@@ -291,8 +293,35 @@ function findContextFills(){
   }
   return fills;
 }
-function commitFills(fills){
-  fills.forEach(([no, num]) => {
+/* 跳到上一个 / 下一个"断档（水蓝）"行。记着上次跳到哪一行，所以连点会一直往前走
+   （到两端就绕回另一端）。落地那一行会闪一下橙框。 */
+let lastSkipNo = -1;
+function jumpSkip(dir){
+  const bad = Array.from(skipRows(DATA.pc, ans, PC_DIV, DATA.scenes, DATA.ps)).sort((a, b) => a - b);
+  if (!bad.length){
+    const inf0 = document.getElementById("findinfo");
+    if (inf0) inf0.textContent = "没有断档（水蓝）行";
+    return;
+  }
+  let pick;
+  if (dir > 0){
+    pick = bad.find(n => n > lastSkipNo);
+    if (pick === undefined) pick = bad[0];              /* 到底了绕回第一个 */
+  } else {
+    const less = bad.filter(n => n < lastSkipNo);
+    pick = less.length ? less[less.length - 1] : bad[bad.length - 1];
+  }
+  lastSkipNo = pick;
+  const el = document.getElementById("pc-" + pick);
+  if (el){
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("hit");
+    setTimeout(() => el.classList.remove("hit"), 1500);
+  }
+  const info = document.getElementById("findinfo");
+  if (info) info.textContent = "断档 " + (bad.indexOf(pick) + 1) + " / " + bad.length + "（行 " + (pick + 1) + "）";
+}
+function commitFills(fills){  fills.forEach(([no, num]) => {
     ans[no] = String(num);
     const inp = document.getElementById("in-" + no);
     if (inp){ inp.value = String(num); inp.className = "weak"; }
