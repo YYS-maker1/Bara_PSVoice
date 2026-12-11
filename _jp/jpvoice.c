@@ -3604,12 +3604,19 @@ static void BlPageEnd(void)
     /* 只在这一页真有"要播的那一条"时写日志：履历每 47ms 重画一轮，
        每轮都写就等于每秒 20 行垃圾，实机日志没法看 */
     if (pick >= 0) {
-        /* 条号离前后邻居太远 = 这句认到别处的重复文本上去了（实机：页里第 2 行
-           「うわっ！」被认成 176，其实该是 13）。宁可不播，也别放错。 */
-        int nb = (pick > 0) ? pick - 1 : ((g_blCurN > 1) ? pick + 1 : -1);
-        int gap = (nb >= 0) ? (g_blCurR[pick] - g_blCurR[nb]) : 0;
-        if (gap < 0) gap = -gap;
-        if (nb >= 0 && g_blCurC[nb] == g_blCurC[pick] && gap > 20) {
+        /* 条号离页里其它条目太远 = 这句认到别处的重复文本上去了
+           （0106 实机：页里第 4 行「…」被认成 189，其实该是 109）。
+           判据用**到页里同章其它条号的最小距离**，不是紧邻那一条 ——
+           紧邻那条自己就可能正是认错的，会把旁边合法的 110 一起判死。 */
+        int best = 9999;
+        for (i = 0; i < g_blCurN; i++) {
+            int d;
+            if (i == pick || g_blCurC[i] != g_blCurC[pick]) continue;
+            d = g_blCurR[pick] - g_blCurR[i];
+            if (d < 0) d = -d;
+            if (d < best) best = d;
+        }
+        if (best > 20) {
             QLog("BL-OUT", g_blCurR[pick], b);
         } else {
             QLog("BL-PAGE", g_blCurN, b);
