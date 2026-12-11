@@ -2093,6 +2093,13 @@ int __cdecl JV_OnLoadPack(void *mgr, const char *id)
     g_audioMgr = (LONG)(LONG_PTR)mgr;
 
     r = CallLP(mgr, id);
+    /* pz 包（我们自己那个 600+MB 的包）在引擎里是"按前缀懒加载"的，第一次调用
+       经常直接返回 0 —— 于是用户点履历的 ♪ 第一下是静音（LOADMISS）。
+       实测同一次会话里紧接着再调一次就成功，所以这里对 pz 前缀补一次重试。 */
+    if (r == 0 && (copy[0] == 'p' || copy[0] == 'P') && (copy[1] == 'z' || copy[1] == 'Z')) {
+        r = CallLP(mgr, id);
+        QLog(r ? "LOAD-RETRY" : "LOAD-RETRY-FAIL", (int)(INT_PTR)mgr, copy);
+    }
     if (g_verbose || r == 0) QLog(r ? "LOAD" : "LOADMISS", (int)(INT_PTR)mgr, copy);
     return r;
 }
