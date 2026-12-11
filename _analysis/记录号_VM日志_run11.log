@@ -1,0 +1,26 @@
+# JPVoice.log - one line per event: ms<TAB>kind<TAB>arg<TAB>id
+# PV=PlayVoice PC=PlayChannel(real id) PC-EMPTY=placeholder channel
+# LOAD=voice pack hit LOADMISS=missing SUBST=substituted REPLAY=hot key
+0	INIT	0	D:\Cyc Rose\Bara_re\JPVoice.ini
+0	CFG	0	id=pz010411 wav=(embedded) hotkey=120 hotkey2=119 hotkey3=118 verbose=1 subst=0 seq=1 native=0 mixdump=0 pzdump=0
+0	STEP	1	loadmap
+0	MAP-OK	37821	D:\Cyc Rose\Bara_re\\JPVoice.map
+0	STEP	2	loadidx
+15	IDX-OK	15170	D:\Cyc Rose\Bara_re\\JPVoice.idx
+15	STEP	3	loadpak
+31	PAK-OK	9292	D:\Cyc Rose\Bara_re\\voices48.pak
+31	IPMAP	3	entries=3
+31	RECS	43283	entries=43283
+31	RECVOICE	5161	entries=5161
+31	STEP	4	done
+31	AV-CFG	37821	voice= ext=ogg minlen=6 window=80 pak=D:\Cyc Rose\Bara_re\\voices48.pak
+31	MOD	0	base=00C90000 size=244000
+31	CHARA-OK	11715	D:\Cyc Rose\Bara_re\\JPVoice.chara
+31	SEED-OK	0	D:\Cyc Rose\Bara_re\\JPVoice.seed
+31	RECPROBE	3	win/compose hooks (0=none,1=win,3=both)
+31	VMHOOK	1	script VM entry
+31	HOOKS	231	base=relocated
+31	TEXT-OK	0	
+31	TEXT-PTR	1	JpShim_TextPtr ok; TXTPTR logged with every LINE
+31	SCRIPT-OK	0	
+3734	VMNEW	0	vm=3E88E5D0

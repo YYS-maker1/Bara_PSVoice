@@ -1,0 +1,92 @@
+# ---- 游戏本体与素材（体积大、且不是我们的代码，绝不入库） ----
+/Bara_re.exe
+/NNNConfig3.exe
+/unins000.*
+/CreateShortcut.cmd
+/readme.txt
+/使用说明.txt
+/*.pdf
+/*.dll
+/*.exe
+/*.pak
+/*.map
+/*.idx
+/*.crash.dmp
+/*.dmp
+/cdvaw/
+/dwq/
+/init2/
+/movie/
+/nya/
+/oggvorbis/
+/sav/
+/spt/
+/vaw/
+/wgq/
+/ドラマCD「よびごえ」/
+
+# ---- 分析产物：都能由 _analysis 里的脚本重建 ----
+/_analysis/*.tsv
+/_analysis/*.bin
+/_analysis/*.adx
+/_analysis/*.ogg
+/_analysis/*.png
+/_analysis/disasm.txt
+/_analysis/ps2_voices/
+/_analysis/psp/
+/_analysis/vmc/
+/_analysis/eval/feed_*.txt
+/_analysis/eval/miss_*.txt
+/_analysis/eval/logs/
+/_analysis/__pycache__/
+
+# ---- 构建中间产物 ----
+/_jp/out/
+/_jp/*.obj
+/_jp/*.exp
+/_jp/*.lib
+/_jp/*.res
+/_jp/*.wav
+
+# ---- 发布包里的二进制与语音本体（用 build.cmd / mkvoicepack.py 重建） ----
+/_dist/*.dll
+/_dist/*.exe
+/_dist/*.pak
+/_dist/*.map
+/_dist/*.idx
+/_dist/CreateShortcut.cmd
+
+# ---- 杂项 ----
+.gitignore.bak
+*.tmp
+Thumbs.db
+desktop.ini
+
+# 第三方工具与截图
+/_analysis/tools/
+/_analysis/ps2shot/
+/_analysis/*.bak*
+/_analysis/*.zip
+
+_dist/packtest/
+
+# ---- �ڴ�ȡ֤���գ����� MB�����м��� ----
+/_analysis/re/_snap_*.pkl
+/_analysis/re/_vol_*.bin
+
+
+# ���� _dist�������/��������������
+/_dist/
+/_analysis/psp_voices/
+/_tmp_pc/
+/_tmp/
+
+# 运行时日志（几十 MB，不入库）
+/JPVoice.unmatched.tsv
+/JPVoice.log*
+
+# 发布包（600MB+，走 成果归档）
+/发布/
+
+# 归档区（旧 DLL / 配置备份，约 150MB）
+/_archive/
