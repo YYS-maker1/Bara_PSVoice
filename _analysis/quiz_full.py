@@ -580,17 +580,23 @@ function jumpSkip(dir){
   if (hasRect){
     if (dir > 0){
       const below = pos.filter(o => o.top !== null && o.top > mid);
-      pick = below.length ? below[0].n : bad[0];        /* 下面没有了 → 绕回第一个 */
+      pick = below.length ? below[0].n : undefined;
     } else {
       const above = pos.filter(o => o.bot !== null && o.bot < mid);
-      pick = above.length ? above[above.length - 1].n : bad[bad.length - 1];
+      pick = above.length ? above[above.length - 1].n : undefined;
     }
   } else if (dir > 0){                                  /* 打桩环境/取不到布局时的老逻辑 */
     pick = bad.find(n => n > lastSkipNo);
-    if (pick === undefined) pick = bad[0];
   } else {
     const less = bad.filter(n => n < lastSkipNo);
-    pick = less.length ? less[less.length - 1] : bad[bad.length - 1];
+    pick = less.length ? less[less.length - 1] : undefined;
+  }
+  /* 这个方向没有了就停在这儿，**不绕回另一端**（用户要求：上下不循环） */
+  if (pick === undefined){
+    const inf1 = document.getElementById("findinfo");
+    if (inf1) inf1.textContent = (dir > 0 ? "下面没有断档了" : "上面没有断档了")
+                                 + "（共 " + bad.length + " 处）";
+    return;
   }
   lastSkipNo = pick;
   const el = document.getElementById("pc-" + pick);

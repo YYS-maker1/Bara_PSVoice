@@ -61,6 +61,13 @@ window.addEventListener("load", function(){
   out.push("紧接着点▲ → " + info().replace(/（行.*/, ""));
   jumpSkip(-1);
   out.push("再点▲ → " + info().replace(/（行.*/, ""));
+  // 3) 边界：滚到最底点▼、滚到最顶点▲ —— 应该"原地不动"，不绕回另一端
+  col().scrollTop = col().scrollHeight;
+  jumpSkip(1);
+  out.push("滚到最底再点▼ → " + info());
+  col().scrollTop = 0;
+  jumpSkip(-1);
+  out.push("滚到最顶再点▲ → " + info());
   var d = document.createElement("div");
   d.id = "jumpout";
   d.textContent = "JUMPSKIP||" + out.join(" ;; ") + "||END";
