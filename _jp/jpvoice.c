@@ -118,6 +118,8 @@ static int  g_autoWait = 1;
    因为实测引擎在某些帧会把它改回去，单次写不够稳。 */
 static volatile LONG g_waitUntil;
 static volatile LONG g_waitDur;
+static volatile LONG g_voiceTick;   /* 上一条补丁语音开播的时刻（诊断"等了多久才翻页"） */
+static volatile LONG g_curLineLen;  /* 最近一次 compose 出来的这一行有多少字节（cp932） */
 
 /* ---- 硬件「写入」断点（纯调试用，默认关：bpoff=-1）-------------------------
    游戏是 32 位，我们的 Python 是 64 位，外部调试器没法附加（跨位数不支持），
@@ -161,8 +163,44 @@ static const struct { char p[4]; int grp; } g_prefGrp[] = {
 };
 static void SeedOneChara(void);
 static void LoadSeedTable(void);
-static void BlIdWrite(unsigned src, const char *vid, int chap, int rec);
+static int BlIdWrite(unsigned src, const char *vid, int chap, int rec);
 static void BlIdBind(const char *why);
+
+/* 履历 ♪：本场景内"已经写过 id 槽"的 (章,条号)——同一句被折成两屏时只画一个 ♪。
+   注意必须跟着**追忆对象**走：Ctrl 快进时也会被当成"整屏重刷"，那时写进的是当时那个
+   对象的 id 表；等真正打开追忆，引擎会新建一个对象（id 表是新的），旧记录不作数。
+   所以对象指针一变就清空。 */
+#define BL_WD_MAX 512
+static int g_blWdC[BL_WD_MAX], g_blWdR[BL_WD_MAX];
+static int g_blWdN;
+static DWORD_PTR g_blWdObj;
+static volatile LONG g_blObj;              /* CCommonBackLog 实例（定义在下面） */
+
+static void BlWdSync(void)
+{
+    if ((DWORD_PTR)g_blObj != g_blWdObj) {
+        g_blWdObj = (DWORD_PTR)g_blObj;
+        g_blWdN = 0;
+    }
+}
+
+static int BlIdAlready(int chap, int rec)
+{
+    int i;
+    BlWdSync();
+    for (i = 0; i < g_blWdN; i++)
+        if (g_blWdC[i] == chap && g_blWdR[i] == rec) return 1;
+    return 0;
+}
+
+static void BlIdRemember(int chap, int rec)
+{
+    BlWdSync();
+    if (g_blWdN >= BL_WD_MAX || BlIdAlready(chap, rec)) return;
+    g_blWdC[g_blWdN] = chap;
+    g_blWdR[g_blWdN] = rec;
+    g_blWdN++;
+}
 
 static int GroupOfPrefix(const char *p)
 {
@@ -197,6 +235,7 @@ static volatile LONG g_seedTick;
 static char g_seedIds[CHARA_MAX][9];
 static int  g_collectChara = 1;          /* 1 = 继续从引擎播的原版语音里学习 */
 static void *g_ourBuf;              /* 我们那个 pz 缓冲 */
+static void *g_lastPzBuf;           /* 上一条 pz 语音用的静态缓冲（连点时先停掉它） */
 /* 引擎上一次"播了一句原生语音"的时刻。补丁语音紧跟在同一行后面播时，
    用它来判断"这一行本来就有配音"，从而不再补一句（0105 第 2352 行）。 */
 static volatile LONG g_engVoiceTick;
@@ -861,11 +900,21 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
         char u8[80];
         Cp932ToUtf8(txt, (int)lstrlenA(txt), u8, (int)sizeof(u8));
         QLog("CMPTXT", slot, u8);
+        InterlockedExchange(&g_curLineLen, (LONG)lstrlenA(txt));
+        /* 诊断：上一条补丁语音开播之后，隔了多久才推进到这一行。
+           用来核对"自动翻页到底等了多少"（我们的 dur 写在 AUTOWAIT 里）。 */
+        if (!g_recBurstSuppress && g_voiceTick) {
+            DWORD adv = GetTickCount() - (DWORD)g_voiceTick;
+            if (adv < 20000) {
+                char vb[64];
+                wsprintfA(vb, "dt=%u dur=%d", adv, (int)g_waitDur);
+                QLog("ADV", 0, vb);
+            }
+        }
         g_cmpY = a4;                        /* 履历里 a4 = 这一行的基线 y */
         g_recLineChap = 0;                  /* 每次合成先清，认出"一句的开头"再置位 */
         g_recLineRec = 0;
         RecProbe(txt);                      /* B 方案：原文 → (章,条号) → 语音 */
-        /* 履历页里"我们补过音"的行：行首插个 ♪ 让引擎自己画（♪ 按钮） */
         if (g_blBtn && g_recBurstSuppress && g_recLineChap > 0) {
             const char *vid = VoiceOfRec(g_recLineChap, g_recLineRec);
             if (vid && !(vid[0] == '-' && vid[1] == 0)) {
@@ -885,8 +934,15 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
            我们不用再插字符、也不用自己轮询鼠标（blbtn 可以关掉）。 */
         if (g_blId && g_recBurstSuppress && g_recLineChap > 0) {
             const char *vid2 = VoiceOfRec(g_recLineChap, g_recLineRec);
-            if (vid2 && !(vid2[0] == '-' && vid2[1] == 0))
-                BlIdWrite(src, vid2, g_recLineChap, g_recLineRec);
+            if (vid2 && !(vid2[0] == '-' && vid2[1] == 0)) {
+                /* 同一句被引擎折成两屏时，两屏的文本地址不同 → 会写进两个不同的
+                   id 槽 → 履历里出现两个 ♪（点哪个都是同一句）。这里按 (章,条号)
+                   做"本场景内只写一次"，槽位本来就是持久的，写完 ♪ 一直在。 */
+                if (!BlIdAlready(g_recLineChap, g_recLineRec)) {
+                    if (BlIdWrite(src, vid2, g_recLineChap, g_recLineRec))
+                        BlIdRemember(g_recLineChap, g_recLineRec);
+                }
+            }
         }
     }
 
@@ -1414,12 +1470,19 @@ static int RecPick(int cand[][2], int n, int prefer, int hint, int exact,
    交给 RecPick 按"只能往后走"去挑；分不出来就放弃。 */
 static int RecFindFull(unsigned h, int prefer, int hint, int *chap, int *rec)
 {
-    int lo, hi, i, n = 0, cand[32][2];
+    int lo, hi, i, n = 0, m = 0, cand[96][2];
 
     if (!RecRangeOf(h, &lo, &hi)) return 0;
-    for (i = lo; i <= hi && n < 32; i++) {
+    /* 第一遍：**只收 prefer / hint 章的候选**。
+       以前这里不分章、数组只有 32 格，"同文本在整章里几十上百条"的短句
+       （「え？」在 0105 有 18 条、「…………」上百条）按哈希顺序取满 32 个，
+       很可能一条本章的都轮不到 → npref=0 → RecPick 放弃 → 整句哑掉、
+       履历里也没有 ♪。实机症状：0105 行 378 要「え？」。 */
+    for (i = lo; i <= hi && n < 96; i++) {
         int j, dup = 0;
         if (g_recs[i].off != OFF_FULL) continue;
+        if (g_recs[i].chap != (unsigned short)prefer &&
+            g_recs[i].chap != (unsigned short)hint) continue;
         for (j = 0; j < n; j++)
             if (cand[j][0] == g_recs[i].chap && cand[j][1] == g_recs[i].rec) {
                 dup = 1;
@@ -1430,8 +1493,23 @@ static int RecFindFull(unsigned h, int prefer, int hint, int *chap, int *rec)
         cand[n][1] = g_recs[i].rec;
         n++;
     }
-    if (!n) return 0;
-    return RecPick(cand, n, prefer, hint, 1, chap, rec);
+    if (n) return RecPick(cand, n, prefer, hint, 1, chap, rec);
+    /* 第二遍：本章没有 → 退回"全局只有一条就用"的老路 */
+    for (i = lo; i <= hi && m < 96; i++) {
+        int j, dup = 0;
+        if (g_recs[i].off != OFF_FULL) continue;
+        for (j = 0; j < m; j++)
+            if (cand[j][0] == g_recs[i].chap && cand[j][1] == g_recs[i].rec) {
+                dup = 1;
+                break;
+            }
+        if (dup) continue;
+        cand[m][0] = g_recs[i].chap;
+        cand[m][1] = g_recs[i].rec;
+        m++;
+    }
+    if (!m) return 0;
+    return RecPick(cand, m, prefer, hint, 1, chap, rec);
 }
 
 /* 二档：整段拼接文本必须连续出现在同一条记录里。
@@ -1514,6 +1592,7 @@ static int  g_blSeenC[BL_MAXLINE], g_blSeenR[BL_MAXLINE];   /* 上一轮看到�
 static int  g_blLastChap = -1, g_blLastRec = -1;   /* 履历里上一次真播的那条 */
 static int  g_blLastY;        /* 上一行 compose 的基线 y（判"这一轮从头开始了"） */
 static DWORD g_blTick;        /* 最近一次履历 compose 的时刻（超时 = 已经退出履历） */
+static DWORD g_blAliveTick;   /* 履历对象最近一次确认还活着的时刻（超时 = 已经离开履历） */
 static int  BlNote(int chap, int rec);
 static int  g_recLineChap, g_recLineRec;   /* 最近一次"一句的开头"认成哪条（♪ 按钮用） */
 
@@ -1583,7 +1662,20 @@ static void RecProbe(const char *src)
                 QLog("RECBURST", recent, src);
             }
         } else if (recent <= 2) {
-            g_recBurst = 0;
+            if (g_recBurst) {
+                /* 突发结束：把突发期间推进的游标退回快照，正文照旧从"进追忆前那一条"往后走。
+                   （突发期间游标是要前进的 —— 否则一页里好几条「…………」全被认成同一条，
+                     只有一行拿得到 ♪。） */
+                int j2;
+                g_recBurst = 0;
+                if (g_snapValid) {
+                    g_lastRecN = g_snapN;
+                    for (j2 = 0; j2 < g_snapN && j2 < 8; j2++) {
+                        g_lastRecChap[j2] = g_snapChap[j2];
+                        g_lastRecVal[j2] = g_snapVal[j2];
+                    }
+                }
+            }
         }
         if (g_recBurst) {
             /* 突发里也认（日志口径不变），但不播、不动游标 */
@@ -1606,8 +1698,14 @@ static void RecProbe(const char *src)
            「」都当成同一句反复播）。但「…………」这种**是有录音的**（问卷里
            也填了 ID），归一化之后它也是「」，所以这里改成按［原文长度］放行：
            UTF-8 下 >= 12 字节（= 4 个字）才允许拿去认。 */
-        if (nn <= 0 || (real == 0 && lstrlenA(src) < 12))
+        if (nn <= 0 || (real == 0 && lstrlenA(src) < 12)) {
+            if (lstrlenA(src) <= 26) {
+                char b3[96];
+                wsprintfA(b3, "SKIP-GATE len=%d nn=%d real=%d", lstrlenA(src), nn, real);
+                QLog("SHORTDBG", 0, b3);
+            }
             return;
+        }
     }
     /* 同一行被重复 compose（引擎每 5 秒会重新合一次）：
        照样记一条 REC2（日志口径不变），但不再重识别、也不再重播 */
@@ -1647,7 +1745,33 @@ static void RecProbe(const char *src)
         }
     }
 
-    for (k = ACCN; k >= 1; k--) {
+    /* 「下一句就是它」定点：同文本的行（0105 的「…………」一章里十几条）光靠文本分不开，
+       实测正文里也会认成前面那条（日志：行364「…………」认到 rec=349，放出来是别人的长句，
+       等待也跟着变成 7 秒）。剧本是一行接一行推进的，所以先看"上一条认出的 + 1"：
+         · 履历整屏重刷：用本页上一行的条号（g_blCurR）；
+         · 正文推进：用本章游标（LastRecOf）。
+       命中的前提是那个条号的文本和这一行完全一致，所以不会串位。 */
+    {
+        int exp = -1;
+        if (g_recBurstSuppress && g_blCurN > 0) {
+            exp = g_blCurR[g_blCurN - 1] + 1;
+        } else if (prefer > 0) {
+            int last = LastRecOf(prefer);
+            if (last >= 0) exp = last + 1;
+        }
+        if (exp >= 0) {
+            int n0 = NormSeg(src, 0, u8, (int)sizeof(u8), off, MAXTXTCHARS, NULL);
+            if (n0 > 0 && RecKeyExists(Fnv1a(u8, off[n0]), prefer, exp, OFF_FULL)) {
+                chap = prefer;
+                rec = exp;
+                hit = 1;
+                k = 1;
+                QLog("RECNEXT", rec, g_recBurstSuppress ? "next-of-page" : "next-of-line");
+            }
+        }
+    }
+
+    for (k = (hit ? 0 : ACCN); !hit && k >= 1; k--) {
         int base = g_accN - (k - 1);        /* 最早那一段的序号 */
         if (base < 0) continue;
         buf[0] = 0;
@@ -1669,6 +1793,15 @@ static void RecProbe(const char *src)
             hit = 2;
             break;
         }
+        if (lstrlenA(src) <= 26) {          /* 短句诊断：每轮 k 都记 */
+            int c3 = 0, r3 = 0, okf;
+            unsigned hh3 = Fnv1a(u8, off[n]);
+            char b4[160];
+            okf = RecFindFull(hh3, prefer, g_chapterHint, &c3, &r3);
+            wsprintfA(b4, "k=%d n=%d h=%08X full=%d chap=%d rec=%d pref=%d hint=%d",
+                      k, n, hh3, okf, c3, r3, prefer, g_chapterHint);
+            QLog("SHORTK", k, b4);
+        }
         if (RecFindFull(Fnv1a(u8, off[n]), prefer, g_chapterHint, &chap, &rec)) {
             hit = 1;
             break;
@@ -1679,6 +1812,27 @@ static void RecProbe(const char *src)
         }
     }
 
+    /* 短句诊断（2026-12-12）：实机里「え？」「…………」这种两三个真字的行
+       从来不响、履历也没有 ♪。这里把"归一化结果 / 哈希 / 本章候选数"打出来，
+       看看是哈希没命中、还是候选被章偏好挡掉。只在短行打，日志不会爆。 */
+    if (lstrlenA(src) <= 26) {
+        unsigned char t8b[256];
+        int toffb[MAXTXTCHARS + 1];
+        int nn2, real2 = 0, lo2 = 0, hi2 = 0, cnt2 = 0, i2;
+        unsigned hh = 0;
+        char b2[192];
+        nn2 = NormSeg(src, 0, t8b, (int)sizeof(t8b), toffb, MAXTXTCHARS, &real2);
+        if (nn2 > 0) hh = Fnv1a(t8b, toffb[nn2]);
+        if (hh && RecRangeOf(hh, &lo2, &hi2)) {
+            for (i2 = lo2; i2 <= hi2; i2++) {
+                if (g_recs[i2].off != OFF_FULL) continue;
+                if (prefer > 0 && g_recs[i2].chap == (unsigned short)prefer) cnt2++;
+            }
+        }
+        wsprintfA(b2, "len=%d nn=%d real=%d h=%08X hit=%d pref=%d prefCand=%d burst=%d",
+                  lstrlenA(src), nn2, real2, hh, hit, prefer, cnt2, g_recBurstSuppress);
+        QLog("SHORTDBG", k, b2);
+    }
     if (hit) {
         const char *vid = VoiceOfRec(chap, rec);
         char b[112];
@@ -1686,12 +1840,15 @@ static void RecProbe(const char *src)
                   chap, rec, vid ? vid : "-", k < 1 ? 1 : k > ACCN ? ACCN : k);
         QLog(g_recBurstSuppress ? "REC2B" : "REC2", rec, b);
         if (g_recBurstSuppress) {
-            /* 整屏重刷：认出哪条都只记日志，不播、不动游标。
-               但履历（追憶）界面本身也要能回放 —— 记进页表，页画完了再决定播哪条 */
+            /* 整屏重刷：不播。但**游标要前进** —— 一页里可能有好几条同文本的行
+               （「…………」在 0105 就有三四条），游标不动的话它们会被认成同一条，
+               去重之后只有一行拿得到 ♪。突发结束时快照会回滚，正文不受影响。 */
             int isNew;
             g_recHit = 1;
             g_recPlayNow = 0;
             g_lastHitChap = 0;
+            g_recLastChap = chap;      /* 章号记住：重复文本的短句要靠它才敢认 */
+            SetLastRec(chap, rec);
             isNew = BlNote(chap, rec);
             /* ♪ 按钮只插在"这一条在这一轮第一次出现的那一行"（折行的第二屏不插）。
                以前这里还要求 hit==1，结果**正显示的那一句**经常走 hit==2（见下面），
@@ -3835,11 +3992,15 @@ static int AutoWaitBump(void *cg, int dur)
     so = SceneObj(cg);
     if (!so) return -1;
     __try {
+        /* 这两个字段都是"语音剩余毫秒"的倒计时（反汇编见 判定_自动模式_等语音吗.md §8）：
+           引擎每帧 `sub`，减到 0 才允许自动翻页。以前只"至少推到 dur"，
+           包补静音之后引擎按流长度把它们算成 6 秒，短句就要干等 6 秒；
+           现在由 worker 每 40ms 改写成我们的真实剩余（见下面 worker 里那段）。 */
         DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
         DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
         old = (int)*rem;
-        if ((int)*rem < dur) *rem = (DWORD)dur;
         if ((int)*len < dur) *len = (DWORD)dur;
+        if ((int)*rem < dur) *rem = (DWORD)dur;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
@@ -3904,7 +4065,13 @@ static int NativePlay(int entry)
         /* 让「自動字幕送り」也等这一条（见 AutoWaitBump 的注释）。
            先写一次，然后交给 worker 每 40ms 保着，直到这条语音该结束。 */
         if (g_autoWait) {
+            /* dur 用"解码出来的真实长度"：
+               包里每条尾部补了静音（PAD_TO_MS，为了不让连点时漏出上一句），
+               但 WAV 头的 data 长度是"补静音之前"的，比实际能听到的还短一点点
+               （最后一页 granule 的零头），照它倒计时会出现"最后一个字刚出声就翻页"。
+               余量：250ms（解码零头）+ 700ms（念完之后再停一下；1250 太长，减 300）。 */
             int dur = PzDurMs(entry);
+            if (dur > 0) dur += 950;
             int old = AutoWaitBump(obj, dur);
             if (dur > 0) {
                 char b[72];
@@ -3912,6 +4079,7 @@ static int NativePlay(int entry)
                 InterlockedExchange(&g_waitUntil, (LONG)GetTickCount() + (LONG)dur);
                 wsprintfA(b, "dur=%d old=%d", dur, old);
                 QLog("AUTOWAIT", ch, b);
+                InterlockedExchange(&g_voiceTick, (LONG)GetTickCount());
             }
         }
         g_pzWanted = (LONG)GetTickCount();
@@ -3978,7 +4146,7 @@ static void PlayMapped(const char *id, int file, int rec)
 #define BL_ID_STRIDE  16
 
 static int    g_blIdWant;              /* (g_blId 定义在文件头，合成钩子要用) */
-static volatile LONG g_blObj;          /* CCommonBackLog 实例 */
+/* g_blObj 已在文件头声明（BlIdAlready 要用） */
 static volatile LONG g_blWantBind;     /* 合成钩子发现"进了履历"，让 worker 去绑 */
 static volatile LONG g_pzHeat;         /* pz 包预热：0 该预热，1 已预热，-1 放弃 */
 static DWORD  g_pzHeatTick;            /* 上次预热时刻（过一阵再补一次保险） */
@@ -4175,8 +4343,10 @@ static void BlIdLog(LONG idx, const char *pz, int chap, int rec, const char *how
 }
 
 /* 把"这一行"（文本地址 = src）的 id 槽写成 pzNNNNNN。
-   只在格子空着的时候写；引擎自己填了原生 id 就一律不抢。 */
-static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
+   只在格子空着的时候写；引擎自己填了原生 id 就一律不抢。
+   返回值：1 = 这个槽现在确实写着我们的 id（可以记成"已画 ♪"）；
+           0 = 没写成（表没绑好 / 不是这行的地址 / 包里有 / 原生优先）——下次还要再试。 */
+static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
 {
     char pz[16];
     char old[16];
@@ -4186,12 +4356,12 @@ static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     char *slot;
     int k;
 
-    if (!g_blId || !vid || !vid[0]) return;
-    if (vid[0] == '-' && vid[1] == 0) return;          /* 问卷写 "-" = 这行不补 */
-    if (!PlausiblePtr((void *)(SIZE_T)src)) return;
+    if (!g_blId || !vid || !vid[0]) return 0;
+    if (vid[0] == '-' && vid[1] == 0) return 0;        /* 问卷写 "-" = 这行不补 */
+    if (!PlausiblePtr((void *)(SIZE_T)src)) return 0;
 
     k = LookupIdx(vid);
-    if (k < 0) return;
+    if (k < 0) return 0;
     wsprintfA(pz, "pz%06d", k);
 
     /* 包里没有这条录音 → 写了也是"点 ♪ 放上一条"，宁可不写（也不画 ♪） */
@@ -4201,14 +4371,14 @@ static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
             g_pzHaveSkip++;
             BlIdLog(-1, pz, chap, rec, "(not in pz.vtb, skip)");
         }
-        return;
+        return 0;
     }
 
     obj = (DWORD_PTR)g_blObj;
     if (!obj || !BlIdCheck(obj)) {
         g_blObj = 0;
         InterlockedExchange(&g_blWantBind, 1);         /* 让 worker 去扫实例 */
-        return;
+        return 0;
     }
     __try {
         txt = *(DWORD_PTR *)((BYTE *)obj + OFF_BL_TXT);
@@ -4216,17 +4386,17 @@ static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_blObj = 0;
         InterlockedExchange(&g_blWantBind, 1);
-        return;
+        return 0;
     }
     d = (DWORD_PTR)src;
-    if (d < txt || ((d - txt) & (BL_TXT_STRIDE - 1)) != 0) return;  /* 不是这行文本的地址 */
+    if (d < txt || ((d - txt) & (BL_TXT_STRIDE - 1)) != 0) return 0;  /* 不是这行文本的地址 */
     idx = (LONG)((d - txt) >> 10);
-    if (idx < 0 || idx > 0x8000) return;
+    if (idx < 0 || idx > 0x8000) return 0;
 
     slot = (char *)(idt + (DWORD_PTR)idx * BL_ID_STRIDE);
     __try {
         memcpy(old, slot, BL_ID_STRIDE);
-        if (old[0] && memcmp(old, pz, 8) == 0) return;      /* 已经是我们要的 */
+        if (old[0] && memcmp(old, pz, 8) == 0) return 1;    /* 已经是我们要的 */
         if (old[0]) {                                       /* 原生 id：原生优先 */
             memcpy(nat, old, 8);
             nat[8] = 0;
@@ -4234,14 +4404,14 @@ static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
                 g_blIdNat++;
                 BlIdLog(idx, nat, 0, 0, "(native, keep)");
             }
-            return;
+            return 1;                                       /* 引擎自己会画 ♪，别重试 */
         }
         memset(slot, 0, BL_ID_STRIDE);
         lstrcpynA(slot, pz, BL_ID_STRIDE);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_blObj = 0;
         InterlockedExchange(&g_blWantBind, 1);
-        return;
+        return 0;
     }
     g_blIdWrites++;
     /* 第一次写、或者离上次预热超过 30 秒 → 让 worker 再让引擎加载一遍 pz 包。
@@ -4251,6 +4421,7 @@ static void BlIdWrite(unsigned src, const char *vid, int chap, int rec)
         if (g_pzHeat > 0) InterlockedExchange(&g_pzHeat, 0);
     }
     BlIdLog(idx, pz, chap, rec, "write");
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4512,6 +4683,7 @@ static int BlNote(int chap, int rec)
         g_blLastY = 0;
     }
     g_blTick = now;
+    g_blAliveTick = now;          /* 履历还在（下面 AutoLine 用它挡"滚动时擅自放音"） */
     /* y 变小 = 又从页面顶端开始画这一页了，上一页已经画完 */
     if (g_blCurN > 0 && g_cmpY < g_blLastY) {
         BlPageEnd();
@@ -4768,6 +4940,16 @@ static void AutoLine(const char *line)
     }
     lstrcpynA(g_lastLine, n, LINEBUF);
     g_lastLineTick = now;
+
+    /* 履历（追憶）界面开着时，**绝不走"正文播放"这条路**。
+       以前只靠下面的突发检测判断履历，一页一页慢慢滚时检测不到（一页 6 行、
+       间隔远大于 400ms），于是滚一下就把整屏里匹配到的那句播出来了 ——
+       实机症状："滚动履历会擅自放音"。这里用"履历对象还活着"(BlIdCheck)
+       加上"最近 1.5 秒内还在记页"(g_blAliveTick) 双重判据，不靠手速。 */
+    if (g_blObj && (DWORD)(now - g_blAliveTick) < 1500 && BlIdCheck((DWORD_PTR)g_blObj)) {
+        QLog("SELQ", 0, n);
+        return;
+    }
 
     clen = g_dryAccLen + nl;
     if (clen < (int)sizeof(cand) - 1) {
@@ -5281,6 +5463,7 @@ static void __cdecl JV_OnScript(int chapter)
     g_curFile = chapter;
     g_curRec = -1;
     ClearLastRec(chapter);
+    g_blWdN = 0;                 /* 新场景：履历 ♪ 的"已写过"集合清空 */
     /* 换脚本 = 换章：「上一句认出来的章」也要跟着换。否则刚进新场景时还会
        先拿上一章去认 —— 序章伪章 1000 里的「…………」和正文里的一模一样，
        不切的话正文那句会被配到序章的那条录音上。 */
@@ -5686,8 +5869,10 @@ static DWORD WINAPI Worker(LPVOID param){
                     __try {
                         DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
                         DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
-                        if ((LONG)*rem < left) *rem = (DWORD)left;
-                        if ((LONG)*len < left) *len = (DWORD)left;
+                        /* 两个都是"剩余毫秒"倒计时：每 40ms 改写成我们的真实剩余，
+                           引擎按流长度算出来的 6 秒（包尾部静音）就被顶掉了。 */
+                        *rem = (DWORD)left;
+                        *len = (DWORD)left;
                     } __except (EXCEPTION_EXECUTE_HANDLER) {
                     }
                 }
@@ -6199,6 +6384,46 @@ static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
 {
     PFN_PLAY f = (PFN_PLAY)OrigOf(self, 12);
     ProbeStack("DSPLAY", (int)a);
+    /* 尾音清洗（2026-12-12 晚）：引擎会**复用**同一条语音缓冲。
+       上一次播放留下的 PCM 在缓冲的尾部，这次只写了 g_ourBytes 这么长，
+       多出来的那段还是上一条的声音 —— 实机症状：履历里连点两个 ♪，
+       新那一句的尾巴里会带上一句的一小段。
+       在"引擎已经填完数据、马上要播"的这一刻，把我们数据之后的部分清零。
+       注意只能在 Play 这一刻做（LoadPack 时缓冲还没建；Lock 里读到的是空）。 */
+    if (g_ourBytes > 0 && g_chanId[0] == 'p' && g_chanId[1] == 'z') {
+        /* 新的一条 pz 语音要播了：如果**上一条**还是另一块静态缓冲、而且还在响，
+           先把上一条停掉 —— 否则它会继续混进新这一句的尾巴里
+           （实机现象：连点 ♪ 时新句尾巴带上上一句）。 */
+        if (g_lastPzBuf && g_lastPzBuf != self) {
+            PFN_STOP sprev = (PFN_STOP)OrigOf(g_lastPzBuf, 18);
+            if (sprev) {
+                sprev(g_lastPzBuf);
+                QLog("PZSTOP-PREV", 0, "stopped previous pz buffer");
+            }
+        }
+        g_lastPzBuf = self;
+        PFN_LOCK lk2 = (PFN_LOCK)OrigOf(self, 11);
+        void **bvt2 = *(void ***)self;
+        PFN_UNLOCK ul2 = (bvt2 && bvt2[19]) ? (PFN_UNLOCK)bvt2[19] : NULL;
+        BUFREG *rg = RegFind(self);
+        DWORD total = (rg && rg->bytes) ? rg->bytes : 0;
+        if (lk2 && ul2 && total > g_ourBytes) {
+            void *q1 = NULL, *q2 = NULL;
+            DWORD l1 = 0, l2 = 0;
+            if (SUCCEEDED(lk2(self, 0, total, &q1, &l1, &q2, &l2, 0))) {
+                DWORD wiped = 0;
+                if (q1 && l1 > g_ourBytes) {
+                    ZeroMemory((BYTE *)q1 + g_ourBytes, l1 - g_ourBytes);
+                    wiped += l1 - g_ourBytes;
+                } else if (q1 && l1 && l2 && q2) {
+                    ZeroMemory(q2, l2);
+                    wiped += l2;
+                }
+                ul2(self, q1, l1, q2, l2);
+                if (wiped) QLog("PZTAIL2", (int)wiped, "wiped tail before play");
+            }
+        }
+    }
     /* 关键：引擎是 Lock 返回之后才把 PCM 写进缓冲的，所以在 Lock 里读到的永远是空。
        真正的内容只能在 Play 的这一刻拿 —— 这时引擎已经填完了。
        自己 Lock 一次读出来再 Unlock，静态缓冲上这么做是安全的。 */

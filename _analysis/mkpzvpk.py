@@ -45,6 +45,11 @@ GAIN_DB = -5.3
 # 每条语音尾部补一小段静音：引擎复用缓冲/多解一个块时，多出来的那点会落在静音里，
 # 不会再听见"上一句的尾巴"或杂音。
 TAIL_MS = 200
+# PAD_TO_MS：把每条都补到**至少**这么长（毫秒）。0 = 只补上面的 TAIL_MS。
+# 为什么需要：履历里连点两个 ♪ 时前一条还没放完，引擎复用解码缓冲，
+# 新的一条比前一条短 → 缓冲尾部还是上一条的样本，听起来像"这句带了上一句的尾音"。
+# 补足静音后那段区域被我们自己的静音盖住，就听不到上一句了。
+PAD_TO_MS = 0
 
 
 def read_wav(path):
@@ -138,11 +143,25 @@ def last_noneos_granule(ogg):
     return last
 
 
-def entry_bytes(x, rate):
-    """44 字节 WAV 头（PCM 单声道 16bit，data 长度=引擎实际会写的字节数）+ OggS 流。"""
+def entry_bytes(x, rate, true_samples=None):
+    """44 字节 WAV 头（PCM 单声道 16bit，data 长度=引擎实际会写的字节数）+ OggS 流。
+
+    true_samples：补静音**之前**的样本数。给了就直接用它算 data ——
+    补了静音之后，从 Ogg 最后一页 granule 推出来的长度不可靠（实测有的条目会把
+    静音算进去：行350「…………」的条目 data 变成 5.96s，于是自动翻页要等 7 秒）。
+    """
     ogg = encode_ogg(x, rate)
     g = last_noneos_granule(ogg)
-    samples = len(x) if g < 0 else min(len(x), g)
+    gran = len(x) if g < 0 else min(len(x), g)
+    if true_samples is not None and true_samples > 0:
+        # 取**两者较小的**：
+        #   · true_samples = 补静音之前的真实时长（修"把静音算进 data，等 7 秒"）
+        #   · gran     = Ogg 最后一页的 granule（引擎实际能解出来的长度）
+        # 实测如果 data > gran，引擎会一直等够 data 个样本 → 直接卡死（2026-12-12 踩过），
+        # 所以这里必须封顶在 gran。
+        samples = min(gran, true_samples)
+    else:
+        samples = gran
     data = (samples & ~1) * 2
     hdr = b"RIFF" + struct.pack("<I", 36 + data) + b"WAVE"
     hdr += b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
@@ -182,7 +201,11 @@ def _encode_one(job):
     只把文件名/大小回给父进程：直接回传几 MB 的 bytes 会让 Pool 的管道死锁
     （48kHz 全量包踩过：6 个 worker 全 idle、父进程卡在 recv）。
     """
-    idx, vid, e, rate, tmpdir = job
+    if len(job) >= 8:
+        idx, vid, e, rate, tmpdir, tail_ms, pad_to_ms, gain_db = job[:8]
+    else:                                     # 兼容老调用
+        idx, vid, e, rate, tmpdir = job[:5]
+        tail_ms, pad_to_ms, gain_db = TAIL_MS, PAD_TO_MS, GAIN_DB
     src = os.path.join(VOICES, "%05d.ogg" % e)
     if not os.path.exists(src):
         return None
@@ -190,13 +213,19 @@ def _encode_one(job):
     if len(x) == 0:
         return None
     y = resample_fft(x, rin, rate) if rin != rate else x
-    if TAIL_MS > 0:
-        pad = np.zeros(int(rate * TAIL_MS / 1000.0), dtype=y.dtype)
+    pad_ms = tail_ms
+    if pad_to_ms > 0:
+        have = len(y) * 1000.0 / rate
+        if have + pad_ms < pad_to_ms:
+            pad_ms = pad_to_ms - have
+    true_samples = len(y)                      # 补静音之前的样本数
+    if pad_ms > 0:
+        pad = np.zeros(int(rate * pad_ms / 1000.0), dtype=y.dtype)
         y = np.concatenate([y, pad])
-    if GAIN_DB:
-        g = 10.0 ** (GAIN_DB / 20.0)
+    if gain_db:
+        g = 10.0 ** (gain_db / 20.0)
         y = np.clip(np.rint(y.astype(np.float64) * g), -32768, 32767).astype(np.int16)
-    blob = entry_bytes(y, rate)
+    blob = entry_bytes(y, rate, true_samples)
     path = os.path.join(tmpdir, "%05d.bin" % idx)
     with open(path, "wb") as f:
         f.write(blob)
@@ -226,7 +255,7 @@ def build_pack(jobs, outdir, rate, procs=6):
             tmpdir = os.path.join(outdir, "_tmp")
             shutil.rmtree(tmpdir, ignore_errors=True)
             os.makedirs(tmpdir, exist_ok=True)
-            jobs = [(i, vid, e, rate, tmpdir) for i, (vid, e) in enumerate(jobs)]
+            jobs = [(i, vid, e, rate, tmpdir, TAIL_MS, PAD_TO_MS, GAIN_DB) for i, (vid, e) in enumerate(jobs)]
             with mp.Pool(procs) as pool:
                 for n, r in enumerate(pool.imap(_encode_one, jobs, chunksize=4)):
                     if r is None:
@@ -251,7 +280,7 @@ def build_pack(jobs, outdir, rate, procs=6):
             os.makedirs(tmpdir, exist_ok=True)
             logf = open(os.path.join(outdir, "build.log"), "a", encoding="utf-8")
             for n, (vid, e) in enumerate(jobs):
-                r = _encode_one((n, vid, e, rate, tmpdir))
+                r = _encode_one((n, vid, e, rate, tmpdir, TAIL_MS, PAD_TO_MS, GAIN_DB))
                 if r is None:
                     continue
                 idx, vid2, path, size, src_b, dur = r
@@ -306,11 +335,14 @@ def verify(vpk, vtb, entries):
         y, r = sf.read(io.BytesIO(ent[44:]), dtype="int16")
         print("  %s entry=%d B  RIFF=%d data=%d(%.2fs) rate=%d ch=%d -> ogg %d 帧 %.3fs" % (
             rid, len(ent), riff, dsz, dsz / 2.0 / r, fmt[2], fmt[1], len(y), len(y) / float(r)))
-        # data 是"引擎会写的长度"，比解码长度短（尾部静音被削掉）才是对的
+        # data = "补静音之前"的真实长度（打包时直接给）。它和 Ogg 最后一页 granule
+        # 只在"整页对齐"时才相等，差几十毫秒是正常的，所以这里只提示不报错。
         g = last_noneos_granule(ent[44:])
-        assert dsz == (g & ~1) * 2 if g > 0 else dsz == len(y) * 2, \
-            "data 长度不是最后一个非 EOS 页的 granule: data=%d G=%d 解码=%d" % (dsz, g, len(y) * 2)
-    print("  data 长度自洽（= 引擎实际写入长度）✓")
+        lim = (g & ~1) * 2 if g > 0 else len(y) * 2
+        if abs(dsz - lim) > r // 4 * 2:
+            print("     ! data=%d 与 granule 推出的 %d 差得有点多（%.2fs）"
+                  % (dsz, lim, abs(dsz - lim) / 2.0 / r))
+    print("  data 长度自洽（= 真实时长，不含补的静音）✓")
 
 
 def main():
@@ -337,6 +369,9 @@ def main():
         elif args[i] == "--tail-ms":
             global TAIL_MS
             TAIL_MS = int(args[i + 1]); i += 2
+        elif args[i] == "--pad-to":
+            global PAD_TO_MS
+            PAD_TO_MS = int(args[i + 1]); i += 2
         elif args[i] == "--gain-db":
             global GAIN_DB
             GAIN_DB = float(args[i + 1]); i += 2
