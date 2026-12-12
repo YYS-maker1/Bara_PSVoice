@@ -9,6 +9,13 @@
 import os
 import sys
 import time
+
+# `py _analysis\xx.py` 会把 _analysis 放进 sys.path[0]：`import zipfile` 会先撞上
+# 本目录的同名模块（实测撞到 grp.py，import 时就打一堆东西）。本脚本不需要本目录模块，
+# 先摘掉脚本目录再 import 标准库。
+sys.path[:] = [p for p in sys.path
+               if os.path.abspath(p or ".") != os.path.dirname(os.path.abspath(__file__))]
+
 import zipfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
