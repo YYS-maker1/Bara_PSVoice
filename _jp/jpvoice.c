@@ -6653,8 +6653,7 @@ static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
 {
     static const DWORD BLK = 480;         /* 10ms @48k 单声道 */
     short *s = (short *)p1;
-    DWORD n, blk, i, k, run = 0, runStart = (DWORD)-1, bestRun = 0;
-    DWORD cutAt = (DWORD)-1, hits = 0;
+    DWORD n, blk, i, k, run = 0, runStart = (DWORD)-1, cutAt = (DWORD)-1, hits = 0;
     char b[176];
 
     if (!s || l1 < BLK * 4) return;
@@ -6662,17 +6661,26 @@ static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
     if (bytes < l1) n = bytes / 2;
     if (!g_prevPcm) return;
     blk = n / BLK;
-    for (i = 0; i < blk; i++) {
-        DWORD off = i * BLK;
-        int hit = 1;
+    for (i = 0; i + BLK <= n; i += BLK) {
+        double sa = 0, sb = 0, sab = 0, aa = 0, bb = 0, da, db, corr;
+        DWORD rms = 0, off = i;
+        int match = 0;
         if ((DWORD)(off + BLK) > g_prevPcmN) break;
-        for (k = 0; k < BLK; k++)
-            if (s[off + k] != g_prevPcm[off + k]) { hit = 0; break; }
-        if (hit) {
+        for (k = 0; k < BLK; k++) {
+            double av = s[off + k], bv = g_prevPcm[off + k];
+            sa += av; sb += bv; sab += av * bv; aa += av * av; bb += bv * bv;
+            rms += (DWORD)(s[off + k] * s[off + k]);
+        }
+        da = aa - sa * sa / BLK;
+        db = bb - sb * sb / BLK;
+        corr = (da >= 1.0 && db >= 1.0) ? (sab - sa * sb / BLK) / sqrt(da * db) : 0.0;
+        /* 这一块既"响"、又和上一条同偏移高度相关(>0.97) = 引擎把上一条那截拷进来了；
+           静音块不参与判定，避免两条都在静音处"对上了"而误剪。 */
+        match = (corr > 0.97 && rms > (DWORD)BLK * 50 * 50);
+        if (match) {
             hits++;
             if (runStart == (DWORD)-1) runStart = off;
             run++;
-            if (run > bestRun) bestRun = run;
         } else {
             if (run >= 2 && cutAt == (DWORD)-1) cutAt = runStart;
             run = 0;
@@ -6685,11 +6693,10 @@ static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
         ZeroMemory((BYTE *)p1 + cutAt * 2, cut);
         wsprintfA(b, "bytes=%lu cut_at=%lu cut=%lu blocks=%lu runs=%lu",
                   (unsigned long)bytes, (unsigned long)(cutAt * 2),
-                  (unsigned long)cut, (unsigned long)hits, (unsigned long)bestRun);
+                  (unsigned long)cut, (unsigned long)hits, (unsigned long)run);
         QLog("PZCUT", (int)cut, b);
     } else {
-        wsprintfA(b, "bytes=%lu no-cut blocks=%lu runs=%lu", (unsigned long)bytes,
-                  (unsigned long)hits, (unsigned long)bestRun);
+        wsprintfA(b, "bytes=%lu no-cut blocks=%lu", (unsigned long)bytes, (unsigned long)hits);
         QLog("PZCUT-SCAN", (int)hits, b);
     }
 }
@@ -6757,8 +6764,9 @@ static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYT
         *lastOut = last;
         if (endOut) *endOut = b + ns * 2;      /* 缓冲末尾（用来读"末尾之后"） */
         if (baseOut) *baseOut = b;             /* 缓冲起始（用来比"内存有没有被回收复用"） */
-        /* 2026-12-13 深夜：PzStaleCut/PzKeepPrev 已撤（对所有 pz 缓冲生效，连剧情也动了）。 */
-
+        /* 注（2026-12-13 深夜）：PzStaleCut/PzKeepPrev 试过"按内容剪掉上一条的残留"，
+           但残留内容**每次都不一样**（引擎解码缓冲里剩什么就拷什么），按内容匹配不可靠，
+           已停用（函数留着备查）。 */
     }
     ul(self, p1, l1, p2, l2);
     /* pzdump=1：把这块缓冲整段落盘，离线跟包里那条录音逐字节比 ——
