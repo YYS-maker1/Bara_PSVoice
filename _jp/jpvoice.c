@@ -6624,7 +6624,8 @@ static int IsPzFmt(BUFREG *r)
 /* 尾部取样：最后 50ms 的 RMS + "从末尾往前第一个有声音的样本"离末尾多少毫秒。
    拿它和离线解出来的同一条 Ogg 对照，就能判断尾巴里是不是上一条的残留：
    同一条录音的真尾巴是静音、而这里量出声音 → 就是残留。 */
-static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYTE **endOut)
+static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYTE **endOut,
+                     const BYTE **baseOut)
 {
     PFN_LOCK lk;
     PFN_UNLOCK ul;
@@ -6638,6 +6639,7 @@ static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYT
     *rmsOut = -1;
     *lastOut = -1;
     if (endOut) *endOut = NULL;
+    if (baseOut) *baseOut = NULL;
     if (!self || !r) return;
     total = r->bytes;
     if (total < 4) return;
@@ -6669,6 +6671,7 @@ static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYT
         }
         *lastOut = last;
         if (endOut) *endOut = b + ns * 2;      /* 缓冲末尾（用来读"末尾之后"） */
+        if (baseOut) *baseOut = b;             /* 缓冲起始（用来比"内存有没有被回收复用"） */
     }
     ul(self, p1, l1, p2, l2);
     /* pzdump=1：把这块缓冲整段落盘，离线跟包里那条录音逐字节比 ——
@@ -6739,23 +6742,23 @@ static void PzPlayTrace(void *self)
        ② prev/age/left 里 left > 0 → 新句开播时上一条按长度算还没放完（可能叠着）。 */
     if (IsPzFmt(r)) {
         int rms = -1, last = -1, past = -1, pastn = -1;
-        const BYTE *endp = NULL;
-        PzTailOf(self, r, &rms, &last, &endp);
+        const BYTE *endp = NULL, *basep = NULL;
+        PzTailOf(self, r, &rms, &last, &endp, &basep);
         if (endp) {                       /* 末尾之后 10ms / 100ms 的 RMS */
             past = PzPastRms(endp, 960);
             pastn = PzPastRms(endp + 38400, 960);
         }
         if (g_pzPrevBuf) {
             long left = (long)(g_pzPrevBytes / 96) - (long)(now - g_pzPrevTick);
-            wsprintfA(b, "seq=%lu bytes=%lu rms50=%d lastns=%d past50=%d past+400ms=%d "
-                         "prev=%p age=%lu left=%ld",
-                      (unsigned long)r->seq, (unsigned long)r->bytes, rms, last,
-                      past, pastn, g_pzPrevBuf,
+            wsprintfA(b, "seq=%lu bytes=%lu ptr=%p rms50=%d lastns=%d past50=%d "
+                         "past+400ms=%d prev=%p age=%lu left=%ld",
+                      (unsigned long)r->seq, (unsigned long)r->bytes, (const void *)basep,
+                      rms, last, past, pastn, g_pzPrevBuf,
                       (unsigned long)(now - g_pzPrevTick), left);
         } else {
-            wsprintfA(b, "seq=%lu bytes=%lu rms50=%d lastns=%d past50=%d past+400ms=%d prev=-",
-                      (unsigned long)r->seq, (unsigned long)r->bytes, rms, last,
-                      past, pastn);
+            wsprintfA(b, "seq=%lu bytes=%lu ptr=%p rms50=%d lastns=%d past50=%d past+400ms=%d prev=-",
+                      (unsigned long)r->seq, (unsigned long)r->bytes, (const void *)basep,
+                      rms, last, past, pastn);
         }
         QLog("PZBUF", (int)r->bytes, b);
         g_pzPrevBuf = self;
@@ -6846,6 +6849,42 @@ static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
     return f(self, a, b, c);
 }
 
+/* §3.1 尾音修复（2026-12-13）：把"刚被引擎停掉"的那条 pz 语音整块清零。
+   实机证据（PZBUF）：连点 ♪ 时引擎**确实**先 Stop 上一条（PZSTOP since_play=1406），
+   然后把它的显存/堆回收给新缓冲；可新缓冲往往比上一条短，被回收的那截内存里
+   还是上一条的 PCM —— 实测新缓冲末尾之外 10ms 的 RMS 是 1741（我们自己的尾巴
+   只有 13）。引擎按比 `data` 更长的时间取样时，听起来就是"新句尾部带上上一句"。
+   所以在这一刻（引擎刚 Stop 完、缓冲还归它、引擎正阻塞在我们这个钩子里）把整块
+   写成静音：回收出去的旧内存就是安静，多放出来的那截也安静。
+   只认 pz 格式（48kHz 单声道 16bit）—— 引擎自己的语音是 22050，混音流是 44.1k 立体声。 */
+static void PzWipeStopped(void *self)
+{
+    BUFREG *r = RegFind(self);
+    PFN_LOCK lk;
+    PFN_UNLOCK ul;
+    void **vt;
+    void *p1 = NULL, *p2 = NULL;
+    DWORD l1 = 0, l2 = 0, wiped = 0, total;
+
+    if (!self || !IsPzFmt(r)) return;
+    total = r->bytes;
+    if (total < 4 || total > 8u * 1024u * 1024u) return;
+    lk = (PFN_LOCK)OrigOf(self, 11);
+    vt = *(void ***)self;
+    ul = (vt && vt[19]) ? (PFN_UNLOCK)vt[19] : NULL;
+    if (!lk || !ul) return;
+    if (FAILED(lk(self, 0, total, &p1, &l1, &p2, &l2, 0))) return;
+    if (p1 && l1) { ZeroMemory(p1, l1); wiped += l1; }
+    if (p2 && l2) { ZeroMemory(p2, l2); wiped += l2; }
+    ul(self, p1, l1, p2, l2);
+    if (wiped) {
+        char b[112];
+        wsprintfA(b, "seq=%lu wiped=%lu ptr=%p", (unsigned long)r->seq,
+                  (unsigned long)wiped, p1);
+        QLog("PZWIPE", (int)wiped, b);
+    }
+}
+
 static HRESULT __stdcall ProbeStop(void *self)
 {
     PFN_STOP f = (PFN_STOP)OrigOf(self, 18);
@@ -6878,7 +6917,13 @@ static HRESULT __stdcall ProbeStop(void *self)
        拿一个已回收的指针去解引用会直接崩（实机踩过：
        _SnapshotOurBuffer+0x35 / 0xc0000005）。 */
     if (self == g_ourBuf) g_ourBuf = NULL;
-    return f(self);
+    {
+        HRESULT hr = f(self);
+        /* §3.1 尾音修复（2026-12-13）：停掉之后立刻清零，见 PzWipeStopped 的注释。
+           只能在这里做 —— 再晚一步这块内存就被回收给下一条语音了。 */
+        PzWipeStopped(self);
+        return hr;
+    }
 }
 
 /* Unlock 时缓冲里才是引擎真正写好的 PCM（Lock 里读到的是还没填的空缓冲）。
