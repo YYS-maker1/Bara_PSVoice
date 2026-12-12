@@ -676,7 +676,7 @@ function render(){
       if (v && /^[A-Z]/.test(v) && scTag(pcDiv[i]) && v[0] !== scTag(pcDiv[i])) cls += " xs";
       cell = '<input id="in-' + p.no + '" type="text" size="4" value="' + (v || '') + '" class="' + cls +
              '" data-tag="' + (scTag(pcDiv[i]) || '') + '" oninput="setv(' + p.no + ',this.value)"' +
-             ' onfocus="hlPS(this.value,' + p.no + ');lastInputId=this.id" onblur="hlPS(\'\',\'\');applyAutoFill(1)">' +
+             ' onfocus="hlPS(this.value,' + p.no + ');lastInputId=this.id" onblur="hlPS(\'\',\'\')">' +
              (st && v !== undefined && v !== "" ? ' <span class="sc">' + st[1].toFixed(2) + '</span>' : '');
     } else {
       cell = isNar ? '<span class="sc">（叙述）</span>'
