@@ -12,8 +12,8 @@ import sys
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = r"D:\Cyc Rose\Bara_re"
-REL = os.path.join(ROOT, "发布", "v1.3.0-beta")
-VER = "v1.3.0-beta"
+REL = os.path.join(ROOT, "发布", "v1.3.0")
+VER = "v1.3.0"
 DATE = "2026-12-12"
 
 FILES = ["JPVoice.dll", "JPVoice.map", "JPVoice.idx", "JPVoice.recs", "JPVoice.recvoice",
