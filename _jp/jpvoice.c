@@ -278,6 +278,7 @@ typedef HRESULT (__stdcall *PFN_STOP_FWD)(void *);
 static void *OrigOf(void *self, int slot);
 static BUFREG *RegFind(void *buf);          /* 见混音流观察一节 */
 static void PzDump(const void *p, DWORD len);
+static void PzChkScan(void);          /* §3.1 诊断：worker 里查 pz 缓冲有没有被改写 */
 static void SnapshotOurBuffer(const char *suffix);
 static volatile LONG g_ourTick;      /* 它是什么时候建的 */         /* 我们这次补的那句原本的语音 ID */
 
@@ -6160,6 +6161,7 @@ static DWORD WINAPI Worker(LPVOID param){
             if (!tW || nw - tW >= 1000) { tW = nw; CfgDiffSample(); }
         }
         PumpPlay();
+        PzChkScan();          /* §3.1 诊断：点 ♪ 之后这块缓冲有没有被改写 */
         if (g_ourBuf && g_pzDump && g_snapN < 3) {
             DWORD el = GetTickCount() - (DWORD)g_ourTick;
             if (el >= g_snapAt[g_snapN]) {
@@ -6704,6 +6706,109 @@ static int PzPastRms(const void *p, DWORD len)
     return (int)sqrt(acc / k);
 }
 
+/* §3.1 诊断（2026-12-13 夜）：点 ♪ 之后**盯着那块缓冲**——
+   播放过程中引擎会不会又往里面写东西？
+   用户实机描述：新句尾巴里是"上一条里固定的某一小段"（比较靠前、不是开头），
+   换一条上一句，残留就是那一条的同一段 → 很像"播放时又被写进了一段旧 PCM"。
+   做法：Play 的那一刻把整块拷一份，之后在 100/300/600/1000/1500/2100/2800 ms
+   各锁一次逐字节比，把"变了多少、第一处/最后一处在哪个偏移"记进日志。
+   只读 + SEH：缓冲可能已经被引擎释放，绝不让它把进程带走。 */
+#define PZCHK_N 7
+static void  *g_pzChkBuf;
+static BYTE  *g_pzChkCopy;
+static DWORD  g_pzChkBytes;
+static DWORD  g_pzChkTick;
+static int    g_pzChkStep;
+static const DWORD g_pzChkAt[PZCHK_N] = { 100, 300, 600, 1000, 1500, 2100, 2800 };
+
+static void PzChkArm(void *self, BUFREG *r)
+{
+    PFN_LOCK lk;
+    PFN_UNLOCK ul;
+    void **vt;
+    void *p1 = NULL, *p2 = NULL;
+    DWORD l1 = 0, l2 = 0;
+    BYTE *cp;
+
+    if (g_pzChkCopy) { HeapFree(GetProcessHeap(), 0, g_pzChkCopy); g_pzChkCopy = NULL; }
+    g_pzChkBuf = NULL;
+    g_pzChkBytes = 0;
+    if (!self || !r || r->bytes < 4 || r->bytes > 4u * 1024u * 1024u) return;
+    cp = (BYTE *)HeapAlloc(GetProcessHeap(), 0, r->bytes);
+    if (!cp) return;
+    __try {
+        lk = (PFN_LOCK)OrigOf(self, 11);
+        vt = *(void ***)self;
+        ul = (vt && vt[19]) ? (PFN_UNLOCK)vt[19] : NULL;
+        if (!lk || !ul) { HeapFree(GetProcessHeap(), 0, cp); return; }
+        if (FAILED(lk(self, 0, r->bytes, &p1, &l1, &p2, &l2, 0))) {
+            HeapFree(GetProcessHeap(), 0, cp);
+            return;
+        }
+        if (p1 && l1) memcpy(cp, p1, l1);
+        if (p2 && l2 && l1 + l2 <= r->bytes) memcpy(cp + l1, p2, l2);
+        ul(self, p1, l1, p2, l2);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        HeapFree(GetProcessHeap(), 0, cp);
+        return;
+    }
+    g_pzChkCopy = cp;
+    g_pzChkBuf = self;
+    g_pzChkBytes = r->bytes;
+    g_pzChkTick = GetTickCount();
+    g_pzChkStep = 0;
+}
+
+static void PzChkScan(void)
+{
+    PFN_LOCK lk;
+    PFN_UNLOCK ul;
+    void **vt;
+    void *p1 = NULL, *p2 = NULL;
+    DWORD l1 = 0, l2 = 0, i, n, off, blocks, first, last, at;
+    char b[160];
+
+    if (!g_pzChkBuf || !g_pzChkCopy || !g_pzChkBytes) return;
+    if (g_pzChkStep >= PZCHK_N) return;
+    at = g_pzChkAt[g_pzChkStep];
+    if ((DWORD)(GetTickCount() - g_pzChkTick) < at) return;
+    g_pzChkStep++;
+    __try {
+        lk = (PFN_LOCK)OrigOf(g_pzChkBuf, 11);
+        vt = *(void ***)g_pzChkBuf;
+        ul = (vt && vt[19]) ? (PFN_UNLOCK)vt[19] : NULL;
+        if (!lk || !ul) return;
+        if (FAILED(lk(g_pzChkBuf, 0, g_pzChkBytes, &p1, &l1, &p2, &l2, 0))) return;
+        blocks = 0; first = 0; last = 0;
+        for (i = 0; i < 2; i++) {
+            BYTE *cur = i ? (BYTE *)p2 : (BYTE *)p1;
+            DWORD len = i ? l2 : l1;
+            DWORD base = i ? l1 : 0;
+            if (!cur || !len) continue;
+            for (off = 0; off + base < g_pzChkBytes && off < len; off += 4096) {
+                n = len - off;
+                if (n > 4096) n = 4096;
+                if (base + off + n > g_pzChkBytes) n = g_pzChkBytes - base - off;
+                if (memcmp(g_pzChkCopy + base + off, cur + off, n) != 0) {
+                    blocks++;
+                    if (!first) first = base + off;
+                    last = base + off + n;
+                }
+            }
+        }
+        ul(g_pzChkBuf, p1, l1, p2, l2);
+        wsprintfA(b, "seq=%lu t=%lu of %lu bytes=%lu changed_blocks=%lu first=%lu last=%lu",
+                  (unsigned long)(RegFind(g_pzChkBuf) ? RegFind(g_pzChkBuf)->seq : 0UL),
+                  (unsigned long)at, (unsigned long)(GetTickCount() - g_pzChkTick),
+                  (unsigned long)g_pzChkBytes, (unsigned long)blocks,
+                  (unsigned long)first, (unsigned long)last);
+        QLog("PZCHK", (int)at, b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        QLog("PZCHK-FAULT", (int)at, "buffer gone");
+        g_pzChkBuf = NULL;
+    }
+}
+
 static void PzPlayTrace(void *self)
 {
     DWORD now = GetTickCount();
@@ -6761,6 +6866,7 @@ static void PzPlayTrace(void *self)
                       rms, last, past, pastn);
         }
         QLog("PZBUF", (int)r->bytes, b);
+        PzChkArm(self, r);            /* §3.1 诊断：播完之后盯着它有没有被改写 */
         g_pzPrevBuf = self;
         g_pzPrevTick = now;
         g_pzPrevBytes = r->bytes;
@@ -6917,6 +7023,7 @@ static HRESULT __stdcall ProbeStop(void *self)
        拿一个已回收的指针去解引用会直接崩（实机踩过：
        _SnapshotOurBuffer+0x35 / 0xc0000005）。 */
     if (self == g_ourBuf) g_ourBuf = NULL;
+    if (self == g_pzChkBuf) g_pzChkBuf = NULL;   /* §3.1：停掉后别再碰它（否则可能打到野指针） */
     {
         HRESULT hr = f(self);
         /* §3.1 尾音修复（2026-12-13）：停掉之后立刻清零，见 PzWipeStopped 的注释。
