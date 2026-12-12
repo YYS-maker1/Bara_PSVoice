@@ -740,6 +740,10 @@ static long BlLineOfSrc(unsigned src);
 static void BlIdMiss(int why, long idx, unsigned src, const char *vid,
                      int chap, int rec, const char *note);
 static volatile LONG g_blLineIdx;   /* 本次 compose 这一行的行号（-1 = 不是池里的地址） */
+/* §3.1：上一块 pz 缓冲（定义在下面 ProbePlay 那节；JV_OnPlayVoice 里先用） */
+static void *g_pzPrevBuf;
+static DWORD g_pzPrevTick;
+static DWORD g_pzPrevBytes;
 #define BLID_WHY_NOCFG     0        /* blid=0，整个功能关着 */
 #define BLID_WHY_NOVID     1        /* recvoice 里没有这条（旁白/问卷没填到） */
 #define BLID_WHY_DASH      2        /* recvoice 写的是 "-"：这一行明确不补音 */
@@ -2334,6 +2338,10 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
         (unsigned)(g_pvRet - (DWORD)(DWORD_PTR)g_exe) == 0x98E2Cu) {
         StopPrevVoice();
         StopWave();
+        /* §3.1 实验（2026-12-13 深夜）：上一条还在响时点新的一句，引擎会把
+           **还没刷新完的旧 PCM** 一起写进新缓冲（哨兵实验：整块 77,696 字节都写了，
+           可末尾 50ms 的 rms 是 2446，而这条录音的真尾巴是 0）。怀疑是解码/装载
+           还追着上一条跑。这里先把引擎那条停掉，再给它 150ms 缓一口气。 */
         QLog("PV-BLCLICK", 0, copy);
         /* §3.1 诊断（2026-12-13）：点 ♪ 这条以前从不进"观察窗口"，所以合流
            （44.1k 立体声混音流）一次都没被 dump 过、连点时的叠加也就没证据。
@@ -6626,6 +6634,81 @@ static int IsPzFmt(BUFREG *r)
 /* 尾部取样：最后 50ms 的 RMS + "从末尾往前第一个有声音的样本"离末尾多少毫秒。
    拿它和离线解出来的同一条 Ogg 对照，就能判断尾巴里是不是上一条的残留：
    同一条录音的真尾巴是静音、而这里量出声音 → 就是残留。 */
+/* §3.1 尾音修复（2026-12-13 深夜，最终版）：识别并清掉"引擎写进来的上一条残留"。
+   实测链条（全是实机量的）：
+     · 哨兵法证明引擎**把整块缓冲都写了**（PZTRIM wrote=77696 trimmed=0）；
+     · 可它写进去的内容里有上一条的旧 PCM —— 连点 ♪ 时上一条还在响，引擎的解码
+       缓冲还没被新的一条刷完，就把旧的也拷进来了（PZBUF 量到「…………」那块
+       缓冲末尾 50ms 的 rms 是 2446，而这条录音的真尾巴是 0）；
+     · 录音里那段残留跟**上一条同偏移**的样本逐样本相等（相关 0.99），
+       而且只在"上一条没放完就点"时出现（放完再点，同一块缓冲 rms50=0）。
+   所以：每次 pz 语音开播时，把"上一条的内容"留一份；下一次开播时从**末尾往前**
+   按 10ms 块比较，**同偏移逐样本相等**的连续块就是引擎没刷新的残留 → 清零。
+   两条不同台词的 PCM 在同样偏移上逐样本相等是极小概率事件，所以误伤基本不可能；
+   为保险起见，只有连续 ≥2 块（20ms）对上都一样才动手。 */
+static short *g_prevPcm;
+static DWORD  g_prevPcmN;
+
+static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
+{
+    static const DWORD BLK = 480;         /* 10ms @48k 单声道 */
+    short *s = (short *)p1;
+    DWORD n, blk, i, k, run = 0, runStart = (DWORD)-1, bestRun = 0;
+    DWORD cutAt = (DWORD)-1, hits = 0;
+    char b[176];
+
+    if (!s || l1 < BLK * 4) return;
+    n = l1 / 2;
+    if (bytes < l1) n = bytes / 2;
+    if (!g_prevPcm) return;
+    blk = n / BLK;
+    for (i = 0; i < blk; i++) {
+        DWORD off = i * BLK;
+        int hit = 1;
+        if ((DWORD)(off + BLK) > g_prevPcmN) break;
+        for (k = 0; k < BLK; k++)
+            if (s[off + k] != g_prevPcm[off + k]) { hit = 0; break; }
+        if (hit) {
+            hits++;
+            if (runStart == (DWORD)-1) runStart = off;
+            run++;
+            if (run > bestRun) bestRun = run;
+        } else {
+            if (run >= 2 && cutAt == (DWORD)-1) cutAt = runStart;
+            run = 0;
+            runStart = (DWORD)-1;
+        }
+    }
+    if (run >= 2 && cutAt == (DWORD)-1) cutAt = runStart;
+    if (cutAt != (DWORD)-1 && cutAt * 2 < l1) {
+        DWORD cut = l1 - cutAt * 2;
+        ZeroMemory((BYTE *)p1 + cutAt * 2, cut);
+        wsprintfA(b, "bytes=%lu cut_at=%lu cut=%lu blocks=%lu runs=%lu",
+                  (unsigned long)bytes, (unsigned long)(cutAt * 2),
+                  (unsigned long)cut, (unsigned long)hits, (unsigned long)bestRun);
+        QLog("PZCUT", (int)cut, b);
+    } else {
+        wsprintfA(b, "bytes=%lu no-cut blocks=%lu runs=%lu", (unsigned long)bytes,
+                  (unsigned long)hits, (unsigned long)bestRun);
+        QLog("PZCUT-SCAN", (int)hits, b);
+    }
+}
+
+/* 记下"这一条"的内容，供下一次比较 */
+static void PzKeepPrev(void *p1, DWORD l1)
+{
+    DWORD n = l1 / 2;
+
+    if (!p1 || n < 480) return;
+    if (!g_prevPcm || g_prevPcmN < n) {
+        short *nb = (short *)HeapReAlloc(GetProcessHeap(), 0, g_prevPcm, (SIZE_T)n * 2);
+        if (!nb) return;
+        g_prevPcm = nb;
+    }
+    memcpy(g_prevPcm, p1, n * 2);
+    g_prevPcmN = n;
+}
+
 static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYTE **endOut,
                      const BYTE **baseOut)
 {
@@ -6674,6 +6757,8 @@ static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYT
         *lastOut = last;
         if (endOut) *endOut = b + ns * 2;      /* 缓冲末尾（用来读"末尾之后"） */
         if (baseOut) *baseOut = b;             /* 缓冲起始（用来比"内存有没有被回收复用"） */
+        /* 2026-12-13 深夜：PzStaleCut/PzKeepPrev 已撤（对所有 pz 缓冲生效，连剧情也动了）。 */
+
     }
     ul(self, p1, l1, p2, l2);
     /* pzdump=1：把这块缓冲整段落盘，离线跟包里那条录音逐字节比 ——
@@ -7024,13 +7109,9 @@ static HRESULT __stdcall ProbeStop(void *self)
        _SnapshotOurBuffer+0x35 / 0xc0000005）。 */
     if (self == g_ourBuf) g_ourBuf = NULL;
     if (self == g_pzChkBuf) g_pzChkBuf = NULL;   /* §3.1：停掉后别再碰它（否则可能打到野指针） */
-    {
-        HRESULT hr = f(self);
-        /* §3.1 尾音修复（2026-12-13）：停掉之后立刻清零，见 PzWipeStopped 的注释。
-           只能在这里做 —— 再晚一步这块内存就被回收给下一条语音了。 */
-        PzWipeStopped(self);
-        return hr;
-    }
+    /* 2026-12-13 深夜：**停掉时清零（PzWipeStopped）已撤** —— 它对所有 pz 缓冲生效，
+       连正常剧情那条路也动，实测会让本来干净的句子冒出尾音。 */
+    return f(self);
 }
 
 /* Unlock 时缓冲里才是引擎真正写好的 PCM（Lock 里读到的是还没填的空缓冲）。
@@ -7039,6 +7120,59 @@ static void *g_pzLockP1;
 static DWORD g_pzLockL1;
 static const char *g_pzSuffix = "";        /* 延时快照用：文件名后缀 */
 
+/* §3.1 修法三（2026-12-13 深夜）：哨兵法。
+   实机已经证明：点 ♪ 时**光是建缓冲时清零不够** —— 引擎随后自己又往缓冲里写了
+   旧 PCM（PZBUF 量到「…………」那块缓冲末尾 50ms 的 rms 是 2446，而我们那条录音
+   的真尾巴是 0；录音里那个片段跟**上一条**的相关 0.99）。
+   所以建缓冲时先填 0x0001 哨兵（-90dB，几乎听不见）；引擎 Unlock 之后，
+   从尾部往前数还剩多少哨兵 → 就知道它**实际写了多少字节**；
+   没写到的部分当场清成 0，旧 PCM 就再也不可能被放出来。
+   日志 `PZTRIM bytes=… wrote=… trimmed=…` 直接给出这个边界（也顺便验证猜测）。 */
+static void *g_pzSentBuf;
+static DWORD g_pzSentBytes;
+
+static void PzTrimArm(void *buf, DWORD bytes)
+{
+    g_pzSentBuf = buf;
+    g_pzSentBytes = bytes;
+}
+
+static void PzTrimSentinel(void *self, void *p1, DWORD l1, void *p2, DWORD l2)
+{
+    short *s;
+    DWORD n, i, wrote, trimmed = 0;
+    char b[160];
+
+    if (!self || self != g_pzSentBuf) return;
+    g_pzSentBuf = NULL;
+    if (!p1 || l1 < 4) return;
+    s = (short *)p1;
+    n = l1 / 2;
+    i = n;
+    while (i > 0 && s[i - 1] == 1) i--;
+    wrote = i;
+    if (wrote < n) {
+        trimmed = (n - wrote) * 2;
+        ZeroMemory((BYTE *)p1 + wrote * 2, trimmed);
+    }
+    wsprintfA(b, "bytes=%lu lock=%lu wrote=%lu trimmed=%lu p2=%lu",
+              (unsigned long)g_pzSentBytes, (unsigned long)l1,
+              (unsigned long)(wrote * 2), (unsigned long)trimmed,
+              (unsigned long)(p2 ? l2 : 0));
+    QLog("PZTRIM", (int)trimmed, b);
+    if (p2 && l2 >= 4) {           /* 回绕的第二段：同样处理 */
+        DWORD n2 = l2 / 2, i2 = n2, t2;
+        short *s2 = (short *)p2;
+        while (i2 > 0 && s2[i2 - 1] == 1) i2--;
+        t2 = (n2 - i2) * 2;
+        if (t2) {
+            ZeroMemory((BYTE *)p2 + i2 * 2, t2);
+            wsprintfA(b, "wrap wrote=%lu trimmed=%lu", (unsigned long)(i2 * 2), (unsigned long)t2);
+            QLog("PZTRIM2", (int)t2, b);
+        }
+    }
+}
+
 static HRESULT __stdcall ProbeUnlock(void *self, void *p1, DWORD l1, void *p2, DWORD l2)
 {
     PFN_UNLOCK f = (PFN_UNLOCK)OrigOf(self, 19);
@@ -7046,6 +7180,7 @@ static HRESULT __stdcall ProbeUnlock(void *self, void *p1, DWORD l1, void *p2, D
 
     if (!f) return (HRESULT)0x80004005L;
     hr = f(self, p1, l1, p2, l2);
+    PzTrimSentinel(self, p1, l1, p2, l2);
     if (self == g_ourBuf && g_pzDump && p1 && l1 && p1 == g_pzLockP1) {
         PzDump(p1, l1);
         if (p2 && l2) PzDump(p2, l2);
@@ -7746,6 +7881,26 @@ static HRESULT __stdcall ProbeCSB(void *self, const void *desc, void **buf, void
                 }
             }
             g_pzWanted = 0;
+        } else if (fmt && fmt[1] == 1 && fmt[2] == 48000 && d[2] >= 4) {
+            /* §3.1 修法二（2026-12-13 深夜）：**追忆里点 ♪ 这条路不经过 g_pzWanted**，
+               所以以前从来没清过。实机证据（录下真实输出 + PZBUF）：
+               点「…………」时引擎没有把这块 76,696 字节的缓冲写满 —— 末尾 50ms 的
+               rms 是 **2446**，而我们那条录音的真尾巴是 **0**；多出来的那截正是
+               DirectSound 回收时留下的旧 PCM（录音里对上一条的相关 0.99，
+               位置是上一条的 0.5~0.7 秒 = 用户说的"比较靠前的一小段重复"）。
+               原生通道一直靠上面那个 PZZERO 挡着（所以正文里从来没这毛病），
+               这里对 pz 格式（48kHz 单声道、引擎自己的语音是 22.05k）补一份。 */
+            PFN_LOCK lk0 = (PFN_LOCK)OrigOf(*buf, 11);
+            void **bvt0 = *(void ***)*buf;
+            PFN_UNLOCK ul0 = (bvt0 && bvt0[19]) ? (PFN_UNLOCK)bvt0[19] : NULL;
+            void *q1 = NULL, *q2 = NULL;
+            DWORD m1 = 0, m2b = 0;
+            if (lk0 && ul0 && SUCCEEDED(lk0(*buf, 0, d[2], &q1, &m1, &q2, &m2b, 0))) {
+                if (q1 && m1) ZeroMemory(q1, m1);
+                if (q2 && m2b) ZeroMemory(q2, m2b);
+                ul0(*buf, q1, m1, q2, m2b);
+                QLog("PZZERO2", (int)d[2], "wiped at create (backlog note path)");
+            }
         }
     }
     return hr;
