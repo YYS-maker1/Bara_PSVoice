@@ -740,6 +740,7 @@ static long BlLineOfSrc(unsigned src);
 static void BlIdMiss(int why, long idx, unsigned src, const char *vid,
                      int chap, int rec, const char *note);
 static volatile LONG g_blLineIdx;   /* 本次 compose 这一行的行号（-1 = 不是池里的地址） */
+
 /* §3.1：上一块 pz 缓冲（定义在下面 ProbePlay 那节；JV_OnPlayVoice 里先用） */
 static void *g_pzPrevBuf;
 static DWORD g_pzPrevTick;
@@ -2338,15 +2339,8 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
         (unsigned)(g_pvRet - (DWORD)(DWORD_PTR)g_exe) == 0x98E2Cu) {
         StopPrevVoice();
         StopWave();
-        /* §3.1 实验（2026-12-13 深夜）：上一条还在响时点新的一句，引擎会把
-           **还没刷新完的旧 PCM** 一起写进新缓冲（哨兵实验：整块 77,696 字节都写了，
-           可末尾 50ms 的 rms 是 2446，而这条录音的真尾巴是 0）。怀疑是解码/装载
-           还追着上一条跑。这里先把引擎那条停掉，再给它 150ms 缓一口气。 */
+
         QLog("PV-BLCLICK", 0, copy);
-        /* §3.1 诊断（2026-12-13）：点 ♪ 这条以前从不进"观察窗口"，所以合流
-           （44.1k 立体声混音流）一次都没被 dump 过、连点时的叠加也就没证据。
-           这里跟 NativePlay 一样把窗口打开 6 秒：mixdump=1 时会把这 6 秒的
-           **引擎实际输出**落盘，离线就能"听"到新句尾巴里到底有没有上一句。 */
         g_watchTick = (LONG)GetTickCount();
     }
     return CallPV(self, id);
@@ -2369,6 +2363,9 @@ int __cdecl JV_OnLoadPack(void *mgr, const char *id)
         QLog(r ? "LOAD-RETRY" : "LOAD-RETRY-FAIL", (int)(INT_PTR)mgr, copy);
     }
     if (g_verbose || r == 0) QLog(r ? "LOAD" : "LOADMISS", (int)(INT_PTR)mgr, copy);
+    /* 注（2026-12-13 深夜）：试过"清零解码缓冲再重载"来消尾音，但引擎第二次
+       LoadVoicePack 不会重新解码（懒加载，以为已经解过了），导致整块变空 → 全静音。
+       已撤。解码缓冲的字段 [+0xa8]=PCM指针 / [+0xac]=长度（PlayVoice Lock 用）。 */
     return r;
 }
 
@@ -6170,6 +6167,7 @@ static DWORD WINAPI Worker(LPVOID param){
         }
         PumpPlay();
         PzChkScan();          /* §3.1 诊断：点 ♪ 之后这块缓冲有没有被改写 */
+
         if (g_ourBuf && g_pzDump && g_snapN < 3) {
             DWORD el = GetTickCount() - (DWORD)g_ourTick;
             if (el >= g_snapAt[g_snapN]) {
