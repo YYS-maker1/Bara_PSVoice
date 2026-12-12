@@ -165,6 +165,7 @@ static void SeedOneChara(void);
 static void LoadSeedTable(void);
 static int BlIdWrite(unsigned src, const char *vid, int chap, int rec);
 static void BlIdBind(const char *why);
+static int BlIdCheck(DWORD_PTR obj);          /* 定义在下面；BlLineOfSrc 先用它 */
 
 /* 履历 ♪：本场景内"已经写过 id 槽"的 (章,条号)——同一句被折成两屏时只画一个 ♪。
    注意必须跟着**追忆对象**走：Ctrl 快进时也会被当成"整屏重刷"，那时写进的是当时那个
@@ -726,6 +727,31 @@ static const char *VoiceOfRec(int chap, int rec);
 static void BlBtnMark(unsigned src);
 static void BlBtnAdd(int chap, int rec, int x, int y, const char *id);
 
+/* ---- 履历 ♪ 的两份诊断（2026-12-13）----------------------------------------
+   见 _analysis\交接_履历尾音与音符_待办.md §3。这里只加"记账"，**不改任何判据**：
+     §3.1 尾音：ProbePlay 里无条件打出 self / g_chanId / g_ourBytes 等，先看清楚
+              点 ♪ 时到底走的是哪条路、self 是不是我们记的那块缓冲；
+     §3.2 没 ♪：BlIdWrite 的每个失败分支都留一条带行号的日志（BlIdMiss），
+              BlNote/BlPageEnd 打出"本页 行号→rec"和"每行 id 槽的现状"。
+   行号 = 引擎 voice id 表里的槽号 = (行文本地址 - 文本池)>>10，只有地址落在池里
+   才算得出来（正文/菜单的合成地址都算不出来，返回 -1），所以先声明这个小工具。 */
+static long BlLineOfSrc(unsigned src);
+static void BlIdMiss(int why, long idx, unsigned src, const char *vid,
+                     int chap, int rec, const char *note);
+static volatile LONG g_blLineIdx;   /* 本次 compose 这一行的行号（-1 = 不是池里的地址） */
+#define BLID_WHY_NOCFG     0        /* blid=0，整个功能关着 */
+#define BLID_WHY_NOVID     1        /* recvoice 里没有这条（旁白/问卷没填到） */
+#define BLID_WHY_DASH      2        /* recvoice 写的是 "-"：这一行明确不补音 */
+#define BLID_WHY_BADSRC    3        /* src 不是可读指针 */
+#define BLID_WHY_NOIDX     4        /* vid 不在 JPVoice.idx 里 */
+#define BLID_WHY_NOPZ      5        /* idx 里有、但 cdvaw\pz.vtb 里没有这条录音 */
+#define BLID_WHY_NOOBJ     6        /* 没绑上 CCommonBackLog（BlIdCheck 失败） */
+#define BLID_WHY_UNREAD    7        /* 对象的 +0x1DC/+0x1E0 读不了 */
+#define BLID_WHY_NOTPOOL   8        /* 行地址不在文本池里（不是"这一行"） */
+#define BLID_WHY_RANGE     9        /* 算出来的行号越界 */
+#define BLID_WHY_SLOTFAULT 10       /* 读写 id 槽时抛异常 */
+#define BLID_WHY_NATIVE    11       /* 槽里已有原生 id → 原生优先，我们不抢 */
+
 #define CMPHIST 8
 /* 去重按 (指针, 内容哈希)：引擎会反复重用同一块行缓冲（每 1024 字节一格），
    以前只按指针去重，同一格里换了新台词也会被吞掉 —— 那正是 compose 流
@@ -914,6 +940,10 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
         g_cmpY = a4;                        /* 履历里 a4 = 这一行的基线 y */
         g_recLineChap = 0;                  /* 每次合成先清，认出"一句的开头"再置位 */
         g_recLineRec = 0;
+        /* 诊断（§3.2）：这一行在履历 id 表里是第几格。写在 RecProbe 之前，
+           这样 BlNote 记页、BlIdWrite 写槽、以及下面"认出来了但没 vid"的分支
+           都能带上同一个行号。正文/菜单的行算不出来（-1），不影响任何判据。 */
+        InterlockedExchange(&g_blLineIdx, (LONG)BlLineOfSrc(src));
         RecProbe(txt);                      /* B 方案：原文 → (章,条号) → 语音 */
         if (g_blBtn && g_recBurstSuppress && g_recLineChap > 0) {
             const char *vid = VoiceOfRec(g_recLineChap, g_recLineRec);
@@ -942,6 +972,13 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
                     if (BlIdWrite(src, vid2, g_recLineChap, g_recLineRec))
                         BlIdRemember(g_recLineChap, g_recLineRec);
                 }
+            } else {
+                /* §3.2 诊断：这一行**认出来了**，但 recvoice 里没有可写的 id
+                   （旁白 / 问卷留空）。它当然不会有 ♪ —— 必须和"写失败"分开看，
+                   否则一页没 ♪ 时永远分不清是没认出来还是没语音。 */
+                BlIdMiss(vid2 ? BLID_WHY_DASH : BLID_WHY_NOVID, g_blLineIdx, src,
+                         vid2 ? vid2 : "-", g_recLineChap, g_recLineRec,
+                         vid2 ? "recvoice=-" : "no recvoice entry");
             }
         }
     }
@@ -1587,6 +1624,10 @@ static int  g_blPlay = 0;     /* blplay=0（默认）：履历里**滚动不出�
 static int  g_blOpen = 0;     /* blopen=0：打开履历时不自动播（默认，实测太吵） */
 static int  g_blCurN, g_blPrevN, g_blSeenN;
 static int  g_blCurC[BL_MAXLINE], g_blCurR[BL_MAXLINE];
+static int  g_blCurL[BL_MAXLINE];      /* 诊断（§3.2）：这一条对应履历 id 表的第几行（-1 = 不知道） */
+/* 诊断（§3.2）：上一份打过的 "行号>条号" / "行号:状态" 文本。
+   履历每 47ms 重画一整页，只有这两份**变了**才写日志（否则一秒几十行）。 */
+static char g_blMapSig[192], g_blSlotSig[192];
 static int  g_blPrevC[BL_MAXLINE], g_blPrevR[BL_MAXLINE];   /* 上一张"画好了"的页 */
 static int  g_blSeenC[BL_MAXLINE], g_blSeenR[BL_MAXLINE];   /* 上一轮看到的页 */
 static int  g_blLastChap = -1, g_blLastRec = -1;   /* 履历里上一次真播的那条 */
@@ -2293,6 +2334,11 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
         StopPrevVoice();
         StopWave();
         QLog("PV-BLCLICK", 0, copy);
+        /* §3.1 诊断（2026-12-13）：点 ♪ 这条以前从不进"观察窗口"，所以合流
+           （44.1k 立体声混音流）一次都没被 dump 过、连点时的叠加也就没证据。
+           这里跟 NativePlay 一样把窗口打开 6 秒：mixdump=1 时会把这 6 秒的
+           **引擎实际输出**落盘，离线就能"听"到新句尾巴里到底有没有上一句。 */
+        g_watchTick = (LONG)GetTickCount();
     }
     return CallPV(self, id);
 }
@@ -4220,6 +4266,23 @@ static int BlIdCheck(DWORD_PTR obj)
     return 1;
 }
 
+/* 诊断（§3.2）：这行文本的地址落在履历文本池的哪一格 → 行号。
+   不是池里的地址（正文/菜单的合成缓冲）返回 -1。BlIdWrite 内部有同样的判断，
+   这里单独做一份，是为了让"还没走到 BlIdWrite"的分支也能带上行号。 */
+static long BlLineOfSrc(unsigned src)
+{
+    DWORD_PTR obj = (DWORD_PTR)g_blObj, txt = 0, d = (DWORD_PTR)src;
+
+    if (!obj || !BlIdCheck(obj)) return -1;
+    __try {
+        txt = *(DWORD_PTR *)((BYTE *)obj + OFF_BL_TXT);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    if (d < txt || ((d - txt) & (BL_TXT_STRIDE - 1)) != 0) return -1;
+    return (long)((d - txt) >> 10);
+}
+
 /* ---------- pz.vtb：确认"我们真有这条录音" ----------------------------
    包是离线打的（_analysis/mkpzvpk.py，条目号 = JPVoice.idx 的值）。
    map/recvoice 一变，包就可能过期；过期时引擎按 id 查不到条目，
@@ -4342,6 +4405,59 @@ static void BlIdLog(LONG idx, const char *pz, int chap, int rec, const char *how
     QLog("BLID-W", (int)idx, b);
 }
 
+/* §3.2 诊断：BlIdWrite 每个"没写成"的分支都留一条带行号的日志。
+   为什么要节流：履历每 47ms 重画一轮，而写失败**故意不记入去重表**（要下次再试），
+   所以同一个失败一秒能来 20 次。按 (原因, 行号, 行地址) 记 3 秒 —— 一页最多几条，
+   正好够看出"这一页为什么没有 ♪"，又不会把日志刷满。
+   三种成因对应的日志：
+     ① 这页的行没被认出来 → BL-MAP 里缺那一行 / BLID-MISS why=no-vid
+     ② 认出来了但写失败   → BLID-MISS why=no-blobj/not-pool/not-in-pz/...
+     ③ 写成功但引擎没画   → BLID-W 有 write，但随后的 BL-SLOT 显示 E/N/! */
+#define BLMISS_MEMO 24
+static struct { int why; LONG idx; DWORD_PTR src; DWORD t; } g_blMiss[BLMISS_MEMO];
+static int g_blMissI;
+
+static const char *const g_blMissName[] = {
+    "blid-off", "no-vid", "vid=-", "bad-src", "no-idx", "not-in-pz",
+    "no-blobj", "unreadable", "not-pool", "idx-range", "slot-fault", "native-keep"
+};
+
+static void BlIdMiss(int why, long idx, unsigned src, const char *vid,
+                     int chap, int rec, const char *note)
+{
+    DWORD now = GetTickCount();
+    const char *nm;
+    char b[176];
+    int i;
+
+    if (why < 0 || why > 11) why = 11;
+    nm = g_blMissName[why];
+    for (i = 0; i < BLMISS_MEMO; i++) {
+        if (g_blMiss[i].why == why && g_blMiss[i].idx == (LONG)idx &&
+            g_blMiss[i].src == (DWORD_PTR)src) {
+            if ((DWORD)(now - g_blMiss[i].t) < 3000) return;
+            g_blMiss[i].t = now;
+            break;
+        }
+    }
+    if (i == BLMISS_MEMO) {
+        int k = g_blMissI++ % BLMISS_MEMO;
+        g_blMiss[k].why = why;
+        g_blMiss[k].idx = (LONG)idx;
+        g_blMiss[k].src = (DWORD_PTR)src;
+        g_blMiss[k].t = now;
+    }
+    if (chap > 0)
+        wsprintfA(b, "line=%d why=%s src=%08X vid=%s chap=%d rec=%d %s",
+                  (int)idx, nm, (unsigned)src, vid && vid[0] ? vid : "-",
+                  chap, rec, note ? note : "");
+    else
+        wsprintfA(b, "line=%d why=%s src=%08X vid=%s %s",
+                  (int)idx, nm, (unsigned)src, vid && vid[0] ? vid : "-",
+                  note ? note : "");
+    QLog("BLID-MISS", (int)idx, b);
+}
+
 /* 把"这一行"（文本地址 = src）的 id 槽写成 pzNNNNNN。
    只在格子空着的时候写；引擎自己填了原生 id 就一律不抢。
    返回值：1 = 这个槽现在确实写着我们的 id（可以记成"已画 ♪"）；
@@ -4356,21 +4472,37 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     char *slot;
     int k;
 
-    if (!g_blId || !vid || !vid[0]) return 0;
-    if (vid[0] == '-' && vid[1] == 0) return 0;        /* 问卷写 "-" = 这行不补 */
-    if (!PlausiblePtr((void *)(SIZE_T)src)) return 0;
+    if (!g_blId) {
+        BlIdMiss(BLID_WHY_NOCFG, -1, src, vid, chap, rec, "blid=0");
+        return 0;
+    }
+    if (!vid || !vid[0]) {
+        BlIdMiss(BLID_WHY_NOVID, -1, src, vid, chap, rec, "");
+        return 0;
+    }
+    if (vid[0] == '-' && vid[1] == 0) {                /* 问卷写 "-" = 这行不补 */
+        BlIdMiss(BLID_WHY_DASH, -1, src, vid, chap, rec, "");
+        return 0;
+    }
+    if (!PlausiblePtr((void *)(SIZE_T)src)) {
+        BlIdMiss(BLID_WHY_BADSRC, -1, src, vid, chap, rec, "");
+        return 0;
+    }
 
     k = LookupIdx(vid);
-    if (k < 0) return 0;
+    if (k < 0) {
+        BlIdMiss(BLID_WHY_NOIDX, g_blLineIdx, src, vid, chap, rec,
+                 "not in JPVoice.idx");
+        return 0;
+    }
     wsprintfA(pz, "pz%06d", k);
 
     /* 包里没有这条录音 → 写了也是"点 ♪ 放上一条"，宁可不写（也不画 ♪） */
     LoadPzVtb();
     if (g_pzHaveOk && !PzHave(k)) {
-        if (g_pzHaveSkip < 12) {
-            g_pzHaveSkip++;
-            BlIdLog(-1, pz, chap, rec, "(not in pz.vtb, skip)");
-        }
+        g_pzHaveSkip++;
+        BlIdMiss(BLID_WHY_NOPZ, g_blLineIdx, src, pz, chap, rec,
+                 "not in cdvaw\\pz.vtb");
         return 0;
     }
 
@@ -4378,6 +4510,8 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     if (!obj || !BlIdCheck(obj)) {
         g_blObj = 0;
         InterlockedExchange(&g_blWantBind, 1);         /* 让 worker 去扫实例 */
+        BlIdMiss(BLID_WHY_NOOBJ, g_blLineIdx, src, vid, chap, rec,
+                 "g_blObj null/stale; worker will rebind");
         return 0;
     }
     __try {
@@ -4386,12 +4520,25 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_blObj = 0;
         InterlockedExchange(&g_blWantBind, 1);
+        BlIdMiss(BLID_WHY_UNREAD, g_blLineIdx, src, vid, chap, rec,
+                 "obj+1DC/+1E0 unreadable");
         return 0;
     }
     d = (DWORD_PTR)src;
-    if (d < txt || ((d - txt) & (BL_TXT_STRIDE - 1)) != 0) return 0;  /* 不是这行文本的地址 */
+    if (d < txt || ((d - txt) & (BL_TXT_STRIDE - 1)) != 0) {  /* 不是这行文本的地址 */
+        char nb[64];
+        wsprintfA(nb, "txt=%08X %s%u", (unsigned)txt,
+                  d < txt ? "below-pool by " : "misaligned ",
+                  (unsigned)(d < txt ? txt - d : (d - txt) & (BL_TXT_STRIDE - 1)));
+        BlIdMiss(BLID_WHY_NOTPOOL, g_blLineIdx, src, vid, chap, rec, nb);
+        return 0;
+    }
     idx = (LONG)((d - txt) >> 10);
-    if (idx < 0 || idx > 0x8000) return 0;
+    if (idx < 0 || idx > 0x8000) {
+        BlIdMiss(BLID_WHY_RANGE, idx, src, vid, chap, rec, "line index out of range");
+        return 0;
+    }
+    InterlockedExchange(&g_blLineIdx, idx);            /* 诊断：后面的日志用得上 */
 
     slot = (char *)(idt + (DWORD_PTR)idx * BL_ID_STRIDE);
     __try {
@@ -4404,6 +4551,8 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
                 g_blIdNat++;
                 BlIdLog(idx, nat, 0, 0, "(native, keep)");
             }
+            /* §3.2：这也是一种"这行没有我们的 ♪"，但它是**正常**的（原生配音优先） */
+            BlIdMiss(BLID_WHY_NATIVE, idx, src, nat, chap, rec, "native id kept");
             return 1;                                       /* 引擎自己会画 ♪，别重试 */
         }
         memset(slot, 0, BL_ID_STRIDE);
@@ -4411,6 +4560,8 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_blObj = 0;
         InterlockedExchange(&g_blWantBind, 1);
+        BlIdMiss(BLID_WHY_SLOTFAULT, idx, src, vid, chap, rec,
+                 "fault touching id slot");
         return 0;
     }
     g_blIdWrites++;
@@ -4651,6 +4802,67 @@ static void BlPageEnd(void)
         }
     }
 
+    /* §3.2 诊断（2026-12-13）：这一页的两张表 ——
+         BL-MAP   本页 "行号>条号" 列表（行号 = 引擎 voice id 表的槽号，
+                  算不出行号的行写 -1：那行的文本地址不在履历文本池里，
+                  也就是"认条认到了别处"）；
+         BL-SLOT  每一行在 id 表里的**现状**：
+                  O = 写着我们的 pz / N = 别的 id / E = 空 /
+                  X = 这行本来就没语音 / ? = 没绑上对象 / * = 行号算不出来。
+       一页没 ♪ 时，看这两行就能分清三种成因：
+        ① 表里根本没有这一行（认条问题）→ BL-MAP 缺行；
+        ② 认出来了但没写成 → BLID-MISS（带 why）；
+        ③ 写成功但引擎没画（槽被行表复用覆盖）→ BLID-W 有 write，这里却是 E/N。
+       **只在内容/状态变了的时候打**：履历每 47ms 重画一整页，不打点就会一秒几十行。 */
+    {
+        char map[192], slot[192];
+        int om = 0, os = 0, k3;
+
+        for (k3 = 0; k3 < g_blCurN && om < (int)sizeof(map) - 16; k3++)
+            om += wsprintfA(map + om, "%s%d>%d", k3 ? " " : "",
+                            g_blCurL[k3], g_blCurR[k3]);
+        if (om == 0) map[0] = 0;
+        for (k3 = 0; k3 < g_blCurN && os < (int)sizeof(slot) - 16; k3++) {
+            int ln = g_blCurL[k3];
+            char st = '?';
+
+            if (ln < 0) {
+                st = '*';
+            } else if (!g_blObj || !BlIdCheck((DWORD_PTR)g_blObj)) {
+                st = '?';
+            } else {
+                const char *vid = VoiceOfRec(g_blCurC[k3], g_blCurR[k3]);
+                int ent = -1;
+                DWORD_PTR idt = 0;
+                if (vid && !(vid[0] == '-' && vid[1] == 0)) ent = LookupIdx(vid);
+                __try {
+                    idt = *(DWORD_PTR *)((BYTE *)g_blObj + OFF_BL_ID);
+                    if (idt) {
+                        const char *sl = (const char *)(idt + (DWORD_PTR)ln * BL_ID_STRIDE);
+                        char pz2[16];
+                        if (!sl[0]) st = 'E';
+                        else if (ent >= 0) {
+                            wsprintfA(pz2, "pz%06d", ent);
+                            st = memcmp(sl, pz2, 8) == 0 ? 'O' : 'N';
+                        } else st = 'X';
+                    }
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    st = '!';
+                }
+            }
+            os += wsprintfA(slot + os, "%s%d:%c", k3 ? " " : "", ln, st);
+        }
+        if (os == 0) slot[0] = 0;
+        if (strcmp(map, g_blMapSig)) {
+            lstrcpynA(g_blMapSig, map, (int)sizeof(g_blMapSig));
+            QLog("BL-MAP", g_blCurN, map);
+        }
+        if (strcmp(slot, g_blSlotSig)) {
+            lstrcpynA(g_blSlotSig, slot, (int)sizeof(g_blSlotSig));
+            QLog("BL-SLOT", g_blCurN, slot);
+        }
+    }
+
     g_blPrevN = g_blCurN;
     for (i = 0; i < g_blCurN; i++) { g_blPrevC[i] = g_blCurC[i]; g_blPrevR[i] = g_blCurR[i]; }
 }
@@ -4695,6 +4907,7 @@ static int BlNote(int chap, int rec)
     if (g_blCurN < BL_MAXLINE) {
         g_blCurC[g_blCurN] = chap;
         g_blCurR[g_blCurN] = rec;
+        g_blCurL[g_blCurN] = (int)g_blLineIdx;     /* §3.2 诊断：这一行的行号 */
         g_blCurN++;
         return 1;                                  /* 这一轮第一次见到这一条 */
     }
@@ -6380,10 +6593,182 @@ static void *OrigOf(void *self, int slot)
     return NULL;
 }
 
+/* §3.1 诊断（2026-12-13）：连点两个 ♪ 时新句尾巴带着上一句的残留。
+   前两版修法（PZTAIL2 清尾巴 / PZSTOP-PREV 停上一条）都卡在同一个判断上
+   —— `g_ourBytes > 0 && g_chanId == "pz…"` —— 实机一次都没触发，说明
+   "追忆里点 ♪" 的播放很可能**不走我们以为的那条路**（不经过 JV_OnPlayChannel，
+   所以 g_chanId 是别的值，g_ourBuf/g_ourBytes 也没被这一次置上）。
+   所以这里**不设任何条件**，把每次 Play 的三个关键值原样打出来：
+     self      = 这次 Play 的缓冲地址（和我们记的 g_ourBuf 对不对得上）
+     reg       = RegFind(self) 的 bytes/kind（引擎这次给这块缓冲声明了多大）
+     chan      = g_chanId：引擎最近一次 PlayChannel 报的语音 ID
+     ourB/ourBuf/lastCh/pz = 我们这边记的"我们那块缓冲"和要播的条目
+   同一个缓冲 150ms 内重复 Play（混音流每帧都会）只记一条，免得刷满日志；
+   连点两个 ♪ 是两次不同的缓冲（地址不同）→ 两次都会记。 */
+#define PZPLAY_MEMO 8
+static struct { void *self; DWORD t; } g_pzPlayMemo[PZPLAY_MEMO];
+static int g_pzPlayMemoI;
+/* §3.1 诊断：上一条 pz 缓冲（只为判断"新句开播那一刻，上一条是不是还在响"） */
+static void *g_pzPrevBuf;
+static DWORD g_pzPrevTick;
+static DWORD g_pzPrevBytes;
+
+/* pz 语音的格式特征：48kHz 单声道 16bit（引擎自己的语音是 22050 单声道）。
+   注意"追忆里点 ♪"这条路**不经过** g_pzWanted，所以 g_ourBuf/g_ourBytes
+   在这里永远是"上一条原生播放"的旧值 —— 判"这块是不是我们的"只能看格式。 */
+static int IsPzFmt(BUFREG *r)
+{
+    return r && r->ch == 1 && r->rate == 48000;
+}
+
+/* 尾部取样：最后 50ms 的 RMS + "从末尾往前第一个有声音的样本"离末尾多少毫秒。
+   拿它和离线解出来的同一条 Ogg 对照，就能判断尾巴里是不是上一条的残留：
+   同一条录音的真尾巴是静音、而这里量出声音 → 就是残留。 */
+static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYTE **endOut)
+{
+    PFN_LOCK lk;
+    PFN_UNLOCK ul;
+    void **vt;
+    void *p1 = NULL, *p2 = NULL;
+    DWORD l1 = 0, l2 = 0, total, ns, i, start;
+    BYTE *b;
+    double acc = 0;
+    int k = 0, last = -1;
+
+    *rmsOut = -1;
+    *lastOut = -1;
+    if (endOut) *endOut = NULL;
+    if (!self || !r) return;
+    total = r->bytes;
+    if (total < 4) return;
+    lk = (PFN_LOCK)OrigOf(self, 11);
+    vt = *(void ***)self;
+    ul = (vt && vt[19]) ? (PFN_UNLOCK)vt[19] : NULL;
+    if (!lk || !ul) return;
+    if (FAILED(lk(self, 0, total, &p1, &l1, &p2, &l2, 0))) return;
+    /* 回绕时后半段（p2/l2）才是结尾 */
+    if (p2 && l2) { b = (BYTE *)p2; ns = l2 / 2; }
+    else { b = (BYTE *)p1; ns = l1 / 2; }
+    if (b && ns >= 2) {
+        /* 最后 50ms（48kHz 单声道 = 48 样本/ms）的 RMS */
+        i = ns;
+        start = ns > 2400 ? ns - 2400 : 0;
+        for (; i > start; i--) {
+            short v = (short)(b[(i - 1) * 2] | (b[(i - 1) * 2 + 1] << 8));
+            acc += (double)v * v;
+            k++;
+        }
+        if (k) *rmsOut = (int)sqrt(acc / k);
+        /* 从末尾往前第一个"有声音"(|v|>200)的样本离末尾多少毫秒（-1 = 整段静音）。
+           只看最后 2 秒，够判断尾巴了。 */
+        i = ns;
+        start = ns > 96000 ? ns - 96000 : 0;
+        for (; i > start; i--) {
+            short v = (short)(b[(i - 1) * 2] | (b[(i - 1) * 2 + 1] << 8));
+            if (v > 200 || v < -200) { last = (int)((ns - (i - 1)) / 48); break; }
+        }
+        *lastOut = last;
+        if (endOut) *endOut = b + ns * 2;      /* 缓冲末尾（用来读"末尾之后"） */
+    }
+    ul(self, p1, l1, p2, l2);
+    /* pzdump=1：把这块缓冲整段落盘，离线跟包里那条录音逐字节比 ——
+       尾巴里多出来的样本就是"上一任主人"的 PCM（残留），一模一样就是干净的。 */
+    if (g_pzDump && b && ns >= 2) PzDump(b, ns * 2);
+}
+
+/* 缓冲**末尾之后**那几毫秒是什么？（诊断 §3.1）
+   DirectSound 会回收上一条语音的显存/堆：新缓冲比上一条短时，末尾之外
+   还留着上一条的 PCM。引擎如果按"上一条的长度"继续往播放，听起来就是
+   "新句尾部带上上一句"。这里只读（不改），越界读用 SEH 兜住。 */
+static int PzPastRms(const void *p, DWORD len)
+{
+    const short *s = (const short *)p;
+    DWORD n = len / 2, i;
+    double acc = 0;
+    int k = 0;
+
+    if (!p || n == 0) return -1;
+    __try {
+        for (i = 0; i < n; i++) {
+            short v = s[i];
+            acc += (double)v * v;
+            k++;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -2;
+    }
+    if (!k) return -1;
+    return (int)sqrt(acc / k);
+}
+
+static void PzPlayTrace(void *self)
+{
+    DWORD now = GetTickCount();
+    BUFREG *r;
+    char b[176];
+    int i;
+
+    for (i = 0; i < PZPLAY_MEMO; i++) {
+        if (g_pzPlayMemo[i].self == self) {
+            if ((DWORD)(now - g_pzPlayMemo[i].t) < 150) return;
+            g_pzPlayMemo[i].t = now;
+            break;
+        }
+    }
+    if (i == PZPLAY_MEMO) {
+        int k = g_pzPlayMemoI++ % PZPLAY_MEMO;
+        g_pzPlayMemo[k].self = self;
+        g_pzPlayMemo[k].t = now;
+    }
+    r = RegFind(self);
+    if (r)
+        wsprintfA(b, "self=%p reg=%lu/%d seq=%lu chan=%s ourB=%lu ourBuf=%p lastCh=%d pz=%s",
+                  self, (unsigned long)r->bytes, r->kind, (unsigned long)r->seq,
+                  g_chanId[0] ? g_chanId : "-", (unsigned long)g_ourBytes,
+                  g_ourBuf, (int)g_lastCh,
+                  g_pzOrigId[0] ? g_pzOrigId : "-");
+    else
+        wsprintfA(b, "self=%p reg=UNREG chan=%s ourB=%lu ourBuf=%p lastCh=%d pz=%s",
+                  self, g_chanId[0] ? g_chanId : "-", (unsigned long)g_ourBytes,
+                  g_ourBuf, (int)g_lastCh,
+                  g_pzOrigId[0] ? g_pzOrigId : "-");
+    QLog("PZPLAY", 0, b);
+
+    /* 只对 pz 格式的缓冲再补一条"内容+上一条还在不在响"：
+       ① 尾部 rms50/lastns 里还有声音，而这条录音的真尾巴是静音 → 缓冲里有残留；
+       ② prev/age/left 里 left > 0 → 新句开播时上一条按长度算还没放完（可能叠着）。 */
+    if (IsPzFmt(r)) {
+        int rms = -1, last = -1, past = -1, pastn = -1;
+        const BYTE *endp = NULL;
+        PzTailOf(self, r, &rms, &last, &endp);
+        if (endp) {                       /* 末尾之后 10ms / 100ms 的 RMS */
+            past = PzPastRms(endp, 960);
+            pastn = PzPastRms(endp + 38400, 960);
+        }
+        if (g_pzPrevBuf) {
+            long left = (long)(g_pzPrevBytes / 96) - (long)(now - g_pzPrevTick);
+            wsprintfA(b, "seq=%lu bytes=%lu rms50=%d lastns=%d past50=%d past+400ms=%d "
+                         "prev=%p age=%lu left=%ld",
+                      (unsigned long)r->seq, (unsigned long)r->bytes, rms, last,
+                      past, pastn, g_pzPrevBuf,
+                      (unsigned long)(now - g_pzPrevTick), left);
+        } else {
+            wsprintfA(b, "seq=%lu bytes=%lu rms50=%d lastns=%d past50=%d past+400ms=%d prev=-",
+                      (unsigned long)r->seq, (unsigned long)r->bytes, rms, last,
+                      past, pastn);
+        }
+        QLog("PZBUF", (int)r->bytes, b);
+        g_pzPrevBuf = self;
+        g_pzPrevTick = now;
+        g_pzPrevBytes = r->bytes;
+    }
+}
+
 static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
 {
     PFN_PLAY f = (PFN_PLAY)OrigOf(self, 12);
     ProbeStack("DSPLAY", (int)a);
+    PzPlayTrace(self);      /* §3.1 诊断：无条件（见上面的注释） */
     /* 尾音清洗（2026-12-12 晚）：引擎会**复用**同一条语音缓冲。
        上一次播放留下的 PCM 在缓冲的尾部，这次只写了 g_ourBytes 这么长，
        多出来的那段还是上一条的声音 —— 实机症状：履历里连点两个 ♪，
@@ -6465,6 +6850,18 @@ static HRESULT __stdcall ProbeStop(void *self)
 {
     PFN_STOP f = (PFN_STOP)OrigOf(self, 18);
     ProbeStack("DSSTOP", 0);
+    /* §3.1 诊断：谁被停了？连点两个 ♪ 时，如果引擎在开新句前把上一条停掉，
+       这里就会出现一条 —— 那样"残留"就只可能来自缓冲内容，而不是两条叠着。 */
+    {
+        BUFREG *r = RegFind(self);
+        if (IsPzFmt(r) && g_pzPrevBuf == self) {
+            char sb[128];
+            wsprintfA(sb, "self=%p seq=%lu bytes=%lu since_play=%lu",
+                      self, (unsigned long)r->seq, (unsigned long)r->bytes,
+                      (unsigned long)(GetTickCount() - g_pzPrevTick));
+            QLog("PZSTOP", 0, sb);
+        }
+    }
     if (g_watchTick && (GetTickCount() - (DWORD)g_watchTick) < MIX_WATCH_MS) {
         BUFREG *r = RegFind(self);
         char ms[128];
