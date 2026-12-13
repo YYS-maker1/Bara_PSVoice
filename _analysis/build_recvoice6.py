@@ -8,7 +8,9 @@
   · 这一行是台词/心理但**留空** → (章, 行号-1) → "-"（认得出、但按问卷不播）
     运行时 DLL 把 "-" 当作"确定不放"，就不会退回文本匹配乱配。
   · 旁白行不在答案里（导出只导 mapped 行），本来就不该有语音。
-  · 序章（1000）/ ROSE_backscript（1001）：沿用旧 recvoice 的条目。
+  · 序章（1000）：读 `_answer/quiz6/scene6_op.tsv`（2026-12-13 起参与；以前是"沿用旧表"，
+    但旧 op 页的行号和现在的解析器差几行，条号必须跟着换）。
+  · ROSE_backscript（1001）：沿用旧 recvoice 的条目。
 
 用法：python _analysis/build_recvoice6.py [答案目录]
 """
@@ -24,19 +26,21 @@ OUT = os.path.join(ROOT, "JPVoice.recvoice")
 CHS = ["0102", "0103", "0104", "0105", "0106", "0107",
        "0304", "0305", "0306", "0307", "0405", "0406", "0407",
        "0506", "0507", "0607"]
-KEEP = (1000, 1001)
+KEEP = (1001,)
 
 
 def main():
     ansdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "_answer", "quiz6")
     rows = []
     nfill = nblank = 0
-    for ch in CHS:
-        p = os.path.join(ansdir, "scene6_%s.tsv" % ch)
+
+    def add(label, fname, chno):
+        """读一份导出的答案，按 (章, 行号-1) 记进 rows。"""
+        nonlocal nfill, nblank
+        p = os.path.join(ansdir, fname)
         if not os.path.exists(p):
             print("!! 缺 %s" % p)
-            continue
-        chno = int(ch)
+            return
         nf = nb = 0
         with open(p, encoding="utf-8", errors="replace") as fh:
             fh.readline()
@@ -53,11 +57,16 @@ def main():
                     rows.append((chno, pc_no - 1, "-"))
                     nb += 1
                 else:                      # 填了号但没 vid（不应该出现）
-                    print("  !! %s 行%d 填了 %s 却没有 ps_vid" % (ch, pc_no, num))
+                    print("  !! %s 行%d 填了 %s 却没有 ps_vid" % (label, pc_no, num))
         nfill += nf
         nblank += nb
-        print("%s  填语音 %5d 行，留空(记 -) %5d 行" % (ch, nf, nb))
-    # 序章 / 1001 沿用旧表
+        print("%s  填语音 %5d 行，留空(记 -) %5d 行" % (label, nf, nb))
+
+    for ch in CHS:
+        add(ch, "scene6_%s.tsv" % ch, int(ch))
+    # 序章：伪章 1000（行号 = op.html 的 pc_no - 1）
+    add("op", "scene6_op.tsv", 1000)
+    # 1001 沿用旧表
     old = os.path.join(ROOT, "JPVoice.recvoice")
     kept = 0
     if os.path.exists(old):
@@ -79,7 +88,7 @@ def main():
                 "（由 build_recvoice6.py 生成；\"-\" = 按问卷这行不播）\n")
         for ch, no, vid in rows:
             f.write("%d\t%d\t%s\n" % (ch, no, vid))
-    print("填了语音 %d 行，留空（标记不播）%d 行，序章/1001 沿用 %d 行"
+    print("填了语音 %d 行，留空（标记不播）%d 行，1001 沿用 %d 行"
           % (nfill, nblank, kept))
     print("写出 %s（%d 行）" % (OUT, len(rows)))
 
