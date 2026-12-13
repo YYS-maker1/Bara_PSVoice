@@ -1,0 +1,14 @@
+rebuild: 用 quiz6 答案重建 JPVoice.recs / JPVoice.recvoice
+
+- build_recs6.py：直接取 _analysis/quiz6/<章>.html 的 DATA.pc 行序列（含补回的
+  共享字面量行）→ 条号 = pc_no - 1；序章 1000 / ROSE_backscript 1001 沿用旧表。
+  产出 61,900 行（16 章 41,330 行 → 60,676 键 + 沿用 1,224）。
+- build_recvoice6.py：读 _answer/quiz6/scene6_*.tsv，填了 → (章,行-1)→vid，
+  留空 → "-"（认得出但不播）；产出 19,239 行（填 9,880 / 留空 9,004 / 沿用 355）。
+- verify_recs6.py：recs 键 42,197；查不到 recs 的键 0；vid 不在 idx 0；
+  重复键 0；条号越界 0。
+- Rectest 抽查（DLL 自己的识别器）：0104 行313 → 条312 h1050025；
+  0102 行537/538/539 分别 → 条536 m1030082 / 条537 kn030146 / 条538 "-"；
+  0102 两处「先生……？」都 → kn030144。
+- 旧表备份 _archive/recs6-20261212-192104/。
+- 问卷与答案已归档到 成果归档/02_问卷与答案/{quiz6,answers6} + quiz6.sha256。

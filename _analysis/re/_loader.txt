@@ -1,0 +1,13 @@
+﻿00533A98  mov      edi, edi
+00533A9A  push     ebp
+00533A9B  mov      ebp, esp
+00533A9D  cmp      dword ptr [0x5ae048], 0
+00533AA4  jne      0x533acf
+00533AA6  cmp      dword ptr [ebp + 8], 0
+00533AAA  jne      0x533ac3
+00533AAC  call     0x535468
+00533AB1  mov      dword ptr [eax], 0x16
+00533AB7  call     0x5353ab
+00533ABC  mov      eax, 0x7fffffff
+00533AC1  pop      ebp
+00533AC2  ret      

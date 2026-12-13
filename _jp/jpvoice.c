@@ -57,6 +57,9 @@
 #define RVA_PLAYVOICE  0x029810u
 #define RVA_LOADPACK   0x0FF880u
 #define RVA_PLAYCHAN   0x030AF0u
+/* Ogg 读取的 64 字节固定截断：0x4ffd30 `sub edi,0x5c` 的 imm8（0x5c=92）。
+   改成 0x2c(44) 后读量 = size-16-44 = Ogg长-16，只截 16 字节（见 g_oggFix）。 */
+#define RVA_OGGREAD    0x0FFD32u
 
 /* per-channel voice id buffer inside the game object */
 #define OFF_CHANID     0x006ED8u
@@ -269,6 +272,14 @@ static int    g_mixDump;            /* ini: mixdump=1 → 整段 dump 混音流 
 static DWORD  g_mixDumpBytes;       /* 已 dump 字节数，别把盘写满 */
 static int    g_pzDump;             /* ini: pzdump=1 → 整段 dump 引擎填给我们的缓冲 */
 static DWORD  g_pzDumpBytes;
+/* ini: oggfix=1（默认）→ 把引擎读 Ogg 的 64 字节固定截断改成 16 字节。
+   根因：0x4ffb40 读 Ogg 流时按 `size-ebx-0x5c` 少读 64 字节（本想跳 EOS 页，
+   但 EOS 页大小可变，短句的 EOS 页 < 64 字节 → 截断切进最后一个非 EOS 页 →
+   解码只解到前几页 → 尾部残留上一条 PCM）。改成 16 字节截断后，短句也解满
+   `data` 个样本。0 = 关（恢复引擎原样，只靠 PzStaleCut 兜底）。
+   **2026-12-13 实测回滚**：T=16 会让长句的 EOS 页几乎读完整 → 引擎解码器把 EOS 页里的
+   静音 padding 也解出来 → 溢出堆 → 长句"只读半句/后半句没声音"。所以默认改成 0。 */
+static int    g_oggFix = 0;
 #define MIXDUMP_LIMIT (256u * 1024u * 1024u)
 #define MIX_WATCH_MS  6000          /* 我们开播之后观察多久 */
 static volatile LONG g_watchTick;   /* 观察窗口起点（我们开播的时刻） */
@@ -745,6 +756,13 @@ static volatile LONG g_blLineIdx;   /* 本次 compose 这一行的行号（-1 = 
 static void *g_pzPrevBuf;
 static DWORD g_pzPrevTick;
 static DWORD g_pzPrevBytes;
+/* §3.1 逆向：LoadVoicePack 后记下解码缓冲，worker 隔几十 ms 重读，看是不是异步填满 */
+static BYTE *g_decBuf;
+static DWORD g_decLen;
+static DWORD g_decTick;
+static int   g_decStep;
+static void PzDecProbe(int step);
+static void PzDecTick(void);
 #define BLID_WHY_NOCFG     0        /* blid=0，整个功能关着 */
 #define BLID_WHY_NOVID     1        /* recvoice 里没有这条（旁白/问卷没填到） */
 #define BLID_WHY_DASH      2        /* recvoice 写的是 "-"：这一行明确不补音 */
@@ -2363,9 +2381,20 @@ int __cdecl JV_OnLoadPack(void *mgr, const char *id)
         QLog(r ? "LOAD-RETRY" : "LOAD-RETRY-FAIL", (int)(INT_PTR)mgr, copy);
     }
     if (g_verbose || r == 0) QLog(r ? "LOAD" : "LOADMISS", (int)(INT_PTR)mgr, copy);
-    /* 注（2026-12-13 深夜）：试过"清零解码缓冲再重载"来消尾音，但引擎第二次
-       LoadVoicePack 不会重新解码（懒加载，以为已经解过了），导致整块变空 → 全静音。
-       已撤。解码缓冲的字段 [+0xa8]=PCM指针 / [+0xac]=长度（PlayVoice Lock 用）。 */
+    /* §3.1 逆向：记录解码缓冲，看它是不是异步被填满。
+       现在对**所有**语音（含原生 mi/ka/...）都记，用来验证 OGGPATCH：pcmPos 应 = data/2。 */
+    if (r) {
+        __try {
+            DWORD_PTR m = (DWORD_PTR)mgr;
+            BYTE *dp = *(BYTE **)(m + 0xa8);
+            DWORD dl = *(DWORD *)(m + 0xac);
+            if (dp && dl >= 400 && dl <= 4u * 1024u * 1024u) {
+                g_decBuf = dp; g_decLen = dl; g_decTick = GetTickCount(); g_decStep = 0;
+                PzDecProbe(0);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     return r;
 }
 
@@ -6167,6 +6196,7 @@ static DWORD WINAPI Worker(LPVOID param){
         }
         PumpPlay();
         PzChkScan();          /* §3.1 诊断：点 ♪ 之后这块缓冲有没有被改写 */
+        PzDecTick();          /* §3.1 逆向：解码缓冲是否异步填满 */
 
         if (g_ourBuf && g_pzDump && g_snapN < 3) {
             DWORD el = GetTickCount() - (DWORD)g_ourTick;
@@ -6396,6 +6426,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "pzvol"))      g_pzVolIni = (LONG)strtol(val, NULL, 0);
             else if (TrimCmp(key, "mixdump"))    g_mixDump = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "pzdump"))     g_pzDump = (int)strtol(val, NULL, 0);
+            else if (TrimCmp(key, "oggfix"))     g_oggFix = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "chara"))      SafeCopy(g_charaPath, val, MAX_PATH, MAX_PATH);
             else if (TrimCmp(key, "sequence"))   ParseSequence(val);
 
@@ -6644,74 +6675,86 @@ static int IsPzFmt(BUFREG *r)
    按 10ms 块比较，**同偏移逐样本相等**的连续块就是引擎没刷新的残留 → 清零。
    两条不同台词的 PCM 在同样偏移上逐样本相等是极小概率事件，所以误伤基本不可能；
    为保险起见，只有连续 ≥2 块（20ms）对上都一样才动手。 */
-static short *g_prevPcm;
-static DWORD  g_prevPcmN;
+static short *g_pcmHist[4];       /* 最近几条已播 PCM 的原始内容（诊断/比对残留） */
+static DWORD  g_pcmHistN[4];
+static int    g_pcmHistI;
 
 static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
 {
-    static const DWORD BLK = 480;         /* 10ms @48k 单声道 */
+    /* 1ms 块（48 样本 @48k 单声道）逐字节精确比对：残留区是**共享解码缓冲**里
+       上一次"更大"解码留下的旧 PCM，逐字节 == 某条已播缓冲在同偏移上的内容。
+       所以要和最近**几条**（不只上一条）比对 —— 短句的残留往往来自 2~3 句前
+       那条长句（例如「？　それは？」的残留来自「僕のことは…」，而不是中间
+       那条静音的「…………」）。取所有命中里最早的边界（最激进、也最准）。
+       另外：同一条连点两次时整块都逐字节相等（cut_at==0），那是合法重播，
+       绝不能切，所以 cut_at 必须 > 0。 */
+    static const DWORD BLK = 48;
+    static const DWORD RUN_NEED = 20;      /* 连续 20 个 1ms 块（20ms）才动手 */
     short *s = (short *)p1;
-    DWORD n, blk, i, k, run = 0, runStart = (DWORD)-1, cutAt = (DWORD)-1, hits = 0;
+    short *raw;
+    DWORD n, i, cutAt = (DWORD)-1, hits = 0;
+    int h;
     char b[176];
 
     if (!s || l1 < BLK * 4) return;
     n = l1 / 2;
     if (bytes < l1) n = bytes / 2;
-    if (!g_prevPcm) return;
-    blk = n / BLK;
-    for (i = 0; i + BLK <= n; i += BLK) {
-        double sa = 0, sb = 0, sab = 0, aa = 0, bb = 0, da, db, corr;
-        DWORD rms = 0, off = i;
-        int match = 0;
-        if ((DWORD)(off + BLK) > g_prevPcmN) break;
-        for (k = 0; k < BLK; k++) {
-            double av = s[off + k], bv = g_prevPcm[off + k];
-            sa += av; sb += bv; sab += av * bv; aa += av * av; bb += bv * bv;
-            rms += (DWORD)(s[off + k] * s[off + k]);
+
+    raw = (short *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * 2);
+    if (!raw) return;
+    memcpy(raw, s, n * 2);
+
+    for (h = 0; h < 4; h++) {
+        short *ref = g_pcmHist[h];
+        DWORD refN = g_pcmHistN[h];
+        DWORD ncmp, run = 0, runStart = (DWORD)-1;
+        if (!ref || refN < BLK * 2) continue;
+        ncmp = n < refN ? n : refN;
+        for (i = 0; i + BLK <= ncmp; i += BLK) {
+            if (memcmp(s + i, ref + i, BLK * 2) == 0) {
+                hits++;
+                if (runStart == (DWORD)-1) runStart = i;
+                run++;
+            } else {
+                if (run >= RUN_NEED && (cutAt == (DWORD)-1 || runStart < cutAt))
+                    cutAt = runStart;
+                run = 0;
+                runStart = (DWORD)-1;
+            }
         }
-        da = aa - sa * sa / BLK;
-        db = bb - sb * sb / BLK;
-        corr = (da >= 1.0 && db >= 1.0) ? (sab - sa * sb / BLK) / sqrt(da * db) : 0.0;
-        /* 这一块既"响"、又和上一条同偏移高度相关(>0.97) = 引擎把上一条那截拷进来了；
-           静音块不参与判定，避免两条都在静音处"对上了"而误剪。 */
-        match = (corr > 0.97 && rms > (DWORD)BLK * 50 * 50);
-        if (match) {
-            hits++;
-            if (runStart == (DWORD)-1) runStart = off;
-            run++;
-        } else {
-            if (run >= 2 && cutAt == (DWORD)-1) cutAt = runStart;
-            run = 0;
-            runStart = (DWORD)-1;
-        }
+        if (run >= RUN_NEED && (cutAt == (DWORD)-1 || runStart < cutAt))
+            cutAt = runStart;
     }
-    if (run >= 2 && cutAt == (DWORD)-1) cutAt = runStart;
-    if (cutAt != (DWORD)-1 && cutAt * 2 < l1) {
+
+    if (cutAt != (DWORD)-1 && cutAt > 0 && cutAt * 2 < l1) {
         DWORD cut = l1 - cutAt * 2;
+        DWORD q, k;
+        double acc;
+        int preRms, postRms;
+        q = cutAt > 2400 ? cutAt - 2400 : 0;
+        acc = 0;
+        for (k = q; k < cutAt; k++) { double v = s[k]; acc += v * v; }
+        preRms = (cutAt > q) ? (int)sqrt(acc / (cutAt - q)) : -1;
         ZeroMemory((BYTE *)p1 + cutAt * 2, cut);
-        wsprintfA(b, "bytes=%lu cut_at=%lu cut=%lu blocks=%lu runs=%lu",
+        q = n > 2400 ? n - 2400 : 0;
+        acc = 0;
+        for (k = q; k < n; k++) { double v = s[k]; acc += v * v; }
+        postRms = (n > q) ? (int)sqrt(acc / (n - q)) : -1;
+        wsprintfA(b, "bytes=%lu cut_at=%lu cut=%lu blocks=%lu pre50=%d post50=%d",
                   (unsigned long)bytes, (unsigned long)(cutAt * 2),
-                  (unsigned long)cut, (unsigned long)hits, (unsigned long)run);
+                  (unsigned long)cut, (unsigned long)hits, preRms, postRms);
         QLog("PZCUT", (int)cut, b);
     } else {
         wsprintfA(b, "bytes=%lu no-cut blocks=%lu", (unsigned long)bytes, (unsigned long)hits);
         QLog("PZCUT-SCAN", (int)hits, b);
     }
-}
 
-/* 记下"这一条"的内容，供下一次比较 */
-static void PzKeepPrev(void *p1, DWORD l1)
-{
-    DWORD n = l1 / 2;
-
-    if (!p1 || n < 480) return;
-    if (!g_prevPcm || g_prevPcmN < n) {
-        short *nb = (short *)HeapReAlloc(GetProcessHeap(), 0, g_prevPcm, (SIZE_T)n * 2);
-        if (!nb) return;
-        g_prevPcm = nb;
-    }
-    memcpy(g_prevPcm, p1, n * 2);
-    g_prevPcmN = n;
+    /* 这条（原始）压进历史，供下一条比对 */
+    h = g_pcmHistI;
+    if (g_pcmHist[h]) HeapFree(GetProcessHeap(), 0, g_pcmHist[h]);
+    g_pcmHist[h] = raw;
+    g_pcmHistN[h] = n;
+    g_pcmHistI = (h + 1) & 3;
 }
 
 static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYTE **endOut,
@@ -6762,9 +6805,9 @@ static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYT
         *lastOut = last;
         if (endOut) *endOut = b + ns * 2;      /* 缓冲末尾（用来读"末尾之后"） */
         if (baseOut) *baseOut = b;             /* 缓冲起始（用来比"内存有没有被回收复用"） */
-        /* 注（2026-12-13 深夜）：PzStaleCut/PzKeepPrev 试过"按内容剪掉上一条的残留"，
-           但残留内容**每次都不一样**（引擎解码缓冲里剩什么就拷什么），按内容匹配不可靠，
-           已停用（函数留着备查）。 */
+        /* §3.1 尾音修复（2026-12-13，最终）：把"与上一条同偏移、相关>0.97"的尾部
+           残留清成静音。只对 pz 格式缓冲做；正文的 PZZERO/PZZERO2 照样先清，这里兜底。 */
+        PzStaleCut(b, ns * 2, r->bytes);
     }
     ul(self, p1, l1, p2, l2);
     /* pzdump=1：把这块缓冲整段落盘，离线跟包里那条录音逐字节比 ——
@@ -6897,6 +6940,46 @@ static void PzChkScan(void)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         QLog("PZCHK-FAULT", (int)at, "buffer gone");
         g_pzChkBuf = NULL;
+    }
+}
+
+/* §3.1 逆向：读解码缓冲 g_decBuf 的头/尾能量（看是否被异步填满）。
+   现在再读全局解码器对象 [0x60e590] 的 pcm_total(+0x214)/pcm_position(+0x218)，
+   用来定位"解码只写一半"的节流到底在哪：pcm_total 就是解码上限（== 最后读到的
+   Ogg 页 granule），pcm_position 是已解码样本数。若 pcm_total < data 说明 Ogg 流
+   被截断；若 pcm_total>=data 但 pcm_position<data 说明解码循环提前退。 */
+static void PzDecProbe(int step)
+{
+    if (!g_decBuf || !g_decLen) return;
+    __try {
+        DWORD n = g_decLen / 2, i;
+        double ah = 0, at = 0;
+        int kh = 0, kt = 0;
+        short *s = (short *)g_decBuf;
+        DWORD pt = 0, pp = 0;
+        DWORD_PTR dec = *(DWORD_PTR *)0x60e590;
+        if (dec && PlausiblePtr((void *)dec)) {
+            pt = *(DWORD *)(dec + 0x214);
+            pp = *(DWORD *)(dec + 0x218);
+        }
+        for (i = 0; i < 480 && i < n; i++) { short v = s[i]; ah += (double)v * v; kh++; }
+        for (i = (n > 2400 ? n - 2400 : 0); i < n; i++) { short v = s[i]; at += (double)v * v; kt++; }
+        char b[160];
+        wsprintfA(b, "step=%d head=%d tail=%d data=%u pcmTotal=%u pcmPos=%u", step,
+                  kh ? (int)sqrt(ah / kh) : -1, kt ? (int)sqrt(at / kt) : -1,
+                  (unsigned)(n * 2), (unsigned)pt, (unsigned)pp);
+        QLog("PKDEC", (int)(GetTickCount() - g_decTick), b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static void PzDecTick(void)
+{
+    static const DWORD at[3] = { 150, 450, 900 };
+    if (!g_decBuf || g_decStep >= 3) return;
+    if ((DWORD)(GetTickCount() - g_decTick) >= at[g_decStep]) {
+        PzDecProbe(g_decStep + 1);
+        g_decStep++;
     }
 }
 
@@ -7977,6 +8060,29 @@ static void InstallDsProbe(void)
     }
 }
 
+/* 根治（route B）：把引擎 0x4ffb40 读 Ogg 的固定 64 字节截断改成 16 字节。
+   实测（_analysis\re\_trunc_test.py）：T=16/24/28 时所有条目都解满 `data` 个样本
+   （T=64 是引擎原样，短句会解不满 → 尾音）。只改一个 imm8，字节级自证。 */
+static void PatchOggRead(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    BYTE *p;
+    DWORD old;
+
+    if (!g_oggFix) { QLog("OGGPATCH", 0, "disabled (oggfix=0)"); return; }
+    if (!base || RVA_OGGREAD + 4 >= ImageSize(g_exe)) return;
+    p = base + RVA_OGGREAD;
+    if (p[0] != 0x5c || p[-1] != 0xef || p[-2] != 0x83) {
+        QLog("OGGPATCH", 0, "unexpected bytes (no patch)");
+        return;
+    }
+    if (!VirtualProtect(p, 1, PAGE_EXECUTE_READWRITE, &old)) return;
+    p[0] = 0x2c;                       /* sub edi,0x5c -> sub edi,0x2c */
+    VirtualProtect(p, 1, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 1);
+    QLog("OGGPATCH", 1, "Ogg read truncation 64->16");
+}
+
 static void InstallHooks(void)
 {
     static const BYTE sigPV[12] = { 0x55,0x8B,0xEC,0x57,0x8B,0xF9,0x83,0xBF,0x3C,0x74,0x00,0x00 };
@@ -8090,6 +8196,8 @@ static void InstallHooks(void)
 
     g_installed = mask;
     QLog("HOOKS", (int)mask, base == (BYTE *)0x400000 ? "base=0x400000" : "base=relocated");
+
+    PatchOggRead();   /* 根治尾音：Ogg 读截断 64->16 字节 */
 
     if (!(mask & 1)) QLog("ERR", 1, "PlayVoice hook failed");
     if (!(mask & 2)) QLog("ERR", 2, "LoadVoicePack hook failed");

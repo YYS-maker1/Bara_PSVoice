@@ -1,0 +1,17 @@
+runtime: 履历/匹配/等待时长的这一轮修复（含交接待办）
+
+引擎侧（_jp/jpvoice.c）：
+- RecFindFull：候选先收 prefer/hint 章，上限 32→96，修掉短句「え？」「…………」认不出来、履历无 ♪
+- AutoLine：追忆对象存活期间（g_blObj + g_blAliveTick）直接静音返回，修掉滚动追忆会放音
+- ♪ 写入：BlIdWrite 返回成败，失败不入去重表；去重表跟随 g_blObj，同页同行只写一次
+- RECNEXT：正文「本章游标+1 且文本全等」定点，履历「页内上一行」，修掉同文本行串到长语音
+- autowait：dur = PzDurMs(entry) + 950，worker 每 40ms 改写引擎两个倒计时（+0x1067C/+0x10810）
+- 诊断：SHORTK/SHORTDBG/NATIVE-PLAY/AUTOWAIT/BLID-W/PZZERO 等日志
+
+工具（_analysis/mkpzvpk.py）：
+- data 长度取 min(真实时长, granule)，补静音方案默认关闭（补静音会让 engine 缓冲越界 → 卡死）
+- verify 增加 data/流长度比对
+
+文档：
+- _analysis/交接_履历尾音与音符_待办.md：已修清单、踩过的坑（vpk 不能补静音）、
+  剩下两件事（连点 ♪ 的尾音残留、整页缺 ♪）与下一轮第一步的诊断方案

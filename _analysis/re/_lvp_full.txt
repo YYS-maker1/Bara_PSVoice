@@ -1,0 +1,31 @@
+﻿004FF880  push     ebp
+004FF881  mov      ebp, esp
+004FF883  and      esp, 0xfffffff8
+004FF886  sub      esp, 0x23c
+004FF88C  mov      eax, dword ptr [0x5a4004]
+004FF891  xor      eax, esp
+004FF893  mov      dword ptr [esp + 0x238], eax
+004FF89A  push     ebx
+004FF89B  mov      eax, ecx
+004FF89D  push     esi
+004FF89E  push     edi
+004FF89F  mov      edi, dword ptr [ebp + 8]
+004FF8A2  mov      dword ptr [esp + 0x10], eax
+004FF8A6  add      eax, 0xb0
+004FF8AB  push     eax
+004FF8AC  push     edi
+004FF8AD  mov      dword ptr [esp + 0x28], edi
+004FF8B1  call     0x533a98
+004FF8B6  add      esp, 8
+004FF8B9  test     eax, eax
+004FF8BB  jne      0x4ff8d9
+004FF8BD  mov      eax, 1
+004FF8C2  pop      edi
+004FF8C3  pop      esi
+004FF8C4  pop      ebx
+004FF8C5  mov      ecx, dword ptr [esp + 0x238]
+004FF8CC  xor      ecx, esp
+004FF8CE  call     0x52b962
+004FF8D3  mov      esp, ebp
+004FF8D5  pop      ebp
+004FF8D6  ret      4
