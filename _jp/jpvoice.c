@@ -2792,13 +2792,17 @@ static void ApplySelfGain(short *pcm, int n)
     }
 }
 
-static int PlayPakEntry(int entry)
+/* outSamples: 解出来的**真实样本数**（自播时拿它算"这一句要等多久"，
+   见 SelfWaitBump）。传 NULL 就不要。 */
+static int PlayPakEntry(int entry, int *outSamples)
 {
     const BYTE *src;
     DWORD len;
     short *pcm;
     int n, i;
     WAVEFORMATEX wfx;
+
+    if (outSamples) *outSamples = 0;
 
     i = PakFind(entry);
     if (i < 0) { QLog("PAK-MISS", entry, ""); return 0; }
@@ -2811,6 +2815,7 @@ static int PlayPakEntry(int entry)
 
     ApplySelfGain(pcm, n);      /* 音量 / 静音 / 人物个别音量 */
     PakWaveFormat(&wfx);
+    if (outSamples) *outSamples = n;
     return PlayPcm((BYTE *)pcm, (DWORD)n * 2, &wfx, 1, "pak");
 }
 
@@ -4116,6 +4121,34 @@ static int AutoWaitBump(void *cg, int dur)
     return old;
 }
 
+/* 自播（native=0）也要让「自動字幕送り」等这一条。
+   和 NativePlay 里那段（§4184 那几行）完全一样的套路，唯一的区别是 dur 的来源：
+     · 原生通道只能读 pz.vpk 的 WAV 头 data（"引擎实际会解出来的长度"），
+       比真实声音短一截（~170ms/条），所以要多留余量；
+     · 自播的 PCM 是我们自己解的，n / g_pakRate 就是这条真正要播多久，
+       一个样本不差 —— 不会出现"刚出声就翻页"，也不会多等 7 秒。
+   余量只留固定的 950ms（念完之后再停一下），和原生通道同一个口径。 */
+static void SelfWaitBump(int samples)
+{
+    void *obj;
+    int dur, old;
+
+    if (!g_autoWait || samples <= 0 || g_pakRate <= 0) return;
+    dur = (int)(((__int64)samples * 1000) / (__int64)g_pakRate);
+    if (dur <= 0) return;
+    dur += 950;
+    obj = GameObj();                 /* 拿不到也照样写 g_waitUntil：worker 每 40ms 会用 */
+    old = AutoWaitBump(obj, dur);
+    {
+        char b[96];
+        InterlockedExchange(&g_waitDur, (LONG)dur);
+        InterlockedExchange(&g_waitUntil, (LONG)GetTickCount() + (LONG)dur);
+        wsprintfA(b, "dur=%d old=%d n=%d rate=%d", dur, old, samples, g_pakRate);
+        QLog("SELFWAIT", 0, b);
+        InterlockedExchange(&g_voiceTick, (LONG)GetTickCount());
+    }
+}
+
 static int NativePlay(int entry)
 {
     void *obj;
@@ -4994,7 +5027,13 @@ static void PumpPlay(void)
         SafeCopy(g_pzOrigId, id, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
         if (g_native) StopPrevVoice();
         if (g_native && NativePlay((int)entry)) return;
-        if (!PlayPakEntry((int)entry)) QLog("AV-NOFILE", (int)entry, id);
+        /* 自播：PakPlay 解出完整 PCM 自己 waveOut 播；拿回来的样本数交给
+           AutoWaitBump 顶住自动翻页（dur 用真实长度，不用 WAV 头的 data） */
+        {
+            int samples = 0;
+            if (!PlayPakEntry((int)entry, &samples)) QLog("AV-NOFILE", (int)entry, id);
+            else SelfWaitBump(samples);
+        }
     } else if (!PlayFile(path)) {
         QLog("AV-NOFILE", 0, id);
     }

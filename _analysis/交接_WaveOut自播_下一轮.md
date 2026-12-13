@@ -2,6 +2,13 @@
 
 > 分支 `waveout`（从 `chara-volume` 的 `0e4d48a` 拉出）｜2026-12-13
 > 这份是**给下一轮开工用的作战计划**，代码一行没改；末尾有「下一轮开场白」，直接复制。
+>
+> ## ✅ 2026-12-13 晚：**P0 和 P1 都做完了**
+> 新包 10,080 条已装（`voices48.pak`，SHA256 `FBAE0B79…FF3F6`），`native=0` 自播已跑通，
+> 自动模式会按真实样本数等语音（66 行里 64 行放满，2 个异常都是引擎/匹配的老问题）。
+> 细节、验收数据、回退方法 ⇒ **`_analysis\交接_WaveOut自播_P0P1结果.md`**。
+> 下面 §1 末尾那条「两个 pak 已经很旧」的警告**只对旧包成立，现在的 `voices48.pak` 是新的**；
+> 剩下的活是 P2（音量现算）和 P3（履历 ♪ 拦 `JV_OnPlayVoice`）。
 
 ---
 
@@ -52,13 +59,16 @@
 | `StopOnAdvance()` / `g_vstop` | ~3840 | 「音声を続ける」开关 |
 | `AutoWaitBump()` | 4095 | 把引擎的「自動字幕送り」计时器顶住（**目前只在 NativePlay 里调**，4184） |
 | `PumpPlay()` | 4981 | worker：`native=1` → 引擎播；否则 `PlayPakEntry` / `PlayFile` |
-| `g_pakPath` / `voices.pak` | 仓库根 | 24kHz IMA 包 **384 MB / 9,455 条**（`voices48.pak` 806 MB / 9,292 条，48kHz 版） |
+| `g_pakPath` / `voices.pak` | 仓库根 | 24kHz IMA 包 **384 MB / 9,455 条**（`voices48.pak` 是 48kHz 版，**2026-12-13 重打为 10,080 条 / 857 MB**） |
 | `blplay=1` | ini | 老方案：**我们自己画 ♪、自己处理点击**（`g_blBtn`） |
 
-> ⚠ **这两个 pak 已经很旧了**：`needed_entries()` 现在需要 10,078 条，
-> 而 `voices48.pak` 只有 9,292 条 —— 序章那 99 条语音里**只装了 7 条**（`voices.pak` 是 11 条）。
-> 所以切自播的**第一步是重打 pak**（`_analysis\mkpak_from_pz.py` / 见 §4 的 P0），
-> 不是改个 ini 就能跑。
+> ✅ **2026-12-13 已重打**：`voices48.pak` 现在是 10,080 条（`needed_entries()` 10,078 全覆盖，
+> 序章 99 条全在，逐样本与 `pz.vpk` 完整解码对得上）。验收工具 `_analysis\verify_selfpak.py`。
+> 下面这段警告保留当历史：~~旧 `voices48.pak` 只有 9,292 条、序章 99 条里只装了 7 条。~~
+
+> ⚠ **这两个 pak 已经很旧了**（历史）：`needed_entries()` 现在需要 10,078 条，
+> 而旧 `voices48.pak` 只有 9,292 条 —— 序章那 99 条语音里**只装了 7 条**（`voices.pak` 是 11 条）。
+> **2026-12-13 已按 10,078 条重打并通过验收**，见文首的完成说明。
 
 也就是说：**把 `native` 改成 0，正文就已经是自播了**（v1.1.x 一直是这么发的）。
 这一轮要做的不是"从零写播放器"，而是把自播这条路**补齐到能替代原生通道**。
@@ -141,8 +151,8 @@
 
 | 阶段 | 做什么 | 验收 |
 |---|---|---|
-| **P0 重打 pak** | 用现在的 `needed_entries()`（10,078 条）重打 48kHz 自播包：`_analysis\mkpak_from_pz.py` 或 `encode_all.py` 那套（`_tmp_pc\ps2\*.bin` → `stitch`）。旧 `voices48.pak` 只有 9,292 条、序章 99 条里只 7 条 | 新 pak 条数 ≥ 10,078、序章 99 条全在、SHA256 记进发布目录 |
-| **P1 打通** | `native=0` + `pak=` 新包，`PumpPlay` 自播分支加 `AutoWaitBump`（dur 用真实样本数）；跑一遍 chap105 存档 | 每句完整、无截断、无残留；自动模式会等；日志出现 `SELFPVOL` |
+| **P0 重打 pak** ✅ | 用现在的 `needed_entries()`（10,078 条）重打 48kHz 自播包：`_analysis\mkpak_from_pz.py` 或 `encode_all.py` 那套（`_tmp_pc\ps2\*.bin` → `stitch`）。旧 `voices48.pak` 只有 9,292 条、序章 99 条里只 7 条 | ✅ 新 pak 10,080 条、序章 99 条全在、逐样本对拍通过、SHA256 `FBAE0B79…FF3F6` |
+| **P1 打通** ✅ | `native=0` + `pak=` 新包，`PumpPlay` 自播分支加 `AutoWaitBump`（dur 用真实样本数）；跑一遍 chap105 存档 | ✅ 77 句全出声、无 `PAK-MISS`/`AV-NOFILE`/`WAV-OPENFAIL`；自动模式 66 行里 64 行放满且停留≈dur；日志有 `SELFPVOL`+`WAVPLAY`+`SELFWAIT` |
 | **P2 音量** | 确认 `DesiredPzVol` 在自播里跟着滑条/静音/人物別音量实时变（拖滑条再说话） | 拖滑条下一句立刻变；路人跟总音量 |
 | **P3 履历 ♪** | 方案 B：`JV_OnPlayVoice` 拦 `pz*` → 自播（先在副本上确认返回值语义）；不行退方案 A（`blplay=1`） | 履历里点 ♪ 有声、连续点不叠、滚动不重播 |
 | **P4 收尾** | 删掉不再需要的兜底（`PzStaleCut`/`pz_trim_tail` 只在 `native=1` 时保留）；文档/发版 | 发 v1.4.0 |
