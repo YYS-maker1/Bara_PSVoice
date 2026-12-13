@@ -9,6 +9,8 @@
 > 细节、验收数据、回退方法 ⇒ **`_analysis\交接_WaveOut自播_P0P1结果.md`**。
 > 下面 §1 末尾那条「两个 pak 已经很旧」的警告**只对旧包成立，现在的 `voices48.pak` 是新的**；
 > 剩下的活是 P2（音量现算）和 P3（履历 ♪ 拦 `JV_OnPlayVoice`）。
+> **2026-12-13 晚 21:2x：P3 也做完了**（方案 B，`JV_OnPlayVoice` 里拦 `pz*` 自播，
+> UI 一行没改）⇒ `_analysis\交接_WaveOut自播_P3履历回放.md`。**只剩 P2（音量）和 P4（收尾）**。
 
 ---
 
@@ -154,7 +156,7 @@
 | **P0 重打 pak** ✅ | 用现在的 `needed_entries()`（10,078 条）重打 48kHz 自播包：`_analysis\mkpak_from_pz.py` 或 `encode_all.py` 那套（`_tmp_pc\ps2\*.bin` → `stitch`）。旧 `voices48.pak` 只有 9,292 条、序章 99 条里只 7 条 | ✅ 新 pak 10,080 条、序章 99 条全在、逐样本对拍通过、SHA256 `FBAE0B79…FF3F6` |
 | **P1 打通** ✅ | `native=0` + `pak=` 新包，`PumpPlay` 自播分支加 `AutoWaitBump`（dur 用真实样本数）；跑一遍 chap105 存档 | ✅ 77 句全出声、无 `PAK-MISS`/`AV-NOFILE`/`WAV-OPENFAIL`；自动模式 66 行里 64 行放满且停留≈dur；日志有 `SELFPVOL`+`WAVPLAY`+`SELFWAIT` |
 | **P2 音量** | 确认 `DesiredPzVol` 在自播里跟着滑条/静音/人物別音量实时变（拖滑条再说话） | 拖滑条下一句立刻变；路人跟总音量 |
-| **P3 履历 ♪** | 方案 B：`JV_OnPlayVoice` 拦 `pz*` → 自播（先在副本上确认返回值语义）；不行退方案 A（`blplay=1`） | 履历里点 ♪ 有声、连续点不叠、滚动不重播 |
+| **P3 履历 ♪** ✅ | 方案 B：`JV_OnPlayVoice` 拦 `pz*` → 自播（先在副本上确认返回值语义）；不行退方案 A（`blplay=1`） | ✅ 点 ♪ 有声（`PV-SELF`+`WAVPLAY`，引擎的 `LOAD` 完全不出现）、连点不叠、滚动不重播、退出后正文照播。见 `_analysis\交接_WaveOut自播_P3履历回放.md` |
 | **P4 收尾** | 删掉不再需要的兜底（`PzStaleCut`/`pz_trim_tail` 只在 `native=1` 时保留）；文档/发版 | 发 v1.4.0 |
 
 **回退**：`JPVoice.ini` 里 `native=1` + `voicedir=` 就回到现在的原生通道，包（`pz.vpk`）继续留在

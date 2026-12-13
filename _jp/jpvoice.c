@@ -126,6 +126,10 @@ static int  g_hot4 = VK_F6;                 /* dump sound-config object */
 static int  g_verbose = 0;   /* 默认关：发布版不写日志；排错时 ini 里设 1 */
 static int  g_subst = 0;
 static int  g_native = 0;    /* 1 = 让引擎自己播 cdvaw\pz.vpk（原生通道） */
+/* pvself=1（默认）：引擎侧要求播 pz*（现在唯一的来源是**履历里点 ♪**）时，
+   不再进引擎的 PlayVoice，改成我们自己 waveOut 播（方案 B，见 JV_OnPlayVoice）。
+   native=1 时这个开关不起作用（那条路本来就该让引擎播）。 */
+static int  g_pvSelf = 1;
 static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice(CallPV) 0=自己播 */
 static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
 static int  g_btraceN = 0;
@@ -543,6 +547,10 @@ int __cdecl JV_OnLoadPack(void *mgr, const char *id);
 int __cdecl JV_OnPlayChannel(void *obj, int ch);
 static void StopWave(void);
 static void StopPrevVoice(void);
+/* 定义在下面（2797）：拦 pz* 的时候要用，先声明 */
+static int PlayPakEntry(int entry, int *outSamples);
+/* tentative 定义：真定义在 pak 那一节（约 2700 行），这里只是让 2359 那段的日志能引用 */
+static int g_pakRate;
 /* PlayVoice 钩子里记下的"调用者返回地址"：用来找**谁**要放这条 id（履历 ♪ 的逆向） */
 static DWORD g_pvRet;
 
@@ -2356,6 +2364,25 @@ static int NextSeq(char *out)
 /* handlers                                                            */
 /* ------------------------------------------------------------------ */
 
+/* "pz%06d" -> 条目号。引擎那边（NativePlay）就是用这个格式把条目号变 id 的，
+   反过来解析它就能拿回 pak 的键。只认 pz + 纯数字。 */
+static int PzEntryOfId(const char *id, int *out)
+{
+    const char *p;
+    int v = 0, n = 0;
+
+    if (!id) return 0;
+    if ((id[0] != 'p' && id[0] != 'P') || (id[1] != 'z' && id[1] != 'Z')) return 0;
+    for (p = id + 2; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        if (++n > 9) return 0;
+        v = v * 10 + (*p - '0');
+    }
+    if (n == 0 || v <= 0) return 0;
+    *out = v;
+    return 1;
+}
+
 int __cdecl JV_OnPlayVoice(void *self, const char *id)
 {
     char copy[32], repl[ID_MAX];
@@ -2388,6 +2415,36 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
 
         QLog("PV-BLCLICK", 0, copy);
         g_watchTick = (LONG)GetTickCount();
+    }
+    /* 方案 B：pz* 的播放请求（现阶段唯一的来源就是**履历里点 ♪**）不再交给引擎，
+       改成我们自己 waveOut 播 —— UI 一行不改：引擎照旧画 ♪、照旧接点击，我们只把
+       "真的去播"这一步换掉。
+       为什么可以"不调原函数直接 return"：那个调用点
+         00498E23  push edx            ; id 槽指针
+         00498E24  mov  eax,[ecx]
+         00498E26  call dword ptr [eax+0x104h]   ; PlayVoice
+         00498E2C  pop  edi                       ; ★ 返回值根本没人用
+       所以 eax 返回什么都行（这里就返回 1 = 已处理）。
+       音量/静音/人物別音量走 ApplySelfGain（和正文自播同一套），换句先 StopWave，
+       连点不会叠音。 */
+    if (!g_native && g_pvSelf) {
+        int pvEntry = 0;
+        if (PzEntryOfId(copy, &pvEntry)) {
+            int samples = 0;
+            StopPrevVoice();
+            StopWave();                 /* 先停上一条（正文自播 / 上一次点 ♪） */
+            SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
+            if (PlayPakEntry(pvEntry, &samples)) {
+                char b[96];
+                wsprintfA(b, "n=%d rate=%d", samples, g_pakRate);
+                QLog("PV-SELF", pvEntry, b);
+                g_watchTick = (LONG)GetTickCount();
+                InterlockedExchange(&g_voiceTick, (LONG)GetTickCount());
+                return 1;               /* 已处理：不把请求转给引擎 */
+            }
+            /* 包里没有这一条（理论上不会）：退回引擎播，总比没声好 */
+            QLog("PV-SELF-FALL", pvEntry, copy);
+        }
     }
     return CallPV(self, id);
 }
@@ -6437,6 +6494,9 @@ static void ReadConfig(void)
     /* 履历的 voice id 表：把 pzNNNNNN 写成引擎认的 id（原生 ♪ / 原生播放） */
     else if (TrimCmp(key, "blid"))       g_blId = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "cfgwatch"))   g_cfgWatch = (int)strtol(val, NULL, 0);
+    /* pvself=1（默认）：引擎侧要求播 pz*（履历里点 ♪）时改成我们自己 waveOut 播；
+       native=1 时不用管它 */
+    else if (TrimCmp(key, "pvself"))     g_pvSelf = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vstop"))      g_vstop = (int)strtol(val, NULL, 0);
     /* chseed=1：用"静默预热"去测角色音量分量（默认 0，见 g_chSeed 注释） */
     else if (TrimCmp(key, "chseed"))     g_chSeed = (int)strtol(val, NULL, 0);
