@@ -20,7 +20,7 @@
 | 角色音色表 | `JPVoice.chara` | 212.6 KB（11,715 条） | `A6131CF9…23C58D5` |
 | 启动器 | `StartJP.exe` | 122880 B | `477D361D…05AED68` |
 | 转区/文本注入 | `JPShim.dll` | 98304 B | `869C710C…261754F` |
-| 原生语音包 | `cdvaw\pz.vpk` + `pz.vtb` | 673.1 MB（10,080 条） | `D35E537C…E06A93A` |
+| 原生语音包 | `cdvaw\pz.vpk` + `pz.vtb` | 673.1 MB（10,080 条） | `57EA1D5D…47E9CAC` |
 
 完整哈希见 `JPVoice.sha256`。
 
