@@ -52,8 +52,13 @@
 | `StopOnAdvance()` / `g_vstop` | ~3840 | 「音声を続ける」开关 |
 | `AutoWaitBump()` | 4095 | 把引擎的「自動字幕送り」计时器顶住（**目前只在 NativePlay 里调**，4184） |
 | `PumpPlay()` | 4981 | worker：`native=1` → 引擎播；否则 `PlayPakEntry` / `PlayFile` |
-| `g_pakPath` / `voices.pak` | 仓库根 | 24kHz IMA 包 **384 MB**（`voices48.pak` 806 MB 是 48kHz 版） |
+| `g_pakPath` / `voices.pak` | 仓库根 | 24kHz IMA 包 **384 MB / 9,455 条**（`voices48.pak` 806 MB / 9,292 条，48kHz 版） |
 | `blplay=1` | ini | 老方案：**我们自己画 ♪、自己处理点击**（`g_blBtn`） |
+
+> ⚠ **这两个 pak 已经很旧了**：`needed_entries()` 现在需要 10,078 条，
+> 而 `voices48.pak` 只有 9,292 条 —— 序章那 99 条语音里**只装了 7 条**（`voices.pak` 是 11 条）。
+> 所以切自播的**第一步是重打 pak**（`_analysis\mkpak_from_pz.py` / 见 §4 的 P0），
+> 不是改个 ini 就能跑。
 
 也就是说：**把 `native` 改成 0，正文就已经是自播了**（v1.1.x 一直是这么发的）。
 这一轮要做的不是"从零写播放器"，而是把自播这条路**补齐到能替代原生通道**。
@@ -136,10 +141,10 @@
 
 | 阶段 | 做什么 | 验收 |
 |---|---|---|
-| **P0 打通** | `native=0` + `pak=voices48.pak`，`PumpPlay` 自播分支加 `AutoWaitBump`（dur 用真实样本数）；跑一遍 chap105 存档 | 每句完整、无截断、无残留；自动模式会等；日志出现 `SELFPVOL` |
-| **P1 音量** | 确认 `DesiredPzVol` 在自播里跟着滑条/静音/人物別音量实时变（拖滑条再说话） | 拖滑条下一句立刻变；路人跟总音量 |
-| **P2 履历 ♪** | 方案 B：`JV_OnPlayVoice` 拦 `pz*` → 自播（先在副本上确认返回值语义）；不行退方案 A（`blplay=1`） | 履历里点 ♪ 有声、连续点不叠、滚动不重播 |
-| **P3 包格式** | 决定发布用 `voices.pak`(24k/384MB) 还是 `voices48.pak`(48k/806MB)；必要时重打 | 体积/音质二选一，SHA256 进发布目录 |
+| **P0 重打 pak** | 用现在的 `needed_entries()`（10,078 条）重打 48kHz 自播包：`_analysis\mkpak_from_pz.py` 或 `encode_all.py` 那套（`_tmp_pc\ps2\*.bin` → `stitch`）。旧 `voices48.pak` 只有 9,292 条、序章 99 条里只 7 条 | 新 pak 条数 ≥ 10,078、序章 99 条全在、SHA256 记进发布目录 |
+| **P1 打通** | `native=0` + `pak=` 新包，`PumpPlay` 自播分支加 `AutoWaitBump`（dur 用真实样本数）；跑一遍 chap105 存档 | 每句完整、无截断、无残留；自动模式会等；日志出现 `SELFPVOL` |
+| **P2 音量** | 确认 `DesiredPzVol` 在自播里跟着滑条/静音/人物別音量实时变（拖滑条再说话） | 拖滑条下一句立刻变；路人跟总音量 |
+| **P3 履历 ♪** | 方案 B：`JV_OnPlayVoice` 拦 `pz*` → 自播（先在副本上确认返回值语义）；不行退方案 A（`blplay=1`） | 履历里点 ♪ 有声、连续点不叠、滚动不重播 |
 | **P4 收尾** | 删掉不再需要的兜底（`PzStaleCut`/`pz_trim_tail` 只在 `native=1` 时保留）；文档/发版 | 发 v1.4.0 |
 
 **回退**：`JPVoice.ini` 里 `native=1` + `voicedir=` 就回到现在的原生通道，包（`pz.vpk`）继续留在
@@ -181,11 +186,14 @@
   _analysis\自动开游戏读档_操作手册.md      （怎么自动开游戏、读 sav 里的存档、推进/开追忆/点 ♪）
 
 P0 要做的：
-  1. JPVoice.ini 改 native=0；pak 指到 voices48.pak（先用 48k 验音质）；voicedir 留空
-  2. PumpPlay() 的自播分支补 AutoWaitBump（时长用自播样本数，照抄 NativePlay 4184-4193）
-  3. 编 DLL（_jp\build.cmd）→ 拷到游戏目录 → 用操作手册里的流程读 chap105 存档推进
-  4. 验收：每句完整、无截断/残留、自动模式会等语音；日志有 SELFPVOL、没有 AV-NOFILE/PAK-MISS
+  1. 先重打自播包：needed_entries() 现在要 10,078 条，旧 voices48.pak 只有 9,292 条
+     （序章 99 条里只装了 7 条）。用 _analysis\mkpak_from_pz.py（或 encode_all.py 那套）
+     把 _tmp_pc\ps2\*.bin 重新 stitch 成 48kHz 的 pak，确认条数 ≥ 10,078
+  2. JPVoice.ini 改 native=0；pak 指到新包；voicedir 留空
+  3. PumpPlay() 的自播分支补 AutoWaitBump（时长用自播样本数，照抄 NativePlay 4184-4193）
+  4. 编 DLL（_jp\build.cmd）→ 拷到游戏目录 → 用操作手册里的流程读 chap105 存档推进
+  5. 验收：每句完整、无截断/残留、自动模式会等语音；日志有 SELFPVOL、没有 AV-NOFILE/PAK-MISS
 
-P0+P1 过了再谈 P2（履历 ♪ 拦截 JV_OnPlayVoice）。
+P1 过了再谈 P3（履历 ♪ 拦截 JV_OnPlayVoice）。
 改之前先备份 JPVoice.dll / JPVoice.ini；不要动 cdvaw\pz.vpk（原生通道回退要用）。
 ```
