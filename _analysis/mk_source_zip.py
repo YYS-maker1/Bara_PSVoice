@@ -43,6 +43,20 @@ def main():
     with zipfile.ZipFile(dst, "w", allowZip64=True) as z:
         add(z, os.path.join(ROOT, "发布", "源码说明.md"), "源码说明.md")
         n += 1
+        # README / VERSION 也放进来（2026-12-13 起）：源码包自己就能说明是哪一版
+        for extra in ("README.md", "VERSION.md"):
+            p = os.path.join(ROOT, extra)
+            if os.path.isfile(p):
+                add(z, p, extra)
+                n += 1
+        # 各版发版说明（gitee release 正文）也一起带上，方便对照
+        notes = os.path.join(ROOT, "发布", "notes")
+        if os.path.isdir(notes):
+            for f in sorted(os.listdir(notes)):
+                p = os.path.join(notes, f)
+                if os.path.isfile(p) and f.endswith(".release.md"):
+                    add(z, p, "docs/" + f)
+                    n += 1
         for f in sorted(os.listdir(os.path.join(ROOT, "_jp"))):
             p = os.path.join(ROOT, "_jp", f)
             if not os.path.isfile(p) or not f.lower().endswith(JP_EXT):

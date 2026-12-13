@@ -257,7 +257,9 @@ def render_version(st, notes, args, prev):
 - 用 `StartJP.exe` 启动（负责转区与非官方 DLL 注入）。
 - `JPVoice.ini` 里 **`hooks=1`、`native=1` 必须保留**；
   记录号通道由 **`recplay=1`** 控制（默认开，改成 0 就退回纯文本匹配）；
-  履历（追憶）界面回放由 **`blplay=1`** 控制（默认开，改成 0 就退回\"履历里没有声音\"）。
+  履历（追憶）界面里的 ♪ 由 **`blid=1`** 控制（默认开：把语音 ID 写进引擎自己的表，
+  引擎自己画 ♪、自己接点击、自己播，音量与登场人物別音声都跟游戏设置走）；
+  另一个 **`blplay=1`** 是更早"我们自己画 ♪"的老办法，现在不用（保持 0）。
 
 ## 5. 已知限制
 
@@ -497,7 +499,11 @@ def ini_scan(p):
 
 
 def ini_warnings(p):
-    """发布档该长什么样：native=1、voicedir 空、verbose=0、recprobe=0、blplay=1"""
+    """发布档该长什么样：native=1、voicedir 空、verbose=0、recprobe=0、blid=1、blplay=0
+
+    2026-12-11 起履历 ♪ 改成"把语音 ID 写进引擎自己的表"（blid=1），引擎自己画 ♪、
+    自己播；老的"我们自己画 ♪"（blplay）已经退回 0。所以这里查的是 blid=1 / blplay=0。
+    """
     kv = ini_scan(p)
     if not kv:
         return ["%s 读不到（发布前请确认 it is 发布档 ini）" % p]
@@ -510,10 +516,10 @@ def ini_warnings(p):
         w.append("verbose=%s（发布档应为 0，否则会写日志）" % kv["verbose"])
     if kv.get("recprobe", "0") != "0":
         w.append("recprobe=%s（发布档应为 0）" % kv["recprobe"])
-    if "blplay" not in kv:
-        w.append("没有 blplay=（默认按 1 生效，但建议显式写 blplay=1）")
-    elif kv["blplay"] != "1":
-        w.append("blplay=%s（履历回放会关掉；确定要这样发吗）" % kv["blplay"])
+    if kv.get("blid", "0") != "1":
+        w.append("blid=%s（发布档应为 1，否则履历里没有 ♪ / 点了不播）" % kv.get("blid", "(缺)"))
+    if kv.get("blplay", "0") != "0":
+        w.append("blplay=%s（老办法「我们自己画 ♪」现在已经不用，应为 0）" % kv["blplay"])
     return w
 
 
