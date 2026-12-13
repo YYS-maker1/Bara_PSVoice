@@ -342,6 +342,8 @@ static HWAVEOUT g_hwo;
 static WAVEHDR  g_hdr;
 static BOOL     g_hdrPrep;
 static BYTE    *g_pcmBuf;                    /* buffer we own, or NULL */
+static DWORD    g_playTick;                  /* 本块 waveOut 开播时刻（WAVSTOP 用） */
+static DWORD    g_playLen;                   /* 本块字节数（0 = 还没播过） */
 static char     g_dllDir[MAX_PATH];
 
 static char g_q[QCAP][QLEN];
@@ -2553,6 +2555,17 @@ static void StopWave(void)
 {
     if (g_hwo) {
         int i;
+        /* 「音声を続ける」验证用：StopWave 是"我们自己主动掐断"的唯一出口，
+           把已经播了多久记下来 —— 于是"到底停没停"就有客观数据了（WAVSTOP）。
+           played 接近 len 时应有的时长 = 播完了；明显短 = 被掐断。 */
+        if (g_playLen) {
+            char b[96];
+            wsprintfA(b, "played=%ums done=%d len=%ub rate=%d",
+                      (unsigned)(GetTickCount() - (DWORD)g_playTick),
+                      (g_hdr.dwFlags & WHDR_DONE) ? 1 : 0,
+                      (unsigned)g_playLen, g_pakRate);
+            QLog("WAVSTOP", 0, b);
+        }
         waveOutReset(g_hwo);
         if (g_hdrPrep) {
             /* unprepare only once the driver is really done with the header:
@@ -2603,6 +2616,8 @@ static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
         return 0;
     }
     g_hdrPrep = TRUE;
+    g_playTick = GetTickCount();
+    g_playLen = len;
     {
         char b[96];
         wsprintfA(b, "%s %luhz %uch %lub", tag,
@@ -3151,7 +3166,15 @@ static int  g_recProbe = 0;
 static int  g_vmHook = 0;
 /* 1 = 每 2 秒把声音设置对象打一行出来（找字段用；平时关） */
 static int  g_cfgWatch = 0;
-/* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停 */
+/* -1 = 跟随游戏里的「音声を続ける」，0 = 永不自动停，1 = 总是每句停。
+   ⚠ 2026-12-13 实测结论（别再重复挖）：界面那个「音声継続」勾选框的值**读不到**——
+     · `snd+0x114` bit0 **不跟**勾选框变（本 build 不是它）；
+     · `CGame[0..0x8000]`、`snd[0..0x2000]` 在勾选框翻转前后**逐字节无变化**；
+     · exe 映像（全局变量）也没有 0↔1 翻转；
+     · `continueVoice` 这个键名只在 exe 里当字符串存在，**代码里没有任何指针引用它**；
+     · 它也不落盘（`config.fxf` / `sysfile3.sav` 都查过）。
+   所以 `vstop=-1`（读 snd+0x114）**不代表界面里的那个勾**，只当实验开关留着；
+   对外用 `vstop=0/1`。详见 `_analysis\交接_音声继续_没找到那个字段.md`。 */
 static int  g_vstop = 0;
 /* 1 = 把没配上的字幕追加到 游戏目录\JPVoice.unmatched.tsv（只增不减，排错用） */
 static int  g_unmatched = 0;
