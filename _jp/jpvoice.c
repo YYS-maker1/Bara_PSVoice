@@ -58,8 +58,34 @@
 #define RVA_LOADPACK   0x0FF880u
 #define RVA_PLAYCHAN   0x030AF0u
 /* Ogg 读取的 64 字节固定截断：0x4ffd30 `sub edi,0x5c` 的 imm8（0x5c=92）。
-   改成 0x2c(44) 后读量 = size-16-44 = Ogg长-16，只截 16 字节（见 g_oggFix）。 */
+   改成 0x1c(28) 后读量 = size-16-28 = Ogg 全长（截断 0，读满整条流）。
+   size = 44(WAV 头) + Ogg 流长，故 size-44 = Ogg 流长（见 g_oggFix）。 */
 #define RVA_OGGREAD    0x0FFD32u
+
+/* 干净根修（route B）：把解码器 0x522d70 的 EOS 判断提前到"解包(pagein)之前"。
+   读满 Ogg 后 EOS 页也会被读进页缓冲 [esi+0x1a0]，但在 pagein(0x525f20)/
+   解包(0x5262e0) 之前就拦下 → EOS 页里的静音 padding 不会被解 → 长句不溢出、
+   短句也解满 data。三个 patch 点：
+   - 0x522da4 `jns +0x0D`(读页成功后跳 pagein) 改成 `jns 0x522d68`；
+   - 0x522d68（函数入口前 8 字节 int3 padding）放 `jmp cave`；
+   - 0x55bf38（15 字节 int3 padding）放 EOS 检查：test [ebx+5],4 / jne 结束 / jmp pagein。
+   注：0x522da4 时刻 ebx 仍是页缓冲指针 [esi+0x1a0]（0x525d80 调用不破坏 ebx）。 */
+#define RVA_DEC_JNS    0x122DA4u
+#define RVA_DEC_STUB   0x122D68u
+#define RVA_DEC_CAVE   0x15BF38u
+#define RVA_DEC_END    0x122FD2u   /* 0x522fd2：EOS 结束处理入口 */
+#define RVA_DEC_PAGEIN 0x122DB3u   /* 0x522db3：pagein(0x525f20) 入口 */
+
+/* route B 补充（2026-12-13 方案 C）：pz 包有 199 条语音 data(=真实时长) <
+   最后一个非 EOS 页 granule（granule 虚增了静音 padding）。已把这 199 条的
+   WAV 头 data 字段改成 granule（离线改 pz.vpk，padding 实测全静音），所以
+   读满 + EOS 提前后解码输出 = granule = data，不再越界，不用设 pcm_total。
+   这里只剩：解码前 memset(dp,0,data)，让原生包（data=EOS granule>last_non）
+   尾部未解出的部分保持静音（否则是复用缓冲里上一条 PCM 的残留 → 尾音）。
+   0x4ffd4d `call 0x522a00` 前插 memset；新 data 在 [ebp-0x60]（fread(8) 读入
+   的 WAV data chunk size，字节）。 */
+#define RVA_ZERO_JMP   0x0FFD4Du   /* 0x4ffd4d：call 0x522a00 → jmp cave */
+#define RVA_ZERO_CAVE  0x00BF74u   /* 0x40bf74：28 字节 int3 padding，清零 cave */
 
 /* per-channel voice id buffer inside the game object */
 #define OFF_CHANID     0x006ED8u
@@ -272,13 +298,15 @@ static int    g_mixDump;            /* ini: mixdump=1 → 整段 dump 混音流 
 static DWORD  g_mixDumpBytes;       /* 已 dump 字节数，别把盘写满 */
 static int    g_pzDump;             /* ini: pzdump=1 → 整段 dump 引擎填给我们的缓冲 */
 static DWORD  g_pzDumpBytes;
-/* ini: oggfix=1（默认）→ 把引擎读 Ogg 的 64 字节固定截断改成 16 字节。
-   根因：0x4ffb40 读 Ogg 流时按 `size-ebx-0x5c` 少读 64 字节（本想跳 EOS 页，
-   但 EOS 页大小可变，短句的 EOS 页 < 64 字节 → 截断切进最后一个非 EOS 页 →
-   解码只解到前几页 → 尾部残留上一条 PCM）。改成 16 字节截断后，短句也解满
-   `data` 个样本。0 = 关（恢复引擎原样，只靠 PzStaleCut 兜底）。
-   **2026-12-13 实测回滚**：T=16 会让长句的 EOS 页几乎读完整 → 引擎解码器把 EOS 页里的
-   静音 padding 也解出来 → 溢出堆 → 长句"只读半句/后半句没声音"。所以默认改成 0。 */
+/* ini: oggfix=1 → 干净根修（route B + 方案 C），三处一起生效：
+   ① 0x4ffd30 读 Ogg 截断 64→0（读满整条流，见 RVA_OGGREAD）；
+   ② 0x522d70 把 EOS 判断提前到解包(pagein)之前（见 RVA_DEC_*）；
+   ③ 0x4ffd4d 解码前 memset 输出缓冲（原生包尾部保持静音，见 RVA_ZERO_*）。
+   前提：pz.vpk 那 199 条 data<granule 已离线改成 data=granule（padding 实测全静音），
+   所以读满 + EOS 提前后解码 = granule = data，不越界、不用设 pcm_total。
+   **默认 0（关）**：实机"读满 + EOS 提前"本身还会在 chap105 rec345/347 附近
+   0xc0000374/0xc0000005 崩溃（根因未定位，见交接 §6.15~§6.17），所以发布版
+   走 0 = 引擎原样 64 截断 + PzStaleCut 兜底（已实机验证短句尾音干净、不误伤、不崩）。 */
 static int    g_oggFix = 0;
 #define MIXDUMP_LIMIT (256u * 1024u * 1024u)
 #define MIX_WATCH_MS  6000          /* 我们开播之后观察多久 */
@@ -6675,24 +6703,25 @@ static int IsPzFmt(BUFREG *r)
    按 10ms 块比较，**同偏移逐样本相等**的连续块就是引擎没刷新的残留 → 清零。
    两条不同台词的 PCM 在同样偏移上逐样本相等是极小概率事件，所以误伤基本不可能；
    为保险起见，只有连续 ≥2 块（20ms）对上都一样才动手。 */
-static short *g_pcmHist[4];       /* 最近几条已播 PCM 的原始内容（诊断/比对残留） */
-static DWORD  g_pcmHistN[4];
+static short *g_pcmHist[16];      /* 最近 16 条已播 PCM 的原始内容（诊断/比对残留） */
+static DWORD  g_pcmHistN[16];
 static int    g_pcmHistI;
 
 static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
 {
-    /* 1ms 块（48 样本 @48k 单声道）逐字节精确比对：残留区是**共享解码缓冲**里
-       上一次"更大"解码留下的旧 PCM，逐字节 == 某条已播缓冲在同偏移上的内容。
-       所以要和最近**几条**（不只上一条）比对 —— 短句的残留往往来自 2~3 句前
-       那条长句（例如「？　それは？」的残留来自「僕のことは…」，而不是中间
-       那条静音的「…………」）。取所有命中里最早的边界（最激进、也最准）。
-       另外：同一条连点两次时整块都逐字节相等（cut_at==0），那是合法重播，
-       绝不能切，所以 cut_at 必须 > 0。 */
-    static const DWORD BLK = 48;
-    static const DWORD RUN_NEED = 20;      /* 连续 20 个 1ms 块（20ms）才动手 */
+    /* 2026-12-13 调强（用户要求："不要截没尾音的句子"）：
+       残留 = 共享解码缓冲**末尾的一段**旧 PCM，逐字节 == 某条已播缓冲在同偏移的内容。
+       上一版"遍历全部命中、取最早边界"会误伤：短句中间的静音段和别的静音句同偏移
+       逐字节相等（都是 0），被当成残留 → 把真实语音也切了（"结束生硬"）。
+       改成**从末尾往前找连续相等**：只有"从缓冲末尾一路往前、连续 ≥20ms 都逐字节
+       等于某条历史"的才当残留（残留本来就是末尾的一段）；中间静音段的偶然相等
+       不在末尾，天然不算。历史 4→16 条，让「…………」这种残留来自更早句的能命中。
+       同一条连点两次时从末尾往前全相等（起点 0），cut_at 必须 > 0 保护。 */
+    static const DWORD BLK = 48;        /* 1ms 块 @48k 单声道 */
+    static const DWORD RUN_NEED = 20;   /* 连续 20ms 才动手 */
     short *s = (short *)p1;
     short *raw;
-    DWORD n, i, cutAt = (DWORD)-1, hits = 0;
+    DWORD n, cutAt = 0, hits = 0;
     int h;
     char b[176];
 
@@ -6704,29 +6733,40 @@ static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
     if (!raw) return;
     memcpy(raw, s, n * 2);
 
-    for (h = 0; h < 4; h++) {
+    for (h = 0; h < 16; h++) {
         short *ref = g_pcmHist[h];
         DWORD refN = g_pcmHistN[h];
-        DWORD ncmp, run = 0, runStart = (DWORD)-1;
-        if (!ref || refN < BLK * 2) continue;
-        ncmp = n < refN ? n : refN;
-        for (i = 0; i + BLK <= ncmp; i += BLK) {
-            if (memcmp(s + i, ref + i, BLK * 2) == 0) {
-                hits++;
-                if (runStart == (DWORD)-1) runStart = i;
+        DWORD run = 0, start;
+        long j;
+        /* 残留来源一定是"比当前句更早、且覆盖了当前句缓冲"的那条（长度 >= n）。
+           历史比当前句短时，同偏移位置它根本没写过 → 跳过，否则会拿"历史前 refN"
+           去和"当前句前 refN"比，把当前句中间静音段误当残留、整句只剩开头。 */
+        if (!ref || refN < n) continue;
+        /* 从末尾往前：找连续相等的块；残留起点 = 第一个不等块的下一块 */
+        j = (long)(n - BLK);
+        while (j >= 0) {
+            if (memcmp(s + j, ref + j, BLK * 2) == 0) {
                 run++;
+                j -= (long)BLK;
             } else {
-                if (run >= RUN_NEED && (cutAt == (DWORD)-1 || runStart < cutAt))
-                    cutAt = runStart;
-                run = 0;
-                runStart = (DWORD)-1;
+                break;
             }
         }
-        if (run >= RUN_NEED && (cutAt == (DWORD)-1 || runStart < cutAt))
-            cutAt = runStart;
+        if (run >= RUN_NEED) {
+            /* 阶段2：在第一个不等块内逐样本精确定位残留起点（granule 不一定 48 对齐）。
+               j = 第一个不等块的起点，[j..j+BLK-1] 里 [granule..j+BLK-1] 才是残留
+               （逐样本 == 历史），[j..granule-1] 是真语音。从块尾往前逐样本找第一个
+               不等，granule = 它 +1。逐样本 == 极小概率，精度到样本，不"生硬/留杂音"。 */
+            long k = j + (long)BLK - 1;
+            if (k < 0) k = 0;
+            while (k >= 0 && s[k] == ref[k]) k--;
+            start = (DWORD)(k + 1);
+            hits += run;
+            if (start > cutAt) cutAt = start;   /* 取最靠末尾（最保守，不切过头） */
+        }
     }
 
-    if (cutAt != (DWORD)-1 && cutAt > 0 && cutAt * 2 < l1) {
+    if (cutAt > 0 && cutAt * 2 < l1) {
         DWORD cut = l1 - cutAt * 2;
         DWORD q, k;
         double acc;
@@ -6754,7 +6794,7 @@ static void PzStaleCut(void *p1, DWORD l1, DWORD bytes)
     if (g_pcmHist[h]) HeapFree(GetProcessHeap(), 0, g_pcmHist[h]);
     g_pcmHist[h] = raw;
     g_pcmHistN[h] = n;
-    g_pcmHistI = (h + 1) & 3;
+    g_pcmHistI = (h + 1) & 15;
 }
 
 static void PzTailOf(void *self, BUFREG *r, int *rmsOut, int *lastOut, const BYTE **endOut,
@@ -8060,9 +8100,9 @@ static void InstallDsProbe(void)
     }
 }
 
-/* 根治（route B）：把引擎 0x4ffb40 读 Ogg 的固定 64 字节截断改成 16 字节。
-   实测（_analysis\re\_trunc_test.py）：T=16/24/28 时所有条目都解满 `data` 个样本
-   （T=64 是引擎原样，短句会解不满 → 尾音）。只改一个 imm8，字节级自证。 */
+/* 根治①（route B）：把引擎 0x4ffb40 读 Ogg 的固定 64 字节截断改成 0（读满整条流）。
+   只改一个 imm8；配合 PatchDecEos 把 EOS 页在 pagein 前拦下，故读满也不会解出
+   EOS 页的 padding。字节级自证：0x4ffd30 `sub edi,0x5c`(83 ef 5c) → `sub edi,0x1c`。 */
 static void PatchOggRead(void)
 {
     BYTE *base = (BYTE *)g_exe;
@@ -8077,10 +8117,111 @@ static void PatchOggRead(void)
         return;
     }
     if (!VirtualProtect(p, 1, PAGE_EXECUTE_READWRITE, &old)) return;
-    p[0] = 0x2c;                       /* sub edi,0x5c -> sub edi,0x2c */
+    p[0] = 0x1c;                       /* sub edi,0x5c -> sub edi,0x1c：截断 64→0 */
     VirtualProtect(p, 1, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, 1);
-    QLog("OGGPATCH", 1, "Ogg read truncation 64->16");
+    QLog("OGGPATCH", 1, "Ogg read truncation 64->0 (EOS gated in decoder)");
+}
+
+/* 根治②（route B）：把 0x522d70 解码器的 EOS 判断从"解完一页之后"(0x522f5d)
+   提前到"读页成功之后、pagein 之前"。这样读满 Ogg 时 EOS 页虽被读进页缓冲，
+   但不会 pagein/解包 → EOS 页的静音 padding 不被解 → 长句不溢出、短句解满。
+   ebx 此刻仍是页缓冲指针 [esi+0x1a0]（0x522d8a lea ebx,[esi+0x1a0] 设置，
+   0x525d80 调用不破坏 ebx）。cave 里：
+     test byte ptr [ebx+5],4   ; 页头 flags bit2 = EOS
+     jne 0x522fd2              ; EOS → 直接结束处理
+     jmp 0x522db3              ; 非 EOS → pagein */
+static void PatchDecEos(void)
+{
+    static const BYTE sigStub[8]  = { 0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC };
+    static const BYTE sigCave[15] = { 0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,
+                                      0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC };
+    BYTE *base = (BYTE *)g_exe;
+    BYTE *jns, *stub, *cave;
+    DWORD old;
+
+    if (!g_oggFix) { QLog("DECEOS", 0, "disabled (oggfix=0)"); return; }
+    if (!base || RVA_DEC_CAVE + 15 >= ImageSize(g_exe)) return;
+
+    jns  = base + RVA_DEC_JNS;
+    stub = base + RVA_DEC_STUB;
+    cave = base + RVA_DEC_CAVE;
+
+    if (jns[0] != 0x79 || jns[1] != 0x0D) { QLog("DECEOS", 0, "jns mismatch (no patch)"); return; }
+    if (!SameBytes(stub, sigStub, 8))      { QLog("DECEOS", 0, "stub mismatch (no patch)"); return; }
+    if (!SameBytes(cave, sigCave, 15))     { QLog("DECEOS", 0, "cave mismatch (no patch)"); return; }
+
+    /* 1) 0x522da4: `jns +0x0D` → `jns 0x522d68`（rel8 = -0x3E = 0xC2） */
+    if (!VirtualProtect(jns, 2, PAGE_EXECUTE_READWRITE, &old)) return;
+    jns[1] = 0xC2;
+    VirtualProtect(jns, 2, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), jns, 2);
+
+    /* 2) 0x522d68: `jmp cave`（5 字节近跳，其余保持 int3） */
+    if (!VirtualProtect(stub, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    stub[0] = 0xE9;
+    *(INT32 *)(stub + 1) = (INT32)(cave - (stub + 5));
+    VirtualProtect(stub, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), stub, 5);
+
+    /* 3) cave: test [ebx+5],4 ; jne 0x522fd2 ; jmp 0x522db3 */
+    if (!VirtualProtect(cave, 15, PAGE_EXECUTE_READWRITE, &old)) return;
+    cave[0] = 0xF6; cave[1] = 0x43; cave[2] = 0x05; cave[3] = 0x04;
+    cave[4] = 0x0F; cave[5] = 0x85;
+    *(INT32 *)(cave + 6) = (INT32)((base + RVA_DEC_END) - (cave + 10));
+    cave[10] = 0xE9;
+    *(INT32 *)(cave + 11) = (INT32)((base + RVA_DEC_PAGEIN) - (cave + 15));
+    VirtualProtect(cave, 15, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), cave, 15);
+
+    QLog("DECEOS", 1, "EOS check moved before pagein");
+}
+
+/* route B 补充（方案 C）：解码前 memset(dp,0,data) 清零。
+   pz.vpk 那 199 条 data<granule 已在离线改成 data=granule（padding 实测静音），
+   所以读满 + EOS 提前后解码 = granule = data，不越界，不用设 pcm_total、不用加大缓冲。
+   这里 memset 只为原生包（data=EOS granule>last_non）尾部未解出的部分保持静音。
+   cave 放 0x40bf74（28 字节 int3），rel32 固定（RVA 相对，不受 ASLR 影响）。 */
+static void PatchDecZero(void)
+{
+    static const BYTE sigJmp[5]  = { 0xE8,0xAE,0x2C,0x02,0x00 }; /* call 0x522a00 */
+    static const BYTE sigCave[25] = { 0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,
+                                      0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,
+                                      0xCC,0xCC,0xCC,0xCC,0xCC,0xCC,0xCC };
+    static const BYTE caveCode[25] = {
+        0x8B,0x45,0xA0,                              /* mov eax,[ebp-0x60] = data_size */
+        0x50,                                        /* push eax */
+        0x6A,0x00,                                   /* push 0 */
+        0x51,                                        /* push ecx = dp */
+        0xE8,0xA0,0x0F,0x12,0x00,                    /* call 0x52cf20 (memset) */
+        0x83,0xC4,0x0C,                              /* add esp,0xc */
+        0xE8,0x78,0x6A,0x11,0x00,                    /* call 0x522a00 (decode) */
+        0xE9,0xC5,0x3D,0x0F,0x00,                    /* jmp 0x4ffd52 */
+    };
+    BYTE *base = (BYTE *)g_exe;
+    BYTE *jmp, *cave;
+    DWORD old;
+
+    if (!g_oggFix) { QLog("DECZERO", 0, "disabled (oggfix=0)"); return; }
+    if (!base || RVA_ZERO_CAVE + 26 >= ImageSize(g_exe)) return;
+    jmp  = base + RVA_ZERO_JMP;
+    cave = base + RVA_ZERO_CAVE;
+
+    if (!SameBytes(jmp, sigJmp, 5))       { QLog("DECZERO", 0, "call mismatch (no patch)"); return; }
+    if (!SameBytes(cave, sigCave, 25))    { QLog("DECZERO", 0, "cave mismatch (no patch)"); return; }
+
+    if (!VirtualProtect(cave, 25, PAGE_EXECUTE_READWRITE, &old)) return;
+    memcpy(cave, caveCode, 25);
+    VirtualProtect(cave, 25, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), cave, 25);
+
+    if (!VirtualProtect(jmp, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    jmp[0] = 0xE9;
+    *(INT32 *)(jmp + 1) = (INT32)(cave - (jmp + 5));
+    VirtualProtect(jmp, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), jmp, 5);
+
+    QLog("DECZERO", 1, "pre-decode memset (data=granule in pz.vpk)");
 }
 
 static void InstallHooks(void)
@@ -8197,7 +8338,9 @@ static void InstallHooks(void)
     g_installed = mask;
     QLog("HOOKS", (int)mask, base == (BYTE *)0x400000 ? "base=0x400000" : "base=relocated");
 
-    PatchOggRead();   /* 根治尾音：Ogg 读截断 64->16 字节 */
+    PatchOggRead();   /* 根治尾音①：Ogg 读截断 64->0（读满） */
+    PatchDecEos();    /* 根治尾音②：EOS 判断提前到 pagein 之前 */
+    PatchDecZero();   /* 根治尾音③：加大缓冲 + 解码前清零（防越界/原生残留） */
 
     if (!(mask & 1)) QLog("ERR", 1, "PlayVoice hook failed");
     if (!(mask & 2)) QLog("ERR", 2, "LoadVoicePack hook failed");
