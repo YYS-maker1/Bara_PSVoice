@@ -983,8 +983,10 @@ def write_tsv(ch, data):
 
 
 def gen(ch, data):
+    # data["title"] 可选：只用来显示（例如序章的 "op" 想显示成 "序章 op"），
+    # 不影响文件名、localStorage 键和导出文件名（那些都用 ch）。
     h = TPL.replace("__DATA__", json.dumps(data, ensure_ascii=False)).replace(
-        "__TITLE__", htmllib.escape(ch))
+        "__TITLE__", htmllib.escape(data.get("title") or ch))
     os.makedirs(OUT, exist_ok=True)
     p = os.path.join(OUT, "%s.html" % ch)
     open(p, "w", encoding="utf-8", newline="\n").write(h)

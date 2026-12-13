@@ -577,6 +577,28 @@ def pref_by_ps_text(ch, rows, tab, pre, skip_states=("native",), max_rounds=8):
     return added, rounds
 
 
+# ---------------------------------------------------------------- 序章（op）
+_OP_PS = None
+
+
+def op_ps_rows():
+    """序章 op.vmc.bin 的 PS 记录 [(rec, 语音ID, 正文)]。
+
+    为什么要单独解：`vmc_pairs.py` 生成 vmc_pairs.tsv 时只收"文件名前 4 位是数字"的
+    vmc（`f[:4].isdigit()`），所以 op / ed / date 这些剧本一直不在表里 —— quiz6 也就
+    少了序章那一页。op.vmc 本身能完整解析（全长解析=True，1075 条记录 / 315 条带语音
+    ID），直接复用同一个解析器，格式和 vmc_pairs.tsv 的 text 列一致（换行用 \\n）。
+    """
+    global _OP_PS
+    if _OP_PS is None:
+        import vmc_pairs as _vp
+        recs, _exact, _info = _vp.extract("op")
+        _OP_PS = [(i, r["id"] or "",
+                   (r["txt"] or "").replace("\t", " ").replace("\r\n", "\n"))
+                  for i, r in enumerate(recs)]
+    return _OP_PS
+
+
 def main():
     only = None
     dry = False
@@ -585,7 +607,7 @@ def main():
     for a in sys.argv[1:]:
         if a == "--dry":
             dry = True
-        elif re.fullmatch(r"\d{4}", a):
+        elif re.fullmatch(r"\d{4}|op", a):
             only = a
 
     qb.spt_records = spt_records_v3
@@ -607,6 +629,13 @@ def main():
                        '    if (p.mapped || (SHOWALL && p.kind === "nar")) {'))
     tab = qb.ps_records()
     names = qb.ps_speakers(tab)
+    # 序章：PS 侧数据不在 vmc_pairs.tsv 里，单独并进来（只有 "op" 这一章用得上）。
+    # 说话人名也要**单独**算：直接把 op 的人名并进全局，会改掉 0104/0305/0307 的解析
+    # （实测 0104 多认 2 处「？？？」、0305 多 1 行、0307 多 2 处），所以两句名字表分开。
+    base_names = names
+    tab = dict(tab)
+    tab["op"] = op_ps_rows()
+    op_names = base_names | qb.ps_speakers({"op": tab["op"]})
     answers = qb.load_answers()
     anchor = qb.load_anchor()
     mapkeys = qb.load_map_keys()
@@ -620,30 +649,50 @@ def main():
 
     made = []
     dropped = []
-    for ch in sorted(by_ch):
+    # 序章没有问卷锚点，按"整章一段"处理（PS 侧 1075 条记录、PC 侧 830 个单元 / 台词行 358）。
+    by_ch["op"] = []
+    order = ["op"] + [c for c in sorted(by_ch) if c != "op"]
+    for ch in order:
         if only and ch != only:
             continue
-        units = chapter_units(ch, names)
-        meta = by_ch[ch]
-        slots = collections.OrderedDict()
-        for m in meta:
-            slots.setdefault(m["rec"], []).append((m["pair"], m["pc_index"]))
-        scenes_in = [(rec, metas) for rec, metas in sorted(slots.items())]
-        infos = qb.scene_windows(ch, scenes_in, units, tab)
-        by_key = {(m["pair"], m["pc_index"]): m for m in meta}
-        scenes_meta = []
-        for info in infos:
-            for key in info["meta"]:
-                m = by_key[key]
-                scenes_meta.append({"rec": info["rec"], "pair": m["pair"],
-                                    "pc_index": m["pc_index"], "pc_title": m["pc_title"],
-                                    "ps_title": m.get("ps_title", ""),
-                                    "ps_recs": info["matched_recs"] or [],
-                                    "window": info["window"] or (0, 0)})
+        ch_names = op_names if ch == "op" else base_names
+        units = chapter_units(ch, ch_names)
+        if ch == "op":
+            scenes_meta = [{"rec": 0, "pair": "序章", "pc_index": 0, "pc_title": "序章",
+                            "ps_title": "op.vmc（PS2 序章）", "ps_recs": [],
+                            "window": (0, len(units))}]
+        else:
+            meta = by_ch[ch]
+            slots = collections.OrderedDict()
+            for m in meta:
+                slots.setdefault(m["rec"], []).append((m["pair"], m["pc_index"]))
+            scenes_in = [(rec, metas) for rec, metas in sorted(slots.items())]
+            infos = qb.scene_windows(ch, scenes_in, units, tab)
+            by_key = {(m["pair"], m["pc_index"]): m for m in meta}
+            scenes_meta = []
+            for info in infos:
+                for key in info["meta"]:
+                    m = by_key[key]
+                    scenes_meta.append({"rec": info["rec"], "pair": m["pair"],
+                                        "pc_index": m["pc_index"], "pc_title": m["pc_title"],
+                                        "ps_title": m.get("ps_title", ""),
+                                        "ps_recs": info["matched_recs"] or [],
+                                        "window": info["window"] or (0, 0)})
         data = qf.build_chapter(ch, units, tab, scenes_meta, mapkeys)
+        if ch == "op" and data["scenes"]:
+            # build_chapter 的场景标题是 "PC%02d %s"，序章没有 PC 场景号 → 直接写成「序章」
+            data["scenes"][0]["title"] = "序章"
+            data["title"] = "序章 op"      # 只影响页面标题（文件名/导出名仍是 op）
 
         # 预填**只来自旧问卷答案**（不掺 quiz_full 的自动文本配对）
-        pre, n_seq, n_txt, n_suf = old_prefill(ch, units, names)
+        if ch == "op":
+            # 序章没有旧问卷答案（问卷里从来没有序章这一页），所以改用 build_chapter 里
+            # 那套"整章正文完全相同"的配对（分数 1.0；重复句按左右邻居挑最近的）。
+            pre = dict(data["pre"])
+            n_seq = n_txt = n_suf = 0
+            print("  ※ 序章没有旧答案 → 用正文完全相同的自动配对预填 %d 行（分数 1.0）" % len(pre))
+        else:
+            pre, n_seq, n_txt, n_suf = old_prefill(ch, units, ch_names)
 
         # spt 里同一个字面量只存一份时，第二处场景在扁平文本里会"少一行"（0102 的「先生……？」）。
         # 这里按"编号缺口 + 该正文在 PC 里恰好出现一次"找出来，**直接插进 data["pc"]**
@@ -729,14 +778,19 @@ def main():
         # 索引里点章节号 = 新窗口打开（原来的问卷是原地跳转，容易把索引页面刷掉）
         rows = "\n".join(
             '<tr><td>%d</td><td><a href="%s.html" target="_blank" rel="noopener">%s</a></td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>'
-            % (i + 1, htmllib.escape(ch), htmllib.escape(ch), ntodo, ndial, npre, nold)
+            % (i + 1, htmllib.escape(ch), htmllib.escape("序章 op" if ch == "op" else ch),
+               ntodo, ndial, npre, nold)
             for i, (ch, p, ntodo, npre, nold, ndial) in enumerate(made))
         h = """<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>问卷 quiz6</title>
 <style>body{font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:24px;background:#f5f7fa}
 table{border-collapse:collapse;background:#fff}th,td{border:1px solid #dde3ea;padding:6px 10px}
 th{background:#f0f3f7}a{color:#2563eb}small{color:#666}.note{background:#fff8e1;border:1px solid #f0d78c;padding:8px 12px;border-radius:6px}</style></head><body>
 <h1 style="font-size:17px">问卷 quiz6（修好解析器之后的完整剧本）</h1>
-<p class="note"><b>和 quiz5 的区别</b>：修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
+<p class="note"><b>补上了序章</b>：第 1 行 <a href="op.html" target="_blank" rel="noopener">序章 op</a> 是这次新加的
+—— 以前 `vmc_pairs.py` 只解"文件名前 4 位是数字"的 vmc，`op.vmc`（序章）一直被漏掉，
+所以 quiz6 少了一章。序章 PS 侧 1,075 条记录（315 条带语音 ID），PC 侧 830 个单元（台词行 358）。
+它没有旧问卷答案可预填，只能靠"正文完全相同"的自动配对（分数 1.0，重复句按左右邻居挑最近的），需要你核对。<br>
+<b>和 quiz5 的区别</b>：修掉了两个解析 bug（"记录开头那个字节不是合法 cp932 就整条丢弃"、
 "名字回溯把正文削掉"），全语料<b>恢复了 2,031 行</b>被吃掉的记录。<br>
 因为插进了这些行，<b>行号会和 quiz5 不一样</b>（同一章里从插入点起整体后移）。<br>
 <b>预填只来自旧问卷答案</b>（`_answer/scene_XXX.tsv`，按正文顺序对齐搬过来，重复句也各归各位）；
