@@ -4482,9 +4482,11 @@ static void PlayMapped(const char *id, int file, int rec)
     /* the caller runs on the game's drawing thread: hand the disk read and the
        waveOut call to the worker so a line never stalls a frame */
     EnterCriticalSection(&g_cs);
-    /* 原生通道也要把"条目号"传给 worker —— 以前这里看 g_pakN，
-       没有 voices.pak 时就走文件分支、条目号丢了，worker 就没法走引擎播放。 */
-    if (g_pakN || g_native) {
+    /* 原生通道/直接 Ogg 自播都要把"条目号"传给 worker —— 以前这里只看 g_pakN，
+       发布版 pak 留空、native=0 时就会掉进"逐文件 00000.ogg"分支；而 oggplay=1
+       的正文自播（PlayEntryAudio→PlayVpkEntry）必须靠这个条目号才会被调用，
+       结果只有履历点 ♪ 能响、正文全部没声。 */
+    if (g_pakN || g_native || g_oggPlay) {
         g_pendPath[0] = 0;
         InterlockedExchange(&g_pendEntry, (LONG)k);
     } else {
