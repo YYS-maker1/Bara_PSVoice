@@ -255,11 +255,12 @@ def render_version(st, notes, args, prev):
 
 - Windows（32 位游戏），需 D3D/DSound 环境；`JPVoice.dll` 为 **x86** 编译。
 - 用 `StartJP.exe` 启动（负责转区与非官方 DLL 注入）。
-- `JPVoice.ini` 里 **`hooks=1`、`native=1` 必须保留**；
-  记录号通道由 **`recplay=1`** 控制（默认开，改成 0 就退回纯文本匹配）；
-  履历（追憶）界面里的 ♪ 由 **`blid=1`** 控制（默认开：把语音 ID 写进引擎自己的表，
-  引擎自己画 ♪、自己接点击、自己播，音量与登场人物別音声都跟游戏设置走）；
-  另一个 **`blplay=1`** 是更早"我们自己画 ♪"的老办法，现在不用（保持 0）。
+- `JPVoice.ini` 里 **`hooks=1`** 必须保留；默认 **`native=0` + `oggplay=1`**：
+  补丁语音由 DLL 自己用 waveOut 播放，并直接解 `cdvaw\pz.vpk` 里的 48 kHz Ogg（不经 IMA 重打包）；
+  `pak=` 留空（本版不再附带 IMA 自播包）；
+  `recplay=1` 控制记录号通道（默认开）；
+  履历（追憶）界面里的 ♪ 由 **`blid=1` + `pvself=1`** 控制（引擎画 ♪、接点击，实际播放由自播接管）；
+  `blplay=0` 是更早"我们自己画 ♪"的老办法，不用。
 
 ## 5. 已知限制
 
@@ -374,8 +375,8 @@ Bara_re\\
 | 现象 | 处理 |
 |---|---|
 | 游戏打不开 / 乱码 | 必须用 `StartJP.exe` 启动，不要直接双击 `Bara_re.exe` |
-| 完全没有补丁声音 | 确认 `JPVoice.ini` 里 `autovoice=1`、`native=1`、`recplay=1`；确认 `cdvaw\\pz.vpk`、`pz.vtb` 在位 |
-| 履历（追憶）界面里没声音 | 确认 `JPVoice.ini` 里 `blplay=1`（默认开） |
+| 完全没有补丁声音 | 确认 `JPVoice.ini` 里 `autovoice=1`、`native=0`、`oggplay=1`、`recplay=1`；确认 `cdvaw\\pz.vpk`、`pz.vtb` 在位 |
+| 履历（追憶）界面里没声音 | 确认 `JPVoice.ini` 里 `blid=1`、`pvself=1`（默认开） |
 | 某一句没声音 | 多半是原版那句本来就没录音（复刻版新增台词约 8,000 句）；也可能是问卷留空 |
 | 想关掉补丁对比 | `StartJP.exe -novoice` |
 | 声音叠在一起 | 请更新到最新版（旧版有原生语音与补丁同时响的问题） |
@@ -508,16 +509,24 @@ def ini_warnings(p):
     if not kv:
         return ["%s 读不到（发布前请确认 it is 发布档 ini）" % p]
     w = []
-    if kv.get("native", "") != "1":
-        w.append("native=%s（发布档应为 1，否则不走引擎原生通道）" % kv.get("native", "(缺)"))
+    if kv.get("native", "") != "0":
+        w.append("native=%s（v1.3.3 发布档默认应为 0：waveOut 自播；1 是旧引擎原生通道）" % kv.get("native", "(缺)"))
+    if kv.get("oggplay", "") != "1":
+        w.append("oggplay=%s（发布档应为 1：直接解 cdvaw\\pz.vpk 的 48k Ogg，不走 IMA 重打包）" % kv.get("oggplay", "(缺)"))
+    if kv.get("pak", ""):
+        w.append("pak=%s（发布档应为空；本版不附带 IMA 自播包 voices48.pak）" % kv["pak"])
     if kv.get("voicedir", ""):
         w.append("voicedir=%s（发布档应为空，靠 cdvaw\\pz.vpk）" % kv["voicedir"])
     if kv.get("verbose", "0") != "0":
         w.append("verbose=%s（发布档应为 0，否则会写日志）" % kv["verbose"])
     if kv.get("recprobe", "0") != "0":
         w.append("recprobe=%s（发布档应为 0）" % kv["recprobe"])
+    if kv.get("blprobe", "0") != "0":
+        w.append("blprobe=%s（发布档应为 0，否则补丁语音静音）" % kv["blprobe"])
     if kv.get("blid", "0") != "1":
         w.append("blid=%s（发布档应为 1，否则履历里没有 ♪ / 点了不播）" % kv.get("blid", "(缺)"))
+    if kv.get("pvself", "1") != "1":
+        w.append("pvself=%s（发布档应为 1，履历 ♪ 才会走自播）" % kv.get("pvself", "(缺)"))
     if kv.get("blplay", "0") != "0":
         w.append("blplay=%s（老办法「我们自己画 ♪」现在已经不用，应为 0）" % kv["blplay"])
     return w

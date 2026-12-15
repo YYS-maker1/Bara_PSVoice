@@ -341,6 +341,8 @@ static int  g_seqI = 0;
 static HWAVEOUT g_hwo;
 static WAVEHDR  g_hdr;
 static BOOL     g_hdrPrep;
+static CRITICAL_SECTION g_waveCs;            /* 保护 g_hwo/g_hdr/g_pcmBuf（主线程与 Worker 都会 Stop/Play） */
+static BOOL g_waveCsOk;
 static BYTE    *g_pcmBuf;                    /* buffer we own, or NULL */
 static DWORD    g_playTick;                  /* 本块 waveOut 开播时刻（WAVSTOP 用） */
 static DWORD    g_playLen;                   /* 本块字节数（0 = 还没播过） */
@@ -2560,6 +2562,7 @@ static BYTE *FindChunk(BYTE *base, DWORD size, const char *id, DWORD *outLen)
 
 static void StopWave(void)
 {
+    if (g_waveCsOk) EnterCriticalSection(&g_waveCs);
     if (g_hwo) {
         int i;
         /* 「音声を続ける」验证用：StopWave 是"我们自己主动掐断"的唯一出口，
@@ -2577,19 +2580,26 @@ static void StopWave(void)
         if (g_hdrPrep) {
             /* unprepare only once the driver is really done with the header:
                unpreparing a buffer the mixer still owns, then freeing it, is a
-               heap corruption (0xC0000374) on a fast line-to-line sequence */
-            for (i = 0; i < 40 && !(g_hdr.dwFlags & WHDR_DONE); i++) Sleep(5);
-            if (waveOutUnprepareHeader(g_hwo, &g_hdr, sizeof(g_hdr)) == MMSYSERR_NOERROR)
+               heap corruption (0xC0000374) on a fast line-to-line sequence.
+               等 WHDR_DONE 最多 ~1s；还没 done 就**不** unprepare/close/ZeroMemory，
+               把句柄留着（缓存也不释放），等下一次 Stop 再收，避免 use-after-free。 */
+            for (i = 0; i < 500 && !(g_hdr.dwFlags & WHDR_DONE); i++) Sleep(2);
+            if ((g_hdr.dwFlags & WHDR_DONE) &&
+                waveOutUnprepareHeader(g_hwo, &g_hdr, sizeof(g_hdr)) == MMSYSERR_NOERROR)
                 g_hdrPrep = FALSE;
         }
-        waveOutClose(g_hwo);
-        g_hwo = NULL;
-        ZeroMemory(&g_hdr, sizeof(g_hdr));
+        if (!g_hdrPrep) {
+            waveOutClose(g_hwo);
+            g_hwo = NULL;
+            ZeroMemory(&g_hdr, sizeof(g_hdr));
+            g_playLen = 0;
+        }
     }
     if (g_pcmBuf && !g_hdrPrep) {
         HeapFree(GetProcessHeap(), 0, g_pcmBuf);
         g_pcmBuf = NULL;
     }
+    if (g_waveCsOk) LeaveCriticalSection(&g_waveCs);
 }
 
 /* data must stay valid until playback ends; owned=1 transfers it to us */
@@ -2598,9 +2608,19 @@ static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
 {
     MMRESULT mr;
     WAVEFORMATEX wfx;
+    int ok = 0;
 
-    if (!data || !len || !fmt || len < 64) return 0;
+    if (!data || !len || !fmt || len < 64) {
+        if (owned) HeapFree(GetProcessHeap(), 0, data);
+        return 0;
+    }
+    if (g_waveCsOk) EnterCriticalSection(&g_waveCs);
     StopWave();
+    if (g_hwo) {            /* 上一块还没真正 unprepare 完：这次先不播，别叠上去 */
+        if (owned) HeapFree(GetProcessHeap(), 0, data);
+        QLog("WAV-BUSY", 0, tag);
+        goto out;
+    }
 
     wfx = *fmt;
     wfx.cbSize = 0;
@@ -2609,7 +2629,7 @@ static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
         g_hwo = NULL;
         if (owned) HeapFree(GetProcessHeap(), 0, data);
         QLog("WAV-OPENFAIL", (int)mr, tag);
-        return 0;
+        goto out;
     }
     if (owned) g_pcmBuf = data;
 
@@ -2620,7 +2640,7 @@ static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
         waveOutWrite(g_hwo, &g_hdr, sizeof(g_hdr)) != MMSYSERR_NOERROR) {
         StopWave();
         QLog("WAV-WRITEFAIL", 0, tag);
-        return 0;
+        goto out;
     }
     g_hdrPrep = TRUE;
     g_playTick = GetTickCount();
@@ -2632,7 +2652,10 @@ static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
                   (unsigned long)len);
         QLog("WAVPLAY", 0, b);
     }
-    return 1;
+    ok = 1;
+out:
+    if (g_waveCsOk) LeaveCriticalSection(&g_waveCs);
+    return ok;
 }
 
 static int PlayWavBuffer(BYTE *base, DWORD size, int owned, const char *tag)
@@ -2649,11 +2672,13 @@ static int PlayWavBuffer(BYTE *base, DWORD size, int owned, const char *tag)
     }
     /* "dat" points inside the file image, so the allocation itself must be the
        thing kept alive (and later freed) - never the chunk pointer */
+    if (g_waveCsOk) EnterCriticalSection(&g_waveCs);
     ok = PlayPcm(dat, datLen, (const WAVEFORMATEX *)fmt, 0, tag);
     if (owned) {
         if (ok) g_pcmBuf = base;
         else HeapFree(GetProcessHeap(), 0, base);
     }
+    if (g_waveCsOk) LeaveCriticalSection(&g_waveCs);
     return ok;
 }
 
@@ -2951,16 +2976,21 @@ static int PlayVpkEntry(int entry, int *outSamples)
     HeapFree(GetProcessHeap(), 0, vb);
     if (off == 0xFFFFFFFFu) return 0;
 
-    /* 读整条（44 字节 WAV 头 + Ogg）；end 未知就用 8MB 封顶 */
+    /* 读整条（条目开头是 44 字节 WAV 头，后面才是 Ogg 流；vtb.offset 指向 RIFF 头）。
+       end 未知/越界就用文件尾封顶；传给 stb_vorbis 的必须是 Ogg 流本身（跳过 44 字节）。 */
     wsprintfA(path, "%s\\cdvaw\\pz.vpk", g_dllDir);
     h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    if (end <= off) end = off + 8u * 1024u * 1024u;
-    blen = end - off;
+    sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz <= 0x40 + 44) { CloseHandle(h); return 0; }
+    if (end <= off || end > sz - 0x40) end = sz - 0x40;
+    if (end <= off + 44) { CloseHandle(h); return 0; }
+    blen = end - off - 44;
     ogg = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, blen);
     if (!ogg) { CloseHandle(h); return 0; }
-    SetFilePointer(h, (LONG)(0x40 + off), NULL, FILE_BEGIN);
+    SetFilePointer(h, (LONG)(0x40 + off + 44), NULL, FILE_BEGIN);
+    got = 0;
     if (!ReadFile(h, ogg, blen, &got, NULL) || got < 64) {
         HeapFree(GetProcessHeap(), 0, ogg);
         CloseHandle(h);
@@ -4862,8 +4892,10 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
     }
     g_blIdWrites++;
     /* 第一次写、或者离上次预热超过 30 秒 → 让 worker 再让引擎加载一遍 pz 包。
-       不预热的话第一次点原生 ♪ 会是 LOADMISS（静音），见 履历原生通道.md §3。 */
-    if (g_pzHeat == 0 || (DWORD)(GetTickCount() - g_pzHeatTick) > 30000) {
+       不预热的话第一次点原生 ♪ 会是 LOADMISS（静音），见 履历原生通道.md §3。
+       native=0（自播）时 ♪ 的 pz* 请求由 JV_OnPlayVoice 自己播，不需要预加载；
+       而且从 Worker 线程调引擎 LoadVoicePack 会和主线程的加载撞车（堆损坏 0xC0000374）。 */
+    if (g_native && (g_pzHeat == 0 || (DWORD)(GetTickCount() - g_pzHeatTick) > 30000)) {
         lstrcpynA(g_pzHeatId, pz, (int)sizeof(g_pzHeatId));
         if (g_pzHeat > 0) InterlockedExchange(&g_pzHeat, 0);
     }
@@ -6360,7 +6392,7 @@ static DWORD WINAPI Worker(LPVOID param){
         /* pz 包预热：点原生 ♪ 走 PlayVoice→LoadPack，这一局若还没加载过 pz 包
            第一次是 LOADMISS（静音）。所以第一次把 id 写进表的时候，就用那个
            真 id 让引擎先加载一遍（同一个 id 一定在包里）。 */
-        if (g_pzHeat == 0 && g_pzHeatId[0]) {
+        if (g_native && g_pzHeat == 0 && g_pzHeatId[0]) {
             if (g_audioMgr && g_trLP) {
                 InterlockedExchange(&g_pzHeat, 1);
                 g_pzHeatTick = GetTickCount();
@@ -8597,6 +8629,8 @@ static void InitOnce(void)
     g_t0 = GetTickCount();
     InitializeCriticalSection(&g_cs);
     g_csOk = TRUE;
+    InitializeCriticalSection(&g_waveCs);
+    g_waveCsOk = TRUE;
     InitializeCriticalSection(&g_textCs);
     g_textCsOk = TRUE;
 
