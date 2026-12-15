@@ -551,6 +551,13 @@ static void StopWave(void);
 static void StopPrevVoice(void);
 /* 定义在下面（2797）：拦 pz* 的时候要用，先声明 */
 static int PlayPakEntry(int entry, int *outSamples);
+/* 直接从 cdvaw\pz.vpk 解 Ogg 原声（stb_vorbis）—— 不再经过 IMA 重打包 */
+extern int stb_vorbis_decode_memory(const unsigned char *mem, int len,
+                                    int *channels, int *sample_rate, short **output);
+extern void free(void *p);
+static int  g_oggPlay = 1;                  /* ini oggplay=1（默认）：直接解 pz.vpk 的 Ogg */
+static int PlayEntryAudio(int entry, int *outSamples);
+static int PlayVpkEntry(int entry, int *outSamples);
 /* tentative 定义：真定义在 pak 那一节（约 2700 行），这里只是让 2359 那段的日志能引用 */
 static int g_pakRate;
 /* PlayVoice 钩子里记下的"调用者返回地址"：用来找**谁**要放这条 id（履历 ♪ 的逆向） */
@@ -2436,7 +2443,7 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
             StopPrevVoice();
             StopWave();                 /* 先停上一条（正文自播 / 上一次点 ♪） */
             SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
-            if (PlayPakEntry(pvEntry, &samples)) {
+            if (PlayEntryAudio(pvEntry, &samples)) {
                 char b[96];
                 wsprintfA(b, "n=%d rate=%d", samples, g_pakRate);
                 QLog("PV-SELF", pvEntry, b);
@@ -2889,6 +2896,119 @@ static int PlayPakEntry(int entry, int *outSamples)
     PakWaveFormat(&wfx);
     if (outSamples) *outSamples = n;
     return PlayPcm((BYTE *)pcm, (DWORD)n * 2, &wfx, 1, "pak");
+}
+
+/* 直接从 cdvaw\pz.vpk 的条目解 Ogg（Vorbis）并播 —— 不经过 IMA 重打包，
+   音质就是 pz.vpk 里那份 48k 原声。给 outSamples 回真实样本数（自动翻页要）。 */
+static int PlayVpkEntry(int entry, int *outSamples)
+{
+    char path[MAX_PATH];
+    HANDLE h;
+    DWORD sz, got = 0, off = 0xFFFFFFFFu, i, n, end = 0, blen = 0, nxt;
+    BYTE *vb = NULL;
+    unsigned char *ogg = NULL;
+    short *pcm = NULL, *own = NULL;
+    int ch = 0, rate = 0, ns, ok = 0;
+    WAVEFORMATEX wfx;
+
+    if (outSamples) *outSamples = 0;
+    if (!g_dllDir[0] || entry < 0) return 0;
+
+    /* pz.vtb（12 字节一条：pzNNNNNN + u32 offset，偏移升序） */
+    wsprintfA(path, "%s\\cdvaw\\pz.vtb", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz < 12 || sz > 8u * 1024 * 1024) {
+        CloseHandle(h);
+        return 0;
+    }
+    vb = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz);
+    if (!vb) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, vb, sz, &got, NULL) || got != sz) {
+        HeapFree(GetProcessHeap(), 0, vb);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+
+    n = sz / 12;
+    for (i = 0; i < n; i++) {
+        const BYTE *e = vb + (size_t)i * 12;
+        int v = 0, k, good = 1;
+        if (e[0] != 'p' || e[1] != 'z') continue;
+        for (k = 2; k < 8; k++) {
+            if (e[k] < '0' || e[k] > '9') { good = 0; break; }
+            v = v * 10 + (e[k] - '0');
+        }
+        if (good && v == entry) {
+            off = *(const DWORD *)(e + 8);
+            if (i + 1 < n) end = *(const DWORD *)(vb + (size_t)(i + 1) * 12 + 8);
+            break;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, vb);
+    if (off == 0xFFFFFFFFu) return 0;
+
+    /* 读整条（44 字节 WAV 头 + Ogg）；end 未知就用 8MB 封顶 */
+    wsprintfA(path, "%s\\cdvaw\\pz.vpk", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (end <= off) end = off + 8u * 1024u * 1024u;
+    blen = end - off;
+    ogg = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, blen);
+    if (!ogg) { CloseHandle(h); return 0; }
+    SetFilePointer(h, (LONG)(0x40 + off), NULL, FILE_BEGIN);
+    if (!ReadFile(h, ogg, blen, &got, NULL) || got < 64) {
+        HeapFree(GetProcessHeap(), 0, ogg);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+
+    ns = stb_vorbis_decode_memory(ogg, (int)got, &ch, &rate, &pcm);
+    HeapFree(GetProcessHeap(), 0, ogg);
+    if (ns <= 0 || !pcm || ch < 1 || rate < 8000) {
+        if (pcm) free(pcm);
+        return 0;
+    }
+    /* 转成我们自己堆上的 16-bit PCM（stb 用 CRT malloc，PlayPcm 用 HeapFree） */
+    if (ch > 1) ns *= ch;                      /* 多声道：简单叠成一条 */
+    own = (short *)HeapAlloc(GetProcessHeap(), 0, (size_t)ns / (ch > 1 ? ch : 1) * sizeof(short));
+    if (!own) { free(pcm); return 0; }
+    if (ch == 1) {
+        memcpy(own, pcm, (size_t)ns * sizeof(short));
+        ns = ns;
+    } else {
+        int t, c2, m = ns / ch, v;
+        for (t = 0; t < m; t++) {
+            v = 0;
+            for (c2 = 0; c2 < ch; c2++) v += pcm[t * ch + c2];
+            own[t] = (short)(v / ch);
+        }
+        ns = m;
+    }
+    free(pcm);
+    ApplySelfGain(own, ns);
+    ZeroMemory(&wfx, sizeof(wfx));
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = 1;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = 2;
+    wfx.nSamplesPerSec = (DWORD)rate;
+    wfx.nAvgBytesPerSec = (DWORD)rate * 2;
+    if (outSamples) *outSamples = ns;
+    ok = PlayPcm((BYTE *)own, (DWORD)ns * 2, &wfx, 1, "vpk");
+    return ok;
+}
+
+/* 统一入口：优先直接解 pz.vpk（oggplay=1），不行再退回 IMA 包 */
+static int PlayEntryAudio(int entry, int *outSamples)
+{
+    if (g_oggPlay && PlayVpkEntry(entry, outSamples)) return 1;
+    return PlayPakEntry(entry, outSamples);
 }
 
 /* self test helper: dump one decoded entry as a 16-bit WAV */
@@ -5111,7 +5231,7 @@ static void PumpPlay(void)
            AutoWaitBump 顶住自动翻页（dur 用真实长度，不用 WAV 头的 data） */
         {
             int samples = 0;
-            if (!PlayPakEntry((int)entry, &samples)) QLog("AV-NOFILE", (int)entry, id);
+            if (!PlayEntryAudio((int)entry, &samples)) QLog("AV-NOFILE", (int)entry, id);
             else SelfWaitBump(samples);
         }
     } else if (!PlayFile(path)) {
@@ -6493,6 +6613,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "voicedir"))   SafeCopy(g_voiceDir, val, MAX_PATH, MAX_PATH);
             else if (TrimCmp(key, "voiceext"))   SafeCopy(g_voiceExt, val, 16, 16);
             else if (TrimCmp(key, "pak"))        SafeCopy(g_pakPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "oggplay"))    g_oggPlay = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "autovoice"))  g_autoVoice = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hooks"))      g_hooks = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "probe"))      g_probe = (int)strtol(val, NULL, 0);
