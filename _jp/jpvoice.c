@@ -840,6 +840,52 @@ static int CmpRecent(unsigned src, unsigned h, DWORD now)
     return 0;
 }
 
+/* 正文行去重改成“只吞连续的同一条重绘”：引擎同一行会周期性重合成，
+   但一句相同的台词在中间隔了别的行再出现时（0102 rec408「…………」/rec500
+   「…………」），它是**新的一行**，必须照常记 CMPTXT/REC2。以前拿 5 秒
+   历史窗口按 (src,hash) 全吞，连新行也一起吞了。
+   多行记录的重绘是 465、497、529 这样一组；这里以 465 为块头，块头重复就
+   把整块（含续行）都当重绘吞掉。 */
+static unsigned g_cmpBlkSrc, g_cmpBlkH;
+static DWORD g_cmpBlkTick;
+static int g_cmpBlkSup;
+static unsigned g_cmpNameSrc, g_cmpNameH;
+static DWORD g_cmpNameTick;
+static int CmpRecentText(unsigned src, unsigned h, DWORD now, int a4)
+{
+    if (a4 == 415) {
+        /* 名字牌只用极短窗口吞连续重绘；新的一句即使同名也会记下来 */
+        if (g_cmpNameSrc == src && g_cmpNameH == h &&
+            (DWORD)(now - g_cmpNameTick) < 250) {
+            g_cmpNameTick = now;
+            return 1;
+        }
+        g_cmpNameSrc = src;
+        g_cmpNameH = h;
+        g_cmpNameTick = now;
+        return 0;
+    }
+    if (a4 == 465) {
+        if (g_cmpBlkSrc == src && g_cmpBlkH == h &&
+            (DWORD)(now - g_cmpBlkTick) < 5000) {
+            g_cmpBlkTick = now;
+            g_cmpBlkSup = 1;
+            return 1;
+        }
+        g_cmpBlkSrc = src;
+        g_cmpBlkH = h;
+        g_cmpBlkTick = now;
+        g_cmpBlkSup = 0;
+        return 0;
+    }
+    /* 497/529 等续行：块头被吞了，续行也不记，避免整屏重绘刷日志 */
+    if (g_cmpBlkSup) {
+        g_cmpBlkTick = now;
+        return 1;
+    }
+    return 0;
+}
+
 /* 消息窗口每帧进来一次：把行表的基址/格数记下来，再记一下"当前翻到第几格" */
 static void __cdecl JV_OnMsgWin(void *win)
 {
@@ -969,11 +1015,15 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
     tl = (int)lstrlenA((const char *)src);
     if (tl > (int)sizeof(txt) - 1) tl = (int)sizeof(txt) - 1;
     if (tl > 0) chash = Fnv1a((const unsigned char *)src, tl);
-    if (CmpRecent(src, chash, now)) return;   /* 同一条每帧都会重合成，去重 */
-    g_cmpH[g_cmpI % CMPHIST].src = src;
-    g_cmpH[g_cmpI % CMPHIST].h = chash;
-    g_cmpH[g_cmpI % CMPHIST].t = now;
-    g_cmpI++;
+    if (a4 == 415 || a4 >= 465) {
+        if (CmpRecentText(src, chash, now, a4)) return;   /* 只吞同一行的连续重绘 */
+    } else {
+        if (CmpRecent(src, chash, now)) return;
+        g_cmpH[g_cmpI % CMPHIST].src = src;
+        g_cmpH[g_cmpI % CMPHIST].h = chash;
+        g_cmpH[g_cmpI % CMPHIST].t = now;
+        g_cmpI++;
+    }
 
     if (g_tblData && src >= g_tblData) {
         DWORD_PTR d = (DWORD_PTR)src - g_tblData;
@@ -1566,6 +1616,10 @@ static int RecPick(int cand[][2], int n, int prefer, int hint, int exact,
         if (r > 0) return 1;
         if (r == 0) return 0;
     }
+    /* 章已确定时不允许“全局只有一条”的跨章兜底：
+       305 的 あずさ「そうかな？」就因为这条兜底被认成了 102 的要 rec2350，
+       az100207 被错挂到 0102 页面。 */
+    if (prefer > 0 || hint > 0) return 0;
     if (n == 1) {
         *chap = cand[0][0]; *rec = cand[0][1];
         return 1;
@@ -1602,6 +1656,9 @@ static int RecFindFull(unsigned h, int prefer, int hint, int *chap, int *rec)
         n++;
     }
     if (n) return RecPick(cand, n, prefer, hint, 1, chap, rec);
+    /* 本章没有：只有章还完全不知道时才允许“全局唯一”兜底；
+       已知章（prefer/hint）时绝不跨章乱认。 */
+    if (prefer > 0 || hint > 0) return 0;
     /* 第二遍：本章没有 → 退回"全局只有一条就用"的老路 */
     for (i = lo; i <= hi && m < 96; i++) {
         int j, dup = 0;
