@@ -849,6 +849,9 @@ static int CmpRecent(unsigned src, unsigned h, DWORD now)
 static unsigned g_cmpBlkSrc, g_cmpBlkH;
 static DWORD g_cmpBlkTick;
 static int g_cmpBlkSup;
+static unsigned g_cmpPartSrc[8], g_cmpPartH[8];
+static DWORD g_cmpPartTick[8];
+static int g_cmpPartN;
 static unsigned g_cmpNameSrc, g_cmpNameH;
 static DWORD g_cmpNameTick;
 static int CmpRecentText(unsigned src, unsigned h, DWORD now, int a4)
@@ -868,7 +871,12 @@ static int CmpRecentText(unsigned src, unsigned h, DWORD now, int a4)
     if (a4 == 465) {
         if (g_cmpBlkSrc == src && g_cmpBlkH == h &&
             (DWORD)(now - g_cmpBlkTick) < 5000) {
+            DWORD age = (DWORD)(now - g_cmpBlkTick);
             g_cmpBlkTick = now;
+            /* 同一时刻的第二次 465 常常是两层文字各合成一次，不是整块重绘；
+               这时不能把续行也吞掉（否则长行只剩前 72 字节，rec35 长句会被截断）。 */
+            if (age < 100)
+                return 1;
             g_cmpBlkSup = 1;
             return 1;
         }
@@ -876,12 +884,29 @@ static int CmpRecentText(unsigned src, unsigned h, DWORD now, int a4)
         g_cmpBlkH = h;
         g_cmpBlkTick = now;
         g_cmpBlkSup = 0;
+        g_cmpPartN = 0;
         return 0;
     }
-    /* 497/529 等续行：块头被吞了，续行也不记，避免整屏重绘刷日志 */
+    /* 497/529 等续行：块头被吞（真正整块重绘）时不记；否则同一块每段只记一次，
+       防止引擎两层各合成一次导致续行重复。 */
     if (g_cmpBlkSup) {
         g_cmpBlkTick = now;
         return 1;
+    }
+    {
+        int i;
+        for (i = 0; i < g_cmpPartN; i++)
+            if (g_cmpPartSrc[i] == src && g_cmpPartH[i] == h &&
+                (DWORD)(now - g_cmpPartTick[i]) < 5000) {
+                g_cmpPartTick[i] = now;
+                return 1;
+            }
+        if (g_cmpPartN < 8) {
+            g_cmpPartSrc[g_cmpPartN] = src;
+            g_cmpPartH[g_cmpPartN] = h;
+            g_cmpPartTick[g_cmpPartN] = now;
+            g_cmpPartN++;
+        }
     }
     return 0;
 }
