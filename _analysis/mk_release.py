@@ -314,7 +314,12 @@ def render_install(st, notes, args, prev):
     if not what:
         what = "- 16 章 + 序章全部接上；按「原版脚本记录号」播放；音量滑条/静音同样生效"
     if prev:
-        pack_line = "这一版语音包从 %s 条扩到 %s 条" % (format(prev["nent"], ","), format(st["nent"], ","))
+        if prev["nent"] == st["nent"]:
+            pack_line = "这一版语音包保持 %s 条（与 %s 相同）" % (
+                format(st["nent"], ","), prev["ver"])
+        else:
+            pack_line = "这一版语音包从 %s 条扩到 %s 条" % (
+                format(prev["nent"], ","), format(st["nent"], ","))
     else:
         pack_line = "这一版语音包 %s 条" % format(st["nent"], ",")
 

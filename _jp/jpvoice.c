@@ -205,7 +205,13 @@ static int BlIdCheck(DWORD_PTR obj);          /* 定义在下面；BlLineOfSrc �
    对象的 id 表；等真正打开追忆，引擎会新建一个对象（id 表是新的），旧记录不作数。
    所以对象指针一变就清空。 */
 #define BL_WD_MAX 512
-static int g_blWdC[BL_WD_MAX], g_blWdR[BL_WD_MAX];
+/* 2026-12-17：去重键必须带**行号**。
+   只在 "同一条记录的折行第二屏" 时跳过——那种情况下两个行号相邻。
+   活动写真重放同一场景、或者履历页整体平移时，同一个 (章,条号) 会出现在
+   一个很远的**新行号**上，而那个新槽是空的；如果只按 (章,条号) 去重，
+   就会像用户报的那样：旧句全没 ♪，只有最新一句有。 */
+#define BL_WD_NEAR 4
+static int g_blWdC[BL_WD_MAX], g_blWdR[BL_WD_MAX], g_blWdIdx[BL_WD_MAX];
 static int g_blWdN;
 static DWORD_PTR g_blWdObj;
 static volatile LONG g_blObj;              /* CCommonBackLog 实例（定义在下面） */
@@ -218,21 +224,36 @@ static void BlWdSync(void)
     }
 }
 
-static int BlIdAlready(int chap, int rec)
+static int BlIdAlready(int chap, int rec, int idx)
 {
-    int i;
+    int i, d;
     BlWdSync();
+    if (idx < 0) return 0;
     for (i = 0; i < g_blWdN; i++)
-        if (g_blWdC[i] == chap && g_blWdR[i] == rec) return 1;
+        if (g_blWdC[i] == chap && g_blWdR[i] == rec) {
+            d = g_blWdIdx[i] - idx;
+            if (d < 0) d = -d;
+            return d <= BL_WD_NEAR;
+        }
     return 0;
 }
 
-static void BlIdRemember(int chap, int rec)
+static void BlIdRemember(int chap, int rec, int idx)
 {
+    int i, d;
     BlWdSync();
-    if (g_blWdN >= BL_WD_MAX || BlIdAlready(chap, rec)) return;
+    if (idx < 0) return;
+    for (i = 0; i < g_blWdN; i++)
+        if (g_blWdC[i] == chap && g_blWdR[i] == rec) {
+            d = g_blWdIdx[i] - idx;
+            if (d < 0) d = -d;
+            if (d > BL_WD_NEAR) g_blWdIdx[i] = idx;   /* 新页/新行号：记住这一格 */
+            return;
+        }
+    if (g_blWdN >= BL_WD_MAX) return;
     g_blWdC[g_blWdN] = chap;
     g_blWdR[g_blWdN] = rec;
+    g_blWdIdx[g_blWdN] = idx;
     g_blWdN++;
 }
 
@@ -1114,9 +1135,9 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
                 /* 同一句被引擎折成两屏时，两屏的文本地址不同 → 会写进两个不同的
                    id 槽 → 履历里出现两个 ♪（点哪个都是同一句）。这里按 (章,条号)
                    做"本场景内只写一次"，槽位本来就是持久的，写完 ♪ 一直在。 */
-                if (!BlIdAlready(g_recLineChap, g_recLineRec)) {
+                if (!BlIdAlready(g_recLineChap, g_recLineRec, (int)g_blLineIdx)) {
                     if (BlIdWrite(src, vid2, g_recLineChap, g_recLineRec))
-                        BlIdRemember(g_recLineChap, g_recLineRec);
+                        BlIdRemember(g_recLineChap, g_recLineRec, (int)g_blLineIdx);
                 }
             } else {
                 /* §3.2 诊断：这一行**认出来了**，但 recvoice 里没有可写的 id
@@ -1756,6 +1777,17 @@ static int  g_lastHitChap, g_lastHitRec;  /* 最近一次认得的那条（重�
 static char g_recId[9];
 static int  g_recChap, g_recRec;
 static int  g_accN;
+/* 共享字面量的台词第二次出现时，引擎可能只复用已画好的字形而**不再调
+   TextOutA**（2026-12-17 实测：0105 rec 3185 要「…………」有 CMPTXT/REC2，
+   但整屏没有 LINE，于是记录号通道的播放永远等不到触发点；履历里的 ♪ 却能
+   因为 BlIdWrite 不走 LINE 而出现）。
+   识别到新记录且查到语音时先挂在这里：正常的 LINE 路径会领取它并播放；
+   若 200ms 内一直没有 LINE，由 worker 兜底播放（NativeVeto 仍然生效）。 */
+static volatile LONG g_recPending;
+static char g_recPendingId[9];
+static char g_recPendingKey[256];
+static DWORD g_recPendingTick;
+static int  g_recPendingChap, g_recPendingRec;   /* 挂起的是哪条记录（续屏区分同条/新条） */
 
 /* ---------------- 履历（追憶）界面里的补丁语音 ----------------
    履历界面不是一行一行地画，而是**每 40~50ms 把整页（十来行）从上到下重新
@@ -1813,6 +1845,7 @@ static void RecProbe(const char *src)
     unsigned char u8[1024];
     int off[MAXTXTCHARS + 1];
     int k, j, chap = 0, rec = 0, n, hit = 0, prefer;
+    int hadPending = 0, hadPendingChap = 0, hadPendingRec = 0;
 
     if (!g_recsN || !src || !src[0]) return;
     /* 履历 / 追憶 会把整屏旧台词一次性重新 compose 一遍。
@@ -1933,9 +1966,19 @@ static void RecProbe(const char *src)
             strstr(src, "\x81\x77") || strstr(src, "\x81\x78"))   /* 「 」 『 』 */
             isName = 0;
         if (!isName) {
+            /* 记住"这轮有没有一个还没播出去的挂起语音"。同一条记录折成
+               两屏时，第二屏会走到下面把它清掉；若第一屏因为复用字形
+               没走到 TextOutA（没有领取），第二屏必须能把它接回来，
+               否则这条语音就永远不播了。 */
+            if (g_recPending) {
+                hadPending = 1;
+                hadPendingChap = g_recPendingChap;
+                hadPendingRec = g_recPendingRec;
+            }
             g_recHit = 0;                 /* 每次 compose 先清，命中再置位 */
             g_recHitPlayed = 0;
             g_recPlayNow = 0;
+            InterlockedExchange(&g_recPending, 0);
         }
     }
 
@@ -2068,6 +2111,10 @@ static void RecProbe(const char *src)
                 int isNew = BlNote(chap, rec);
                 g_recLineChap = isNew ? chap : 0;
                 g_recLineRec = isNew ? rec : 0;
+            } else if (hadPending && hadPendingChap == chap && hadPendingRec == rec) {
+                /* 第一屏挂起、没走到 TextOutA；第二屏把挂起接回来。 */
+                InterlockedExchange(&g_recPending, 1);
+                g_recPlayNow = 1;
             }
             goto accpush;
         }
@@ -2090,6 +2137,24 @@ static void RecProbe(const char *src)
                 g_recPlayNow = 1;          /* 换了一条记录 → 播 */
                 g_playedChap = chap;
                 g_playedRec = rec;
+                if (g_csOk) {
+                    char fbk[256];
+                    Cp932ToUtf8(src, (int)lstrlenA(src), fbk, (int)sizeof(fbk));
+                    EnterCriticalSection(&g_cs);
+                    lstrcpynA(g_recPendingId, vid, (int)sizeof(g_recPendingId));
+                    lstrcpynA(g_recPendingKey, fbk, (int)sizeof(g_recPendingKey));
+                    g_recPendingChap = chap;
+                    g_recPendingRec = rec;
+                    g_recPendingTick = GetTickCount();
+                    InterlockedExchange(&g_recPending, 1);
+                    LeaveCriticalSection(&g_cs);
+                } else {
+                    InterlockedExchange(&g_recPending, 0);
+                }
+            } else if (hadPending && hadPendingChap == chap && hadPendingRec == rec) {
+                /* 同一句折成第二屏；第一屏没被 LINE 领取，这里接回来。 */
+                InterlockedExchange(&g_recPending, 1);
+                g_recPlayNow = 1;
             }
         }
     } else {
@@ -5430,6 +5495,37 @@ static int NativeVeto(const char *key)
     return 0;
 }
 
+/* 认出了记录、也查到了语音，但引擎复用字形没再调 TextOutA —— 200ms 后兜底播。
+   （正常 LINE 路径会在约 100ms 内领取 g_recPending；不会重复播。） */
+static void RecPlayFallback(void)
+{
+    char id[ID_MAX], key[256];
+    int rec;
+    DWORD tick;
+
+    if (!g_csOk) return;
+    EnterCriticalSection(&g_cs);
+    tick = g_recPendingTick;
+    if (!g_recPending || !g_recPlayNow || g_recHitPlayed ||
+        g_recBurstSuppress || !g_recPendingId[0] ||
+        (DWORD)(GetTickCount() - tick) < 200) {
+        LeaveCriticalSection(&g_cs);
+        return;
+    }
+    lstrcpynA(id, g_recPendingId, (int)sizeof(id));
+    lstrcpynA(key, g_recPendingKey, (int)sizeof(key));
+    rec = g_recRec;
+    InterlockedExchange(&g_recPending, 0);
+    g_recHitPlayed = 1;
+    LeaveCriticalSection(&g_cs);
+
+    if (NativeVeto(key)) {
+        QLog("NATGUARD-REC", rec, key);
+    } else {
+        PlayMapped(id, -1, -1);
+    }
+}
+
 static void AcceptMap(int entry)
 {
     MAPENT *e = &g_map[entry];
@@ -5918,12 +6014,15 @@ static void EmitFrame(void)
                        它的"条号"来自 recs（PC 剧本记录号，动辄 2600+），
                        而 map 里的 rec 是 PS 剧本记录号（同一场景才 1000 上下）。
                        两种编号混在一起，游标一写就把本章后面的 map 匹配全挡死。 */
-                    /* 原生盾：这一句刚刚被 PC 原生语音认领过（map 通道 play=0），
-                       记录号通道不许再补一句 —— 问卷填了也压不过原生语音。 */
-                    if (NativeVeto(cur[i])) {
-                        QLog("NATGUARD-REC", g_recRec, cur[i]);
-                    } else {
-                        PlayMapped(g_recId, -1, -1);
+                    /* 先领取挂起的记录号播放；worker 的 200ms 兜底可能已经抢到。 */
+                    if (InterlockedCompareExchange(&g_recPending, 0, 1) == 1) {
+                        /* 原生盾：这一句刚刚被 PC 原生语音认领过（map 通道 play=0），
+                           记录号通道不许再补一句 —— 问卷填了也压不过原生语音。 */
+                        if (NativeVeto(cur[i])) {
+                            QLog("NATGUARD-REC", g_recRec, cur[i]);
+                        } else {
+                            PlayMapped(g_recId, -1, -1);
+                        }
                     }
                     g_recHitPlayed = 1;
                 }
@@ -6095,6 +6194,16 @@ static void __cdecl JV_OnScript(int chapter)
     g_curRec = -1;
     ClearLastRec(chapter);
     g_blWdN = 0;                 /* 新场景：履历 ♪ 的"已写过"集合清空 */
+    /* 新脚本 = 新场景：上一场"最后播过的记录"这层去重必须作废。
+       否则保存的点正好就是同一句时，重进/读档后会被 "chap==played &&
+       rec==played" 当成续屏而不播（本次活动写真里重放同一场也是同一个
+       现象，只是那条路径没有触发 OnScript，另见 BUG 记录）。 */
+    g_playedChap = -1;
+    g_playedRec = -1;
+    g_recHit = 0;
+    g_recHitPlayed = 0;
+    g_recPlayNow = 0;
+    InterlockedExchange(&g_recPending, 0);
     /* 换脚本 = 换章：「上一句认出来的章」也要跟着换。否则刚进新场景时还会
        先拿上一章去认 —— 序章伪章 1000 里的「…………」和正文里的一模一样，
        不切的话正文那句会被配到序章的那条录音上。 */
@@ -6578,6 +6687,7 @@ static DWORD WINAPI Worker(LPVOID param){
             if (!tW || nw - tW >= 1000) { tW = nw; CfgDiffSample(); }
         }
         PumpPlay();
+        RecPlayFallback();
         PzChkScan();          /* §3.1 诊断：点 ♪ 之后这块缓冲有没有被改写 */
         PzDecTick();          /* §3.1 逆向：解码缓冲是否异步填满 */
 
