@@ -42,10 +42,15 @@ def main():
                 rows[-1][4] = t
                 rows[-1][5] = q[-1]
         elif kind == "SELFWAIT":
-            mm = re.search(r"dur=(-?\d+) old=(-?\d+) n=(\d+) rate=(\d+)", p[3])
+            mm = re.search(r"dur1=(-?\d+) dur2=(-?\d+) old=(-?\d+) n=(\d+) rate=(\d+)", p[3])
             if mm and rows:
-                rows[-1][6] = int(mm.group(3))
+                rows[-1][6] = int(mm.group(4))
                 rows[-1][7] = int(mm.group(1))
+            else:
+                mm = re.search(r"dur=(-?\d+) old=(-?\d+) n=(\d+) rate=(\d+)", p[3])
+                if mm and rows:
+                    rows[-1][6] = int(mm.group(3))
+                    rows[-1][7] = int(mm.group(1))
 
     print("%-9s %-6s %-6s %-8s %-10s %-9s %-8s %s"
           % ("t", "chap", "rec", "停留s", "语音", "语音s", "dur s", "判定"))

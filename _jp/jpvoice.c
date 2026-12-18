@@ -146,11 +146,19 @@ static int  g_armVoice = 0;
 /* autowait=1（默认）：原生播放时把引擎的"语音剩余毫秒"顶上去，
    让「自動字幕送り」也等我们的补丁语音。见 PzDurMs/AutoWaitBump 的注释。 */
 static int  g_autoWait = 1;
+/* 补丁语音放完之后，再等多久才自动翻到下一句（毫秒）。
+   下标 0..4 = 「自動送り速度」最低..最高 5 档；ini 的 speedwait1..5 可改。
+   默认 500 / 400 / 300 / 200 / 100（最快档 100ms，最慢档 500ms）。 */
+static int  g_speedWait[5] = { 500, 400, 300, 200, 100 };
 /* 补丁语音的"自动翻页等待"保持到什么时候（tick）。worker 每 40ms 把
    [场景对象+0x10810 / +0x1067C] 的剩余时间顶回"还剩多少"，
    因为实测引擎在某些帧会把它改回去，单次写不够稳。 */
 static volatile LONG g_waitUntil;
 static volatile LONG g_waitDur;
+/* +0x10810 的独立倒计时：原生语音给它的是 时长 + autoMessageVoiceLastWait，
+   与 +0x1067C 的 时长 + voiceLastWait[速度档] 不是同一个值。 */
+static volatile LONG g_waitUntil2;
+static volatile LONG g_waitDur2;
 static volatile LONG g_voiceTick;   /* 上一条补丁语音开播的时刻（诊断"等了多久才翻页"） */
 static volatile LONG g_curLineLen;  /* 最近一次 compose 出来的这一行有多少字节（cp932） */
 
@@ -296,6 +304,12 @@ static void *g_lastPzBuf;           /* 上一条 pz 语音用的静态缓冲（�
 static volatile LONG g_engVoiceTick;
 static DWORD g_ourBytes;            /* 它创建时声明的字节数（用来判断地址有没有被复用） */
 static void *g_prevBuf;             /* 上一条我们播过的缓冲（换句时要停掉） */
+/* 引擎自己的原生语音（22050 单声道）当前/最近用的 DirectSound 缓冲。
+   补丁语音开播前要把它停掉，否则"上一句原生 + 下一句补丁"会叠音。
+   只在 DS 缓冲钩子装上的时候才有值。 */
+static void *g_nativeBuf;
+static volatile LONG g_nativeBufTick;
+static int   g_stopNative = 1;      /* ini stopnative=0 可关（默认开） */
 /* ---- DirectSound 缓冲登记表（按"创建序号"识别，不能只看指针）---------------
    引擎会复用缓冲地址：44.1k 立体声混音流的缓冲释放后，我们自己的语音缓冲可能
    正好落在同一个地址，于是"按指针匹配"会把语音缓冲当成混音流
@@ -339,6 +353,7 @@ static volatile LONG g_watchTick;   /* 观察窗口起点（我们开播的时�
 static int   g_snapN;               /* 已经取过几个延时快照 */
 static const DWORD g_snapAt[3] = { 300, 1000, 2000 };
 typedef HRESULT (__stdcall *PFN_STOP_FWD)(void *);
+typedef HRESULT (__stdcall *PFN_GETSTAT_FWD)(void *, DWORD *);
 static void *OrigOf(void *self, int slot);
 static BUFREG *RegFind(void *buf);          /* 见混音流观察一节 */
 static void PzDump(const void *p, DWORD len);
@@ -367,6 +382,7 @@ static BOOL g_waveCsOk;
 static BYTE    *g_pcmBuf;                    /* buffer we own, or NULL */
 static DWORD    g_playTick;                  /* 本块 waveOut 开播时刻（WAVSTOP 用） */
 static DWORD    g_playLen;                   /* 本块字节数（0 = 还没播过） */
+static DWORD    g_playRate;                  /* 本块实际采样率（vpk=48k / pak=24k） */
 static char     g_dllDir[MAX_PATH];
 
 static char g_q[QCAP][QLEN];
@@ -572,6 +588,7 @@ int __cdecl JV_OnLoadPack(void *mgr, const char *id);
 int __cdecl JV_OnPlayChannel(void *obj, int ch);
 static void StopWave(void);
 static void StopPrevVoice(void);
+static void StopNativeVoice(void);
 /* 定义在下面（2797）：拦 pz* 的时候要用，先声明 */
 static int PlayPakEntry(int entry, int *outSamples);
 /* 直接从 cdvaw\pz.vpk 解 Ogg 原声（stb_vorbis）—— 不再经过 IMA 重打包 */
@@ -2569,6 +2586,7 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
     if (g_exe && g_pvRet &&
         (unsigned)(g_pvRet - (DWORD)(DWORD_PTR)g_exe) == 0x98E2Cu) {
         StopPrevVoice();
+        StopNativeVoice();
         StopWave();
 
         QLog("PV-BLCLICK", 0, copy);
@@ -2590,11 +2608,12 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
         if (PzEntryOfId(copy, &pvEntry)) {
             int samples = 0;
             StopPrevVoice();
+            StopNativeVoice();
             StopWave();                 /* 先停上一条（正文自播 / 上一次点 ♪） */
             SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
             if (PlayEntryAudio(pvEntry, &samples)) {
                 char b[96];
-                wsprintfA(b, "n=%d rate=%d", samples, g_pakRate);
+                wsprintfA(b, "n=%d rate=%d", samples, g_playRate ? (int)g_playRate : g_pakRate);
                 QLog("PV-SELF", pvEntry, b);
                 g_watchTick = (LONG)GetTickCount();
                 InterlockedExchange(&g_voiceTick, (LONG)GetTickCount());
@@ -2720,7 +2739,7 @@ static void StopWave(void)
             wsprintfA(b, "played=%ums done=%d len=%ub rate=%d",
                       (unsigned)(GetTickCount() - (DWORD)g_playTick),
                       (g_hdr.dwFlags & WHDR_DONE) ? 1 : 0,
-                      (unsigned)g_playLen, g_pakRate);
+                      (unsigned)g_playLen, g_playRate ? (int)g_playRate : g_pakRate);
             QLog("WAVSTOP", 0, b);
         }
         waveOutReset(g_hwo);
@@ -2792,6 +2811,7 @@ static int PlayPcm(BYTE *data, DWORD len, const WAVEFORMATEX *fmt,
     g_hdrPrep = TRUE;
     g_playTick = GetTickCount();
     g_playLen = len;
+    g_playRate = wfx.nSamplesPerSec;
     {
         char b[96];
         wsprintfA(b, "%s %luhz %uch %lub", tag,
@@ -3986,6 +4006,32 @@ static int ReadVoicePct(void)
     return pct;
 }
 
+/* 「自動送り速度」当前档位：0..4（最低..最高）。
+   位置：CGame + 0x364 -> 设置对象 + 0x120（实测拖第二页的滑条只改这一格）。
+   引擎的 5 档等待表也在场景对象里：voiceLastWaitAuto1..5 / noVoiceLastWaitAuto1..5。 */
+#define OFF_AUTOSPEED 0x120
+
+static int ReadAutoSpeedIdx(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    void *cg, *snd;
+    int v;
+
+    if (!g_exe) return -1;
+    if (ImageSize(g_exe) <= 0x1AE554 + 4) return -1;
+    cg = *(void **)(base + 0x1AE554);
+    if (!cg) return -1;
+    __try {
+        snd = *(void **)((BYTE *)cg + OFF_SNDCFG);
+        if (!snd) return -1;
+        v = *(int *)((BYTE *)snd + OFF_AUTOSPEED);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    if (v < 0 || v > 4) return -1;
+    return v;
+}
+
 /* 音声静音 checkbox：同一对象 +0x108，1=开 0=静音（实测：点开变 0，取消回 1） */
 #define OFF_VOICEMUTE 0x108
 
@@ -4364,6 +4410,42 @@ static void StopPrevVoice(void)
     g_prevBuf = NULL;
 }
 
+/* 停掉引擎自己正在播的原生语音（22050 单声道 DirectSound 缓冲）。
+   只在补丁语音要开播时调用；原生→原生的换句仍由引擎自己管。 */
+static void StopNativeVoice(void)
+{
+    void *b = g_nativeBuf;
+    PFN_STOP_FWD st;
+    BUFREG *r;
+    DWORD s0 = 0, s1 = 0;
+
+    if (!g_stopNative || !b) return;
+    r = RegFind(b);
+    if (!r || r->kind != BUFK_VOICE) {
+        g_nativeBuf = NULL;
+        return;
+    }
+    st = (PFN_STOP_FWD)OrigOf(b, 18);
+    if (st) {
+        __try {
+            void **bvt = *(void ***)b;
+            PFN_GETSTAT_FWD gs = (bvt && bvt[9]) ? (PFN_GETSTAT_FWD)bvt[9] : NULL;
+            if (gs) gs(b, &s0);
+            st(b);
+            if (gs) gs(b, &s1);
+            {
+                char dbg[96];
+                wsprintfA(dbg, "ptr=%p before=%lX after=%lX", b,
+                          (unsigned long)s0, (unsigned long)s1);
+                QLog("NATSTOP-PREV", 0, dbg);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            QLog("NATSTOP-FAULT", 0, "");
+        }
+    }
+    g_nativeBuf = NULL;
+}
+
 /* 往引擎的通道槽里写 pzNNNNNN 之后，把原来的内容记下来，过一会儿再放回去。
    槽位是引擎的"请求字段"，PlayChannel 会立刻把 id 拷走并加载语音包；
    如果长期留着我们写的字符串，万一那块内存还有别的用途（活动写真重放、
@@ -4473,25 +4555,55 @@ static void *SceneObj(void *cg)
     return so;
 }
 
-/* 把"语音剩余毫秒"顶到至少 dur（引擎每帧从这个值里减） */
-static int AutoWaitBump(void *cg, int dur)
+/* 引擎给原生语音的两份倒计时（反汇编 0x48DDE0 起）：
+     +0x1067C = 语音时长 + voiceLastWait[当前字幕表示速度档]
+     +0x10810 = 语音时长 + autoMessageVoiceLastWait（默认 500）
+   补丁语音行只读「自動送り速度」当前档位（0..4），然后加本配置里的等待毫秒
+   （speedwait1..5，默认 500/400/300/200/100）；原生行保持引擎原样，不改
+   useAutoModeWait。 */
+static int AutoVoiceWaitMs(void *cg)
+{
+    int idx;
+
+    (void)cg;
+    if (!g_autoWait) return 0;
+    idx = ReadAutoSpeedIdx();
+    if (idx < 0) idx = 2;              /* 读不到按中间档，避免乱等 */
+    return g_speedWait[idx];
+}
+
+static int AutoVoiceMsgMs(void *cg)
+{
+    void *so = SceneObj(cg);
+    int v = 500;
+
+    if (!so) return v;
+    __try {
+        v = (int)*(DWORD *)((BYTE *)so + 0x10798);   /* autoMessageVoiceLastWait */
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        v = 500;
+    }
+    if (v < 0 || v > 60000) v = 500;
+    return v;
+}
+
+/* 把两个"语音剩余毫秒"倒计时分别设成 dur1（+0x1067C）/ dur2（+0x10810）。
+   引擎每帧从这两个值里 sub；原来是"至少推到 dur"，现在按原生口径直接赋值，
+   跟着「自動送り速度」的 5 档表走。 */
+static int AutoWaitBump2(void *cg, int dur1, int dur2)
 {
     void *so;
     int old = -1;
 
-    if (!g_autoWait || dur <= 0) return -1;
+    if (!g_autoWait || dur1 <= 0 || dur2 <= 0) return -1;
     so = SceneObj(cg);
     if (!so) return -1;
     __try {
-        /* 这两个字段都是"语音剩余毫秒"的倒计时（反汇编见 判定_自动模式_等语音吗.md §8）：
-           引擎每帧 `sub`，减到 0 才允许自动翻页。以前只"至少推到 dur"，
-           包补静音之后引擎按流长度把它们算成 6 秒，短句就要干等 6 秒；
-           现在由 worker 每 40ms 改写成我们的真实剩余（见下面 worker 里那段）。 */
         DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
         DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
         old = (int)*rem;
-        if ((int)*len < dur) *len = (DWORD)dur;
-        if ((int)*rem < dur) *rem = (DWORD)dur;
+        *len = (DWORD)dur1;
+        *rem = (DWORD)dur2;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
@@ -4499,30 +4611,39 @@ static int AutoWaitBump(void *cg, int dur)
 }
 
 /* 自播（native=0）也要让「自動字幕送り」等这一条。
-   和 NativePlay 里那段（§4184 那几行）完全一样的套路，唯一的区别是 dur 的来源：
-     · 原生通道只能读 pz.vpk 的 WAV 头 data（"引擎实际会解出来的长度"），
-       比真实声音短一截（~170ms/条），所以要多留余量；
-     · 自播的 PCM 是我们自己解的，n / g_pakRate 就是这条真正要播多久，
-       一个样本不差 —— 不会出现"刚出声就翻页"，也不会多等 7 秒。
-   余量只留固定的 950ms（念完之后再停一下），和原生通道同一个口径。 */
+   时长用真实样本数；等待余量不再固定 950ms，而是：
+     1067C = 语音时长 + voiceLastWaitAuto[自動送り速度档]（5 档 3000/1000/500/300/100）
+     10810 = 语音时长 + autoMessageVoiceLastWait（游戏默认 500）
+   和原生语音行完全同一个口径。 */
 static void SelfWaitBump(int samples)
 {
     void *obj;
-    int dur, old;
+    int dur, dur1, dur2, old, rate;
 
-    if (!g_autoWait || samples <= 0 || g_pakRate <= 0) return;
-    dur = (int)(((__int64)samples * 1000) / (__int64)g_pakRate);
+    if (!g_autoWait || samples <= 0) return;
+    /* 必须用**本块实际播放的采样率**：vpk Ogg 是 48000，24000 是旧 IMA 包
+       的采样率；以前拿 g_pakRate 算 48k 的句子，时长被算成两倍，语音放完
+       还要干等同样的长度（实机感觉'话讲完等 6 秒'）。 */
+    rate = (int)g_playRate;
+    if (rate <= 0) rate = g_pakRate;
+    if (rate <= 0) return;
+    dur = (int)(((__int64)samples * 1000) / (__int64)rate);
     if (dur <= 0) return;
-    dur += 950;
     obj = GameObj();                 /* 拿不到也照样写 g_waitUntil：worker 每 40ms 会用 */
-    old = AutoWaitBump(obj, dur);
+    dur1 = dur + AutoVoiceWaitMs(obj);
+    dur2 = dur + AutoVoiceMsgMs(obj);
+    old = AutoWaitBump2(obj, dur1, dur2);
     {
-        char b[96];
-        InterlockedExchange(&g_waitDur, (LONG)dur);
-        InterlockedExchange(&g_waitUntil, (LONG)GetTickCount() + (LONG)dur);
-        wsprintfA(b, "dur=%d old=%d n=%d rate=%d", dur, old, samples, g_pakRate);
+        char b[128];
+        DWORD now = GetTickCount();
+        InterlockedExchange(&g_waitDur, (LONG)dur1);
+        InterlockedExchange(&g_waitUntil, (LONG)now + (LONG)dur1);
+        InterlockedExchange(&g_waitDur2, (LONG)dur2);
+        InterlockedExchange(&g_waitUntil2, (LONG)now + (LONG)dur2);
+        wsprintfA(b, "dur1=%d dur2=%d old=%d n=%d rate=%d", dur1, dur2, old,
+                  samples, rate);
         QLog("SELFWAIT", 0, b);
-        InterlockedExchange(&g_voiceTick, (LONG)GetTickCount());
+        InterlockedExchange(&g_voiceTick, (LONG)now);
     }
 }
 
@@ -4584,21 +4705,20 @@ static int NativePlay(int entry)
         /* 让「自動字幕送り」也等这一条（见 AutoWaitBump 的注释）。
            先写一次，然后交给 worker 每 40ms 保着，直到这条语音该结束。 */
         if (g_autoWait) {
-            /* dur 用"解码出来的真实长度"：
-               包里每条尾部补了静音（PAD_TO_MS，为了不让连点时漏出上一句），
-               但 WAV 头的 data 长度是"补静音之前"的，比实际能听到的还短一点点
-               （最后一页 granule 的零头），照它倒计时会出现"最后一个字刚出声就翻页"。
-               余量：250ms（解码零头）+ 700ms（念完之后再停一下；1250 太长，减 300）。 */
             int dur = PzDurMs(entry);
-            if (dur > 0) dur += 950;
-            int old = AutoWaitBump(obj, dur);
             if (dur > 0) {
-                char b[72];
-                InterlockedExchange(&g_waitDur, (LONG)dur);
-                InterlockedExchange(&g_waitUntil, (LONG)GetTickCount() + (LONG)dur);
-                wsprintfA(b, "dur=%d old=%d", dur, old);
+                int dur1 = dur + AutoVoiceWaitMs(obj);
+                int dur2 = dur + AutoVoiceMsgMs(obj);
+                int old = AutoWaitBump2(obj, dur1, dur2);
+                char b[96];
+                DWORD now = GetTickCount();
+                InterlockedExchange(&g_waitDur, (LONG)dur1);
+                InterlockedExchange(&g_waitUntil, (LONG)now + (LONG)dur1);
+                InterlockedExchange(&g_waitDur2, (LONG)dur2);
+                InterlockedExchange(&g_waitUntil2, (LONG)now + (LONG)dur2);
+                wsprintfA(b, "dur1=%d dur2=%d old=%d", dur1, dur2, old);
                 QLog("AUTOWAIT", ch, b);
-                InterlockedExchange(&g_voiceTick, (LONG)GetTickCount());
+                InterlockedExchange(&g_voiceTick, (LONG)now);
             }
         }
         g_pzWanted = (LONG)GetTickCount();
@@ -5406,6 +5526,7 @@ static void PumpPlay(void)
     g_pendDone = seq;
     if (entry >= 0) {
         SafeCopy(g_pzOrigId, id, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
+        StopNativeVoice();             /* 上一句若是原生语音，先停掉再播补丁这句 */
         if (g_native) StopPrevVoice();
         if (g_native && NativePlay((int)entry)) return;
         /* 自播：PakPlay 解出完整 PCM 自己 waveOut 播；拿回来的样本数交给
@@ -6173,6 +6294,7 @@ static void __cdecl JV_OnScript(int chapter)
     if (g_curFile != chapter) {
         RestoreSlot(1);
         g_prevBuf = NULL;
+        g_nativeBuf = NULL;
         g_ourBuf = NULL;
         g_seedBuf = NULL;
         g_seedGrp = -1;
@@ -6334,6 +6456,7 @@ static void Replay(const char *id, int viaChannel)
         if (!g_trPC) { QLog("NATIVE-NOTR", 0, copy); return; }
         slot = (char *)obj + OFF_CHANID + (SIZE_T)ch * CHANID_STRIDE;
         StopPrevVoice();
+        StopNativeVoice();
         lstrcpynA(slot, copy, CHANID_STRIDE);
         QLog("NATIVE-PC", ch, copy);
         SafeCopy(g_pzOrigId, copy, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
@@ -6596,25 +6719,23 @@ static DWORD WINAPI Worker(LPVOID param){
                 QLog("PZHEAT", -1, "no audio mgr / no trampoline");
             }
         }
-        /* 补丁语音期间一直保着"语音剩余毫秒"，让自动翻页继续等（见 g_waitUntil 注释） */
-        if (g_autoWait && g_waitUntil) {
-            DWORD noww = GetTickCount();
-            LONG left = (LONG)(g_waitUntil - (LONG)noww);
-            if (left <= 0) {
-                InterlockedExchange(&g_waitUntil, 0);
-            } else {
-                void *cg2 = GameObj();
-                void *so = cg2 ? SceneObj(cg2) : NULL;
-                if (so) {
-                    __try {
-                        DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
-                        DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
-                        /* 两个都是"剩余毫秒"倒计时：每 40ms 改写成我们的真实剩余，
-                           引擎按流长度算出来的 6 秒（包尾部静音）就被顶掉了。 */
-                        *rem = (DWORD)left;
-                        *len = (DWORD)left;
-                    } __except (EXCEPTION_EXECUTE_HANDLER) {
-                    }
+        /* 补丁语音期间一直保着两个"语音剩余毫秒"；只改这两个倒计时，
+           不动 useAutoModeWait —— 原生/无语音行仍按引擎原来的等待表走。 */
+        if (g_autoWait) {
+            void *cg2 = GameObj();
+            void *so = cg2 ? SceneObj(cg2) : NULL;
+            if (so && (g_waitUntil || g_waitUntil2)) {
+                DWORD noww = GetTickCount();
+                LONG left1 = (LONG)(g_waitUntil - (LONG)noww);
+                LONG left2 = (LONG)(g_waitUntil2 - (LONG)noww);
+                __try {
+                    DWORD *rem = (DWORD *)((BYTE *)so + 0x10810);
+                    DWORD *len = (DWORD *)((BYTE *)so + 0x1067C);
+                    if (left1 <= 0) InterlockedExchange(&g_waitUntil, 0);
+                    else *len = (DWORD)left1;
+                    if (left2 <= 0) InterlockedExchange(&g_waitUntil2, 0);
+                    else *rem = (DWORD)left2;
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
                 }
             }
         }
@@ -6845,6 +6966,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "probe"))      g_probe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "safe"))       { g_safe = (int)strtol(val, NULL, 0); if (g_safe) g_native = 0; }
     else if (TrimCmp(key, "dshook"))     g_dshook = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "stopnative")) g_stopNative = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "hookpv"))     g_hookPV = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "hooklp"))     g_hookLP = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "hookpc"))     g_hookPC = (int)strtol(val, NULL, 0);
@@ -6875,6 +6997,12 @@ static void ReadConfig(void)
     /* autowait=1（默认）：把引擎的"语音剩余毫秒"顶上我们的语音时长，
        让「自動字幕送り」也等补丁语音；设 0 回到旧行为 */
     else if (TrimCmp(key, "autowait"))   g_autoWait = (int)strtol(val, NULL, 0);
+    /* speedwait1..5：自動送り速度 最低..最高 五档，语音放完后再等多少毫秒 */
+    else if (TrimCmp(key, "speedwait1")) { int v=(int)strtol(val,NULL,0); if(v>=0&&v<=60000) g_speedWait[0]=v; }
+    else if (TrimCmp(key, "speedwait2")) { int v=(int)strtol(val,NULL,0); if(v>=0&&v<=60000) g_speedWait[1]=v; }
+    else if (TrimCmp(key, "speedwait3")) { int v=(int)strtol(val,NULL,0); if(v>=0&&v<=60000) g_speedWait[2]=v; }
+    else if (TrimCmp(key, "speedwait4")) { int v=(int)strtol(val,NULL,0); if(v>=0&&v<=60000) g_speedWait[3]=v; }
+    else if (TrimCmp(key, "speedwait5")) { int v=(int)strtol(val,NULL,0); if(v>=0&&v<=60000) g_speedWait[4]=v; }
     /* bpchain=0x1067C,0x10810：抓到"取时长"那一枪的 esi 之后，接续盯 esi+这两个偏移 */
     else if (TrimCmp(key, "bpchain")) {
         const char *q = val;
@@ -7561,6 +7689,20 @@ static HRESULT __stdcall ProbePlay(void *self, DWORD a, DWORD b, DWORD c)
     PFN_PLAY f = (PFN_PLAY)OrigOf(self, 12);
     ProbeStack("DSPLAY", (int)a);
     PzPlayTrace(self);      /* §3.1 诊断：无条件（见上面的注释） */
+    /* 引擎自己开始播原生语音：记住这块 22050 单声道缓冲，补丁语音开播时用
+       StopNativeVoice() 把它停掉（否则原生→补丁会叠在一起响）。 */
+    if (g_stopNative) {
+        BUFREG *rv = RegFind(self);
+        if (rv && rv->kind == BUFK_VOICE) {
+            g_nativeBuf = self;
+            g_nativeBufTick = (LONG)GetTickCount();
+            {
+                char nb[64];
+                wsprintfA(nb, "ptr=%p seq=%lu", self, (unsigned long)rv->seq);
+                QLog("NVPLAY", 0, nb);
+            }
+        }
+    }
     /* 尾音清洗（2026-12-12 晚）：引擎会**复用**同一条语音缓冲。
        上一次播放留下的 PCM 在缓冲的尾部，这次只写了 g_ourBytes 这么长，
        多出来的那段还是上一条的声音 —— 实机症状：履历里连点两个 ♪，
@@ -7706,6 +7848,7 @@ static HRESULT __stdcall ProbeStop(void *self)
        拿一个已回收的指针去解引用会直接崩（实机踩过：
        _SnapshotOurBuffer+0x35 / 0xc0000005）。 */
     if (self == g_ourBuf) g_ourBuf = NULL;
+    if (self == g_nativeBuf) g_nativeBuf = NULL;
     if (self == g_pzChkBuf) g_pzChkBuf = NULL;   /* §3.1：停掉后别再碰它（否则可能打到野指针） */
     /* 2026-12-13 深夜：**停掉时清零（PzWipeStopped）已撤** —— 它对所有 pz 缓冲生效，
        连正常剧情那条路也动，实测会让本来干净的句子冒出尾音。 */
@@ -8536,7 +8679,7 @@ static void InstallDsProbe(void)
 
     if (g_safe) { QLog("SAFE", 0, "ds hooks skipped"); return; }
     if (g_dshook == 0) { QLog("DSHOOK", 0, "off"); return; }
-    if (g_dshook < 0 && !g_probe && !g_native) return;
+    if (g_dshook < 0 && !g_probe && !g_native && !g_stopNative) return;
     if (!base) return;
     dos = (IMAGE_DOS_HEADER *)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
