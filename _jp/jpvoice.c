@@ -44,6 +44,9 @@
 #include <stdio.h>
 #include <intrin.h>
 
+#define DR_FLAC_NO_STDIO
+#include "dr_flac.h"
+
 /* ------------------------------------------------------------------ */
 /* embedded sample (voice_mn070040.wav, PCM 48k mono 16 bit)           */
 /* ------------------------------------------------------------------ */
@@ -596,8 +599,10 @@ extern int stb_vorbis_decode_memory(const unsigned char *mem, int len,
                                     int *channels, int *sample_rate, short **output);
 extern void free(void *p);
 static int  g_oggPlay = 1;                  /* ini oggplay=1（默认）：直接解 pz.vpk 的 Ogg */
+static int  g_flacPlay = 0;                 /* ini flacplay=1：优先解 pzflac.vpk 的无损 FLAC */
 static int PlayEntryAudio(int entry, int *outSamples);
 static int PlayVpkEntry(int entry, int *outSamples);
+static int PlayFlacEntry(int entry, int *outSamples);
 /* tentative 定义：真定义在 pak 那一节（约 2700 行），这里只是让 2359 那段的日志能引用 */
 static int g_pakRate;
 /* PlayVoice 钩子里记下的"调用者返回地址"：用来找**谁**要放这条 id（履历 ♪ 的逆向） */
@@ -1857,6 +1862,34 @@ static int RecIsLastFull(unsigned h, int *chap, int *rec)
     return 0;
 }
 
+/* 折行前半截：拼起来的文本还不是整条，但已经是"最近认出的那条记录"的开头。
+   必须先判这个，否则 3 屏长句的第二屏会按 16 字锚窗去认同文本的下一条记录
+   （0107 的 1766/1810 是同文两份），导致第二屏误认成 1810、重播一遍、
+   履历里多出一个 ♪。段键表里有每条记录的每个 16 字窗口，用头/尾两个
+   窗口在"上一条记录"的 0 / n-16 偏移处同时命中即可确认是它的前缀。 */
+static int RecIsLastPrefix(const unsigned char *u8, const int *off, int n,
+                           int *chap, int *rec)
+{
+    int i, tail;
+    unsigned h0, h1;
+
+    if (n < ANCHORCHARS) return 0;
+    tail = n - ANCHORCHARS;
+    h0 = Fnv1a(u8 + off[0], off[ANCHORCHARS] - off[0]);
+    h1 = Fnv1a(u8 + off[tail], off[n] - off[tail]);
+    if (!h0 || !h1) return 0;
+    for (i = 0; i < g_lastRecN; i++) {
+        int c = g_lastRecChap[i], r = g_lastRecVal[i];
+        if (r < 0) continue;
+        if (!RecKeyExists(h0, c, r, 0)) continue;
+        if (!RecKeyExists(h1, c, r, tail)) continue;
+        *chap = c;
+        *rec = r;
+        return 1;
+    }
+    return 0;
+}
+
 static void RecProbe(const char *src)
 {    char buf[900];
     unsigned char u8[1024];
@@ -2044,6 +2077,10 @@ static void RecProbe(const char *src)
            「気付いて片手を上げる。」拼成全文后却跳到重复块的 3292，
            紧接着「やあ、メートヒェン」被带到 3364、「金子さん」被带到 208）。 */
         if (k >= 2 && RecIsLastFull(Fnv1a(u8, off[n]), &chap, &rec)) {
+            hit = 2;
+            break;
+        }
+        if (k >= 2 && RecIsLastPrefix(u8, off, n, &chap, &rec)) {
             hit = 2;
             break;
         }
@@ -3201,9 +3238,136 @@ static int PlayVpkEntry(int entry, int *outSamples)
     return ok;
 }
 
-/* 统一入口：优先直接解 pz.vpk（oggplay=1），不行再退回 IMA 包 */
+/* 无损 FLAC 包（flacplay=1）：cdvaw\pzflac.vpk + pzflac.vtb，条目格式同样是
+   44 字节 WAV 头 + 流；流换成标准 FLAC，由 dr_flac 直接解回 48k 单声道 PCM。
+   与 Ogg 路径完全并列，文件/配置缺失就退回 Ogg，方便随时回滚。 */
+static int PlayFlacEntry(int entry, int *outSamples)
+{
+    char path[MAX_PATH];
+    HANDLE h;
+    DWORD sz, got = 0, off = 0xFFFFFFFFu, i, n, end = 0, blen = 0;
+    BYTE *vb = NULL, *fl = NULL;
+    short *tmp = NULL, *own = NULL;
+    drflac *df = NULL;
+    drflac_uint64 frames, rd;
+    unsigned ch = 0, rate = 0;
+    int ns = 0;
+    WAVEFORMATEX wfx;
+
+    if (outSamples) *outSamples = 0;
+    if (!g_dllDir[0] || entry < 0) return 0;
+
+    wsprintfA(path, "%s\\cdvaw\\pzflac.vtb", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz < 12 || sz > 8u * 1024 * 1024) {
+        CloseHandle(h);
+        return 0;
+    }
+    vb = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz);
+    if (!vb) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, vb, sz, &got, NULL) || got != sz) {
+        HeapFree(GetProcessHeap(), 0, vb);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+
+    n = sz / 12;
+    for (i = 0; i < n; i++) {
+        const BYTE *e = vb + (size_t)i * 12;
+        int v = 0, k, good = 1;
+        if (e[0] != 'p' || e[1] != 'z') continue;
+        for (k = 2; k < 8; k++) {
+            if (e[k] < '0' || e[k] > '9') { good = 0; break; }
+            v = v * 10 + (e[k] - '0');
+        }
+        if (good && v == entry) {
+            off = *(const DWORD *)(e + 8);
+            if (i + 1 < n) end = *(const DWORD *)(vb + (size_t)(i + 1) * 12 + 8);
+            break;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, vb);
+    vb = NULL;
+    if (off == 0xFFFFFFFFu) return 0;
+
+    wsprintfA(path, "%s\\cdvaw\\pzflac.vpk", g_dllDir);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz <= 0x40 + 44) { CloseHandle(h); return 0; }
+    if (end <= off || end > sz - 0x40) end = sz - 0x40;
+    if (end <= off + 44) { CloseHandle(h); return 0; }
+    blen = end - off - 44;
+    fl = (BYTE *)HeapAlloc(GetProcessHeap(), 0, blen);
+    if (!fl) { CloseHandle(h); return 0; }
+    SetFilePointer(h, (LONG)(0x40 + off + 44), NULL, FILE_BEGIN);
+    got = 0;
+    if (!ReadFile(h, fl, blen, &got, NULL) || got < 64) {
+        HeapFree(GetProcessHeap(), 0, fl);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(h);
+
+    df = drflac_open_memory(fl, got, NULL);
+    if (!df) { HeapFree(GetProcessHeap(), 0, fl); return 0; }
+    ch = df->channels;
+    rate = df->sampleRate;
+    frames = df->totalPCMFrameCount;
+    if (ch < 1 || ch > 8 || rate < 8000 || frames < 1 || frames > 100000000u) {
+        drflac_close(df);
+        HeapFree(GetProcessHeap(), 0, fl);
+        return 0;
+    }
+    tmp = (short *)HeapAlloc(GetProcessHeap(), 0,
+                             (size_t)frames * ch * sizeof(short));
+    if (!tmp) {
+        drflac_close(df);
+        HeapFree(GetProcessHeap(), 0, fl);
+        return 0;
+    }
+    rd = drflac_read_pcm_frames_s16(df, frames, tmp);
+    drflac_close(df);
+    HeapFree(GetProcessHeap(), 0, fl);
+    if (rd != frames) { HeapFree(GetProcessHeap(), 0, tmp); return 0; }
+    ns = (int)rd;
+
+    if (ch == 1) {
+        own = tmp;
+    } else {
+        int t, c2, m = ns;
+        own = (short *)HeapAlloc(GetProcessHeap(), 0, (size_t)m * sizeof(short));
+        if (!own) { HeapFree(GetProcessHeap(), 0, tmp); return 0; }
+        for (t = 0; t < m; t++) {
+            int v = 0;
+            for (c2 = 0; c2 < (int)ch; c2++) v += tmp[t * (int)ch + c2];
+            own[t] = (short)(v / (int)ch);
+        }
+        HeapFree(GetProcessHeap(), 0, tmp);
+        tmp = NULL;
+    }
+
+    ApplySelfGain(own, ns);
+    ZeroMemory(&wfx, sizeof(wfx));
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = 1;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = 2;
+    wfx.nSamplesPerSec = (DWORD)rate;
+    wfx.nAvgBytesPerSec = (DWORD)rate * 2;
+    if (outSamples) *outSamples = ns;
+    return PlayPcm((BYTE *)own, (DWORD)ns * 2, &wfx, 1, "flac");
+}
+
+/* 统一入口：优先无损 FLAC（flacplay=1），再解 pz.vpk（oggplay=1），最后 IMA 包 */
 static int PlayEntryAudio(int entry, int *outSamples)
 {
+    if (g_flacPlay && PlayFlacEntry(entry, outSamples)) return 1;
     if (g_oggPlay && PlayVpkEntry(entry, outSamples)) return 1;
     return PlayPakEntry(entry, outSamples);
 }
@@ -6961,6 +7125,7 @@ static void ReadConfig(void)
             else if (TrimCmp(key, "voiceext"))   SafeCopy(g_voiceExt, val, 16, 16);
             else if (TrimCmp(key, "pak"))        SafeCopy(g_pakPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "oggplay"))    g_oggPlay = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "flacplay"))   g_flacPlay = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "autovoice"))  g_autoVoice = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "hooks"))      g_hooks = (int)strtol(val, NULL, 0);
             else if (TrimCmp(key, "probe"))      g_probe = (int)strtol(val, NULL, 0);

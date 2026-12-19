@@ -22,7 +22,9 @@ rc /nologo /fo out\jpvoice.res jpvoice.rc
 if errorlevel 1 goto :fail
 cl /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /c stb_vorbis.c /Fo:out\stb_vorbis.obj
 if errorlevel 1 goto :fail
-cl /nologo /O2 /MT /W3 /utf-8 /LD jpvoice.c out\stb_vorbis.obj out\jpvoice.res /link /OUT:"out\JPVoice.dll" /MACHINE:X86 /RELEASE kernel32.lib user32.lib winmm.lib
+cl /nologo /O2 /MT /W0 /utf-8 /D_CRT_SECURE_NO_WARNINGS /c dr_flac_impl.c /Fo:out\dr_flac.obj
+if errorlevel 1 goto :fail
+cl /nologo /O2 /MT /W3 /utf-8 /LD jpvoice.c out\stb_vorbis.obj out\dr_flac.obj out\jpvoice.res /link /OUT:"out\JPVoice.dll" /MACHINE:X86 /RELEASE kernel32.lib user32.lib winmm.lib
 if errorlevel 1 goto :fail
 
 echo === StartJP.exe ===
