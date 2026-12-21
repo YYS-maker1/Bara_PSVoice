@@ -8,7 +8,7 @@
 
 ## 下载 / 安装
 
-到本仓库 **Releases** 页面下载最新的补丁 zip（v1.3.10 为 `voice_patch_v1.3.10.zip`，
+到本仓库 **Releases** 页面下载最新的补丁 zip（v1.3.11 为 `voice_patch_v1.3.11.zip`，
 含无损 FLAC 语音包和 Ogg 回退包，约 1.9 GB），解压后把里面的文件**覆盖到游戏根目录**
 （`Bara_re.exe` 所在文件夹），以后用 `StartJP.exe` 启动游戏即可。
 安装**不需要删除任何文件**，也不改动游戏本体。
