@@ -24,11 +24,12 @@
    - 20～30 在 PC 剧情中的调用次数是 **0**；
    - 目前生成了 `_analysis/pc_bgm_events.tsv`（1001 条带后续台词锚点）和 `_analysis/pc_bgm_ps2_matches.tsv`（其中能和 PS2 记录对上的 402 条）。
 
-4. **PS2/PSP `.vmc` 的 BGM 命令还没定位。**
-   - 现有 `.vmc` 解码已经能还原文本/语音记录，但 15 个 opcode 里没有直接对应 1～30 音轨号的参数；
-   - 从 `op11`、`op16` 等候选里没有找到可靠的 BGM 号；
-   - 因此“PS 台本 → BGM 播放信息”这一条目前**只完成了一半**：能确认引擎有 `CAdxCtrl::PlayBGM`，但命令/场景表的入口还没找到。
-   - 下一步可以走 PS2 ELF 里 `CAdxCtrl::PlayBGM` 的调用链，或在 PS2/PSP 运行时抓 BGM 调用。
+4. **PS2/PSP `.vmc` 的 BGM 命令已定位。**
+   - 不是单独 opcode，而是系统命令 `op18(1,3,2)` + `argc` + 参数；参数是 `[0, mode, track]`（`mode` 0=播放、1=淡入、2=停止）；
+   - PS2/PSP 的 18 个剧情文件各有 826 条 BGM 命令，`(argc,args)` 序列逐条完全相同；曲目 20～27 在剧情里实际使用 102 条，28～30 未使用；
+   - 运行时已在 `op.vmc` 0x6340 验证：`[0,0,24]` → CGame BGM 字段 24；
+   - 抽取脚本 `_analysis/re/vmc_bgm_extract.py`，产物 `_analysis/ps2_bgm_events.tsv` / `psp_bgm_events.tsv`。
+   - **注意**：PC 与 PS2/PSP 的配乐安排并非只差 20～27；旧曲（1～19）的分配也不同。要在 PC 剧情里使用 PS 曲目，需要先选择“只覆盖新曲点”还是“全量覆盖”（见 §2.3、§5）。
 
 5. **现有 PC 日志里没有 BGM 信息。**
    - 之前日志只有 `LINE` / `VMIP` / `VMSTATE` / 语音事件；
@@ -181,39 +182,59 @@ PS2 AFS02 同样有 30 个立体声 BGM。以曲目 20（条目 236）为例：
 
 三边 loop 时间一致，只是 PS2 是 48 kHz。若目标是最高音质，PS2 48 kHz ADX 比 PSP 44.1 kHz 更适合做素材；但二者都还是有损 ADX。
 
-### 2.3 PS2/PSP `.vmc` 的 BGM 命令
+### 2.3 PS2/PSP `.vmc` 的 BGM 命令（已定位）
 
-现有 `.vmc` 解码器能精确解析 15 个 opcode：
-
-```text
-0,1,2,4,6,7,8,9,10,17,19  -> 0 参数
-3,12,13,14,15              -> 1 参数
-11,16                      -> 2 参数
-18,20                      -> 3 参数
-```
-
-- `op18` / `op20` 是台词记录的起止；
-- `op3` 是池指针/字面量；
-- 目前没有发现“曲目号 1～30”的 BGM 命令参数。
-
-初步检查过：
-
-- `op11(3,0)`：出现很多，不是曲目号；
-- `op16(3,0/6/25/26/...)`：看起来像场景/效果类，不像完整 BGM 号；
-- `op3` 常量 1～30：大多是坐标、窗口宽度、变量值等，不能直接当曲目号。
-
-PS2 ELF 里确实有 BGM 相关字符串，可作为下一步的入口：
+**结论：BGM 不是“带一个曲目号参数的 opcode”，而是 VMC 的系统命令 #2。** PS2 与 PSP 的脚本里，形式完全相同：
 
 ```text
-CAdxCtrl::PlayBGM() not found [%s]
-CAdxCtrl::PlayVoice() not found [%s]
-%02d.adx
-bgmlist.txt
-bgm_cur1 / bgm_cur2 / bgm_cur01
-Bgmmenu.cpp
+op18(1, 3, 2)      # 系统命令，表索引 2 → CGame 高层命令 0x33330007
+op0
+op3(argc)          # 参数个数（实际总是 3）
+op0
+op3(arg0)          # 始终 0
+op0
+op3(arg1)          # 0=播放；1=淡入；2=停止
+op0
+op3(arg2)          # 曲目 1..30；停止时为 0
+op0                # 执行
 ```
 
-这说明 PS2 引擎有 `CAdxCtrl::PlayBGM`，但该函数是被脚本命令、场景表还是背景加载器调用，还没有定位。**从 PS 台本提取 BGM 目前不能直接完成**，需要继续反 PS2 ELF 或做 PS2/PSP 运行时追踪。
+- `0x33330007` 正是 PC/PS2 共用的 BGM 高层命令号。PS2 的 CGame 命令执行器（vtable+8）收到的是 `argc=3, argv=[0, mode, track]`。
+- 判断“这是 BGM 命令”的关键是 `op18` 的第三个参数 = 2；后面固定跟 `argc` 个 `op3` 参数，而不是单个 1～30 的 opcode 参数。
+- 旧版 `vmc_pairs` 把 `op18(1,3,2)` 也当成台词记录开始（它只检查 `op18(1,...)`），所以 BGM 指令会混进“行记录”，导致上下文错位；抽取 BGM 时要单独按 `op18(?,3,2)` 识别。
+- 之前“BGM 在背景切换时变化”是相邻命令造成的错觉：`bg`、`ta` 指令和 BGM 指令紧挨着，但 BGM 是独立命令，不是 `bg` 的附属字段。
+
+运行时验证（PCSX2，CGame 对象基址 `0x40ba70`，BGM 字段 `+0x2188 = 0x40dbf8`）：
+
+| VMC 位置 | 命令参数 | CGame BGM 字段 |
+|---|---|---|
+| `op` `0x3e56` | `[0, 0, 8]` | 8 |
+| `op` `0x5273` | `[0, 0, 1]` | 1 |
+| `op` `0x58fa` | `[0, 2, 0]` | -1（停止） |
+| `op` `0x6340` | `[0, 0, 24]` | 24（新曲，PS2/PSP 剧情中实际使用） |
+| `op` `0x89aa` | `[0, 0, 26]` | 26（静态抽取；未继续运行到这一处，未做实机确认） |
+
+在 CGame 高层命令处加日志也能直接看到 `0x33330007, argc=3, argv=[0,0,24]` 和 `[0,2,0]`，与 VMC 参数一致。
+
+**全量抽取**：`_analysis/re/vmc_bgm_extract.py` 按上述格式扫描全部 17 章 + 序章（`op`）：
+
+- PS2 VMC：**826** 条 BGM 命令；PSP VMC：**826** 条，且 18 个文件的 `(argc, args)` 序列逐条相同。
+- 曲目 20～27 在剧情中实际使用：20:6、21:12、22:5、23:15、24:28、25:20、26:9、27:7，合计 **102** 条；28～30 在剧情中未使用。
+- 按章新曲命令数：0102 12、0103 10、0104 6、0105 11、0106 12、0107 8、0109 17、0304 5、0305 1、0306 1、0307 4、0405 0、0406 1、0407 2、0506 0、0507 1、0607 9、op 2。
+- `0109` 是 PS2/PSP 有、PC `spt` 没有的章节；PC 侧只有 16 个正章。`0109` 中有 17 条新曲命令。
+- 抽取结果：`_analysis/ps2_bgm_events.tsv`、`_analysis/psp_bgm_events.tsv`（按 `.gitignore` 不入库，可重跑脚本生成）。
+- PS2 `AFS01.AFS` 的 #1257 里包含 `bgmlist.txt`、`scene.dat` 等；`bgmlist.txt` 与 PC 的 30 首曲目表完全一致，**曲目号 1～30 在 PC/PS2/PSP 间是同一套编号**。
+
+**与 PC 的配乐差异（重要）**：
+
+- PC 剧情只用到 1～19，但 PS2/PSP 并不是在 PC 曲目上“补 20～27”：整套配乐安排都与 PC 不同。
+- PC 16 个正章共 1001 条 BGM 命令（含 275 条停止），PS2 17 个正章 + 序章共 826 条（含 248 条停止）。
+- PC 全脚本（含序章等）大量使用 9/10/11（206/120/92 次），PS2 全部剧情脚本大量使用 8（152 次），另外 20～27 共 102 次。例如 PC `0102`（含序章外）开始是曲目 9，PS2 `0102` 开始是曲目 16。
+- 所以“剧情里用 PSP BGM”有三条不同范围，必须选一条：
+  1. **只让音盘选择列出/播放 20～30**（已完成；PC 原 Ogg）；
+  2. **只覆盖 PS2/PSP 使用新曲的 102 个点**（混合配乐，需要处理旧曲/静音）；
+  3. **完整按 PS2/PSP 的 BGM 序列覆盖 PC**（需要 PC BGM 命令→PS 事件的全量对齐，以及 DLL 运行时接管）。
+- 目前只完成了 1 和“PS 侧 BGM 命令定位/全量抽取”；2/3 尚未实现。
 
 ## 3. 现有 PC 日志有没有 BGM
 
@@ -302,16 +323,17 @@ CGame +0x2d8                   = CWaveMusic* [2]
 
 ## 6. 下一步清单
 
-1. 在游戏副本里追加 `listenbgmlist.xtx` 的 20～30，实测音盘选择能否列出、能否播放；同时确认 `MUSICFLAG` 是否要补。
+1. ~~在游戏副本里追加 `listenbgmlist.xtx` 的 20～30，实测音盘选择能否列出、能否播放；同时确认 `MUSICFLAG` 是否要补。~~ 已完成：用户实机确认 20～30 可列出、可播放，`MUSICFLAG` 未阻挡。
 2. 明确“无损”定义：
    - 接受 PC Ogg（最小改动），
    - 接受 PSP ADX→FLAC / PS2 ADX→FLAC（需要自定义播放器），
    - 还是有额外无损母带。
-3. PS 侧 BGM 提取：
-   - 从 PS2 ELF 的 `CAdxCtrl::PlayBGM` 调用链反推脚本命令/场景表；
-   - 或对 PS2/PSP 做运行时 BGM 调用抓取；
-   - 确认后再生成 PS 曲目序列，并与 PC 的 `pc_bgm_events.tsv` 对齐。
-4. 若走自定义 BGM 播放：先在 JPVoice 里加一个“只记录不播放”的 BGM 钩子（`0x521780` / `0x33330007`），跑一段 PC 剧情验证静态提取结果，再做接管。
+3. ~~PS 侧 BGM 提取~~ 已完成：
+   - 命令格式 = `op18(1,3,2)` + `argc` + 3 个参数（`[0,mode,track]`）；
+   - PS2 与 PSP 的 18 个剧情文件序列完全一致；`vmc_bgm_extract.py` 已导出 826 条；
+   - 曲目 20～27 实际使用 102 条，28～30 剧情未用；`0109` 为 PS2/PSP 独有章节。
+4. 选择了 2/3 之后：先把 PS 事件与 PC `pc_bgm_events.tsv` 对齐（优先按台词/语音锚点，不能只按曲目号），再决定是改 SPT 还是在 JPVoice 里加运行时覆盖表。
+5. 若走自定义 BGM 播放：先在 JPVoice 里加一个“只记录不播放”的 BGM 钩子（`0x521780` / `0x33330007`），跑一段 PC 剧情验证静态提取结果，再做接管。
 
 ## 7. 相关文件
 
@@ -319,6 +341,8 @@ CGame +0x2d8                   = CWaveMusic* [2]
 - 说明：下面的 `.tsv` 分析产物被仓库 `.gitignore` 忽略；需要时重跑上面的脚本即可生成（不进入发布包）。
 - PC BGM 事件：`_analysis/pc_bgm_events.tsv`
 - PC→PS2 锚点匹配：`_analysis/pc_bgm_ps2_matches.tsv`
+- PS2 BGM 事件：`_analysis/ps2_bgm_events.tsv`
+- PSP BGM 事件：`_analysis/psp_bgm_events.tsv`
 - PSP→PC 曲目映射：`_analysis/psp_bgm_map.tsv`
 - 旧语音/引擎记录：`_analysis/引擎语音机制.md`（6.7 节有 BGM DirectSound 栈）
 - 存档 `MUSICFLAG` 说明：`_analysis/交接_2026-12-10.md`
@@ -329,6 +353,7 @@ CGame +0x2d8                   = CWaveMusic* [2]
 - `pc_bgm_events.py`：提取 PC 剧情 BGM 命令和曲目统计
 - `pc_bgm_anchors2.py`：把 BGM 命令关联到后续台词，并按文本匹配 PS2 记录
 - `pc_bgm_export.py`：导出干净的 `pc_bgm_events.tsv` / `pc_bgm_ps2_matches.tsv`
+- `vmc_bgm_extract.py`：按 `op18(1,3,2)` 抽取 PS2/PSP 的 BGM 命令（本报告 §2.3 的命令格式）
 - `decode_pc_bgm.py`、`bgm_chroma.py`、`bgm_cmp_avg.py`：PC/PSP BGM 解码与指纹对应
 - `psp_bgm_map.py`：生成 PSP AFS 条目 ↔ 曲目 ↔ loop 长度表
 - `vmc_cmdstats.py`、`vmc_constnext.py`、`vmc_around_rec.py`：PS `.vmc` 的 BGM 候选排查

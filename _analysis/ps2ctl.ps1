@@ -30,6 +30,8 @@ if ($Action -eq "key") {
     # $Name = 键名，如 F1 / RETURN / DOWN
     $map = @{ 'F1'=0x70; 'F2'=0x71; 'F3'=0x72; 'RETURN'=0x0D; 'ESC'=0x1B; 'SPACE'=0x20;
               'DOWN'=0x28; 'UP'=0x26; 'LEFT'=0x25; 'RIGHT'=0x27; 'X'=0x58; 'Z'=0x5A;
+              'J'=0x4A; 'K'=0x4B; 'L'=0x4C; '1'=0x31; '2'=0x32;
+              'E'=0x45; 'D'=0x44; 'S'=0x53; 'F'=0x46;
               'ENTER'=0x0D; 'TAB'=0x09 }
     $vk = $map[$Name.ToUpper()]
     if (-not $vk) { "unknown key $Name"; exit 1 }
