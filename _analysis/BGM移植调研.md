@@ -397,3 +397,25 @@ CGame +0x2d8                   = CWaveMusic* [2]
 - `decode_pc_bgm.py`、`bgm_chroma.py`、`bgm_cmp_avg.py`：PC/PSP BGM 解码与指纹对应
 - `psp_bgm_map.py`：生成 PSP AFS 条目 ↔ 曲目 ↔ loop 长度表
 - `vmc_cmdstats.py`、`vmc_constnext.py`、`vmc_around_rec.py`：PS `.vmc` 的 BGM 候选排查
+
+## 8. 2026-12-24：事件级政策与运行期
+
+- 事件级离线表：`_analysis/event_bgm_policy.tsv`（生成脚本 `_analysis/re/bgm_event_policy.py`，摘要 `_analysis/BGM事件级策略摘要.md`）。
+  - 以用户填好的 `_answer/scene_match.tsv` 作事件级真值：331 个活动写真有 PS 对应，151 个 PC 独有。
+  - 16 正章内 PC BGM cue 1001 条：common 737（`SUPPRESS_PC`）、PC-only 247（`PASS_PC`）、mixed 5、unresolved 12；
+    PS cue 779 条：common 742（`INJECT_PS`）、PC-only 20（`SKIP_PS_PC_ONLY`）、mixed 6、unresolved 11。
+  - 20～30 新曲：事件范围内共 83 条，common 74 条可注入，PC-only 8 条跳过，mixed 1 条待消歧。
+  - 事件入口表 `_analysis/event_bgm_entry.tsv`：345 个入口组，256 个 `SYNC_PS`、88 个 `SYNC_PC`、1 个冲突；
+    `お願い` / `雨` 等已作验收。
+- 运行期实现（`_jp/jpvoice.c`）：
+  - `JPVoice.ini` 的 `bgm=1` 打开、`bgm=0` 关闭（默认源码关闭；测试配置已打开）。
+  - 钩 PC 脚本 BGM 高级处理器 `RVA 0x30EE0`；PC BGM 命令先入队，在**下一句台词**的 compose
+    时按 `_analysis/bgm_runtime_linepolicy.tsv` 的逐行事件归属处理（common 丢弃、PC-only/无事件放行）。
+    因此静态 SPT 线性抽取未覆盖的分支 BGM 命令也能按事件处理。
+  - PS BGM cue 按 `(章, 旧条号)` 注入；事件入口用 `ENTRY_SYNC` 同步 PS/PC 目标曲目。
+  - 已实测：`rec=84` 入口把 track 9 切到 PS 的 track 25；0105 主线分支 BGM 在 common 事件内被丢弃；
+    PC-only 活动写真 `g04_s024` 的排队 PC BGM 正常放行；PS mode 0/2 注入生效。
+  - 运行期表：`_analysis/bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`、`bgm_runtime_entry.tsv`、
+    `bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。
+- 当前未解决：34 个 mixed/unresolved 点（事件路径/flag 消歧）、`op`/`ROSE_backscript`/`syuki`/PS-only 额外脚本范围、
+  以及实际 FLAC 音源替换（当前仍用 PC 自带 Ogg/原引擎播放）。

@@ -45,11 +45,32 @@
 
 PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，该事件内的 PC cue 一律 `SUPPRESS_PC`，PS cue 一律 `INJECT_PS`；即使 PC 的脚本更长，也不会因为多出来的台词/段落在本地改回 PC。
 
+## ENTRY_SYNC（事件入口状态同步）
+
+- 入口组（按 `(章, 事件第一句的旧条号)` 去重）：345 组
+  - SYNC_PS：256
+  - SYNC_PC：88
+  - SKIP_PC_ENTRY：0
+  - CONFLICT：1
+  - UNRESOLVED：0
+- 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，标 `SKIP_PC_ENTRY`，让原 PC 命令自己设置，避免覆盖。
+- 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；运行时只需 `(章, rec)`，不需要 event ID。
+
+## 运行期实现（JPVoice.dll，2026-12-24）
+
+- `JPVoice.ini` 的 `bgm=1` 打开事件级 BGM 接管；`bgm=0` 关闭，回到原 PC 行为。`bgmdebug=1` 只控制 BGM 日志，仍需 `verbose=1`。
+
+- 钩 `RVA 0x30EE0`（PC 脚本 BGM 高级处理器）并安装脚本 VM 入口钩。PC BGM 命令不立即播放，而是进入队列；在**下一句显示台词**的 compose 时按 `bgm_runtime_linepolicy.tsv` 的逐行事件归属决定：common 丢弃，PC-only/无事件放行。这样连静态 SPT 线性抽取未覆盖的分支 BGM 命令也能按事件处理。逐行策略表共 40881 行。
+
+- PS BGM cue 仍按 `(章, 旧条号)` 在对应台词点注入；`event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句同步 PS/PC 目标状态。已实测事件入口 `rec=84` 将 BGM 从 track 9 切到 PS 的 track 25，并实测 0304 的 `お願い`/0105 主线的 PS cue 注入与 PC BGM 丢弃。
+
+- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`、`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。
+
+- 注意：本摘要里的 1001 条 PC cue 是静态 SPT 线性抽取的集合；运行期的队列 + 逐行策略还覆盖未抽到的分支 BGM 命令，因此实际被抑制/放行的 PC BGM 点数会多于 1001。
+
 ## 当前限制
 
-- 初版只做 cue 级动作；事件入口的 BGM 状态同步（`ENTRY_SYNC`）还没写入；下一步需要把每个事件第一句的 PC/PS 目标曲目补上。
-
-- `mixed` 5 个 PC 点、6 个 PS 点尚需事件路径/flag 消歧；`unresolved` 12 个 PC 点、11 个 PS 点没有事件标签或没有 PC anchor。
+- `mixed` 5 个 PC 点、6 个 PS 点尚需事件路径/flag 消歧；`unresolved` 12 个 PC 点、11 个 PS 点没有事件标签或没有 PC anchor。运行期这些点默认按 PC（`bgmconflict=0`）；`bgmconflict=1` 可让 LINE 层的 mixed 点也丢弃 PC 命令，但不会补 PS，且可能误伤 PC-only 分支，未启用。
 
 - `op`、`ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，已放入 `event_bgm_out_of_scope.tsv`。
 

@@ -592,6 +592,8 @@ int __cdecl JV_OnPlayChannel(void *obj, int ch);
 static void StopWave(void);
 static void StopPrevVoice(void);
 static void StopNativeVoice(void);
+static void BgmOnLine(int chap, int rec);
+static void BgmQueueDrop(void);
 /* 定义在下面（2797）：拦 pz* 的时候要用，先声明 */
 static int PlayPakEntry(int entry, int *outSamples);
 /* 直接从 cdvaw\pz.vpk 解 Ogg 原声（stb_vorbis）—— 不再经过 IMA 重打包 */
@@ -2175,6 +2177,11 @@ static void RecProbe(const char *src)
         g_lastHitChap = chap;
         g_lastHitRec = rec;
         g_recLastChap = chap;
+        /* 新的正文行（不是履历整屏重刷、不是折行第二屏）：触发 BGM 事件入口
+           同步和 PS cue 注入。这里在 compose 阶段，早于这一行真正画出；
+           后续的 voice 逻辑照旧。 */
+        if (!g_recBurstSuppress)
+            BgmOnLine(chap, rec);
         SetLastRec(chap, rec);         /* 下一句只看这条之后的记录 */
         if (vid && vid[0] == '-' && vid[1] == 0) {
             /* recvoice 里写 "-" = 问卷明确"这行不播"：
@@ -3641,6 +3648,19 @@ static int  g_hookPV = 1, g_hookLP = 1, g_hookPC = 1;
 /* 观察用的 VoiceCmd 钩子：默认关。它们对功能没有任何贡献，
    而且 0x30200 那个函数的前序指令刚好 9 字节，以前按 6 字节打补丁会切坏。 */
 static int  g_vcprobe = 0;
+/* ---- BGM event-policy override -------------------------------------
+   bgm=1: load the compiled event-level BGM policy tables and override the
+   PC script BGM handler.  The runtime keys are (chapter, script IP) for a
+   PC BGM command and (chapter, old rec) for a line-triggered PS cue.  No
+   activity-photo event ID is read at runtime. */
+static int  g_bgmPolicy = 0;
+static int  g_bgmDebug = 0;
+static int  g_bgmConflictPs = 0;     /* 0 = unresolved/mixed passes PC */
+static char g_bgmOverridePath[MAX_PATH];
+static char g_bgmInjectPath[MAX_PATH];
+static char g_bgmEntryPath[MAX_PATH];
+static char g_bgmChapterPath[MAX_PATH];
+static char g_bgmLinePath[MAX_PATH];
 /* 1 = 装"记录号"探针（消息窗口 0x487A0 + 文本合成 0x17420），只记日志 */
 static int  g_recProbe = 0;
 /* 1 = 装脚本 VM 入口钩子（RVA 0x6EB20），只取 VM 对象、不为每行打 IP */
@@ -6451,6 +6471,7 @@ static void FlushIfQuiet(void)
 static void __cdecl JV_OnScript(int chapter)
 {
     if (chapter <= 0) return;
+    BgmQueueDrop();
     g_chapterHint = chapter;
     /* 换章 = 上一场的东西全作废：CGame 可能被重建，通道槽、我们播过的缓冲、
        预热用的缓冲都可能已经不是同一块内存。这里一律丢掉，别再拿去用。
@@ -6597,6 +6618,727 @@ static void *GameObj(void)
     }
     g_gameObj = (LONG)(LONG_PTR)obj;
     return obj;
+}
+
+/* ------------------------------------------------------------------ */
+/* BGM event policy runtime                                            */
+/*                                                                     */
+/* The PC script BGM command ultimately goes through the high-level    */
+/* handler at RVA 0x30EE0.  We hook that entry, so suppressing a PC    */
+/* command also skips the engine's own BGM bookkeeping.  PS cues are   */
+/* replayed by calling the same handler with the PC argument layout:   */
+/*   track 1..30 -> argc=2, argv={track, 0}                            */
+/*   stop         -> argc=1, argv={-1}                                 */
+/* No activity-photo event ID is read.  Runtime keys are               */
+/*   PC command: (chapter, script IP)                                  */
+/*   line cue  : (chapter, old JPVoice.recs rec)                       */
+/* ------------------------------------------------------------------ */
+#define RVA_BGMCMD       0x30EE0u
+#define BGM_OV_MAX       2048
+#define BGM_INJ_MAX      2048
+#define BGM_ENTRY_MAX    1024
+#define BGM_CH_MAX       64
+#define BGM_LINE_MAX     131072
+#define BGMQ_MAX         32
+
+#define BGM_OV_PASS      0
+#define BGM_OV_SUPPRESS  1
+#define BGM_OV_CONFLICT  2
+
+#define BGM_INJ_INJECT   1
+#define BGM_INJ_SKIP     2
+#define BGM_INJ_CONFLICT 3
+#define BGM_INJ_OTHER    4
+
+#define BGM_ENTRY_SYNC_PS 1
+#define BGM_ENTRY_SYNC_PC 2
+#define BGM_ENTRY_SKIP    3
+#define BGM_ENTRY_CONFLICT 4
+#define BGM_ENTRY_UNRESOLVED 5
+
+typedef struct { int chapter, ip, action; } BGM_OV;
+typedef struct { int chapter, rec, cmd, mode, track, action; } BGM_INJ;
+typedef struct { int chapter, rec, action, track; } BGM_ENTRY;
+typedef struct { int end, chapter; } BGM_CH;
+typedef struct { int chapter, rec, policy; } BGM_LINE;
+typedef struct { int argc; int argv[4]; int chapter, ip; } BGMQ;
+
+static BGM_OV    *g_bgmOv;
+static int        g_bgmOvN;
+static BGM_INJ   *g_bgmInj;
+static int        g_bgmInjN;
+static BGM_ENTRY *g_bgmEntry;
+static int        g_bgmEntryN;
+static BGM_CH    *g_bgmCh;
+static int        g_bgmChN;
+static BGM_LINE  *g_bgmLines;
+static int        g_bgmLinesN;
+static void      *g_tgBgmCmd, *g_trBgmCmd;
+static int        g_bgmGuard;
+static BGMQ       g_bgmQ[BGMQ_MAX];
+static int        g_bgmQN;
+static DWORD      g_bgmQTick;
+static CRITICAL_SECTION g_bgmCs;
+static int        g_bgmCsOk;
+
+static void *BgmReadFile(const char *path, DWORD *outSize)
+{
+    HANDLE h;
+    DWORD size, got = 0;
+    char *buf;
+
+    if (outSize) *outSize = 0;
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    size = GetFileSize(h, NULL);
+    if (size == 0 || size == INVALID_FILE_SIZE || size > (4u << 20)) {
+        CloseHandle(h);
+        return NULL;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    if (!buf) { CloseHandle(h); return NULL; }
+    if (!ReadFile(h, buf, size, &got, NULL)) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        CloseHandle(h);
+        return NULL;
+    }
+    buf[got] = 0;
+    CloseHandle(h);
+    if (outSize) *outSize = got;
+    return buf;
+}
+
+static int BgmSplit(char *line, char **cols, int max)
+{
+    int n = 0;
+    char *p = line;
+
+    while (n < max) {
+        char *t;
+        cols[n++] = p;
+        t = p;
+        while (*t && *t != '\t' && *t != '\r' && *t != '\n') t++;
+        if (*t) {
+            char c = *t;
+            *t = 0;
+            if (c == '\t') { p = t + 1; continue; }
+        }
+        break;
+    }
+    return n;
+}
+
+static char *BgmNextLine(char **pp)
+{
+    char *p = *pp;
+    char *line;
+    if (!p) return NULL;
+    while (*p == '\r' || *p == '\n') p++;
+    if (!*p) { *pp = p; return NULL; }
+    line = p;
+    while (*p && *p != '\r' && *p != '\n') p++;
+    if (*p) { *p = 0; p++; }
+    *pp = p;
+    return line;
+}
+
+static int BgmLoadChapters(void)
+{
+    DWORD n = 0, i;
+    char *buf = BgmReadFile(g_bgmChapterPath, &n);
+    char *p, *line;
+    if (!buf) return 0;
+    g_bgmCh = (BGM_CH *)HeapAlloc(GetProcessHeap(), 0, sizeof(BGM_CH) * BGM_CH_MAX);
+    if (!g_bgmCh) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    g_bgmChN = 0;
+    p = buf;
+    while ((line = BgmNextLine(&p)) != NULL) {
+        char *c[8];
+        int k;
+        if (line[0] == '#' || line[0] == ';' || !line[0]) continue;
+        k = BgmSplit(line, c, 8);
+        if (k < 2 || strcmp(c[0], "end") == 0) continue;
+        if (g_bgmChN >= BGM_CH_MAX) break;
+        g_bgmCh[g_bgmChN].end = (int)strtol(c[0], NULL, 10);
+        g_bgmCh[g_bgmChN].chapter = (int)strtol(c[1], NULL, 10);
+        g_bgmChN++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    for (i = 0; i < (DWORD)g_bgmChN; i++) {
+        if (!g_bgmCh[i].chapter) return 0;
+    }
+    return g_bgmChN > 0;
+}
+
+static int BgmLoadOverride(void)
+{
+    DWORD n = 0;
+    char *buf = BgmReadFile(g_bgmOverridePath, &n);
+    char *p, *line;
+    if (!buf) return 0;
+    g_bgmOv = (BGM_OV *)HeapAlloc(GetProcessHeap(), 0, sizeof(BGM_OV) * BGM_OV_MAX);
+    if (!g_bgmOv) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    g_bgmOvN = 0;
+    p = buf;
+    while ((line = BgmNextLine(&p)) != NULL) {
+        char *c[8];
+        int k, act;
+        if (line[0] == '#' || line[0] == ';' || !line[0]) continue;
+        k = BgmSplit(line, c, 8);
+        if (k < 3 || strcmp(c[0], "chapter") == 0) continue;
+        act = BGM_OV_PASS;
+        if (strcmp(c[2], "SUPPRESS_PC") == 0) act = BGM_OV_SUPPRESS;
+        else if (strcmp(c[2], "CONFLICT") == 0) act = BGM_OV_CONFLICT;
+        if (g_bgmOvN >= BGM_OV_MAX) break;
+        g_bgmOv[g_bgmOvN].chapter = (int)strtol(c[0], NULL, 10);
+        g_bgmOv[g_bgmOvN].ip = (int)strtol(c[1], NULL, 10);
+        g_bgmOv[g_bgmOvN].action = act;
+        g_bgmOvN++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return g_bgmOvN > 0;
+}
+
+static int BgmLoadInject(void)
+{
+    DWORD n = 0;
+    char *buf = BgmReadFile(g_bgmInjectPath, &n);
+    char *p, *line;
+    if (!buf) return 0;
+    g_bgmInj = (BGM_INJ *)HeapAlloc(GetProcessHeap(), 0, sizeof(BGM_INJ) * BGM_INJ_MAX);
+    if (!g_bgmInj) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    g_bgmInjN = 0;
+    p = buf;
+    while ((line = BgmNextLine(&p)) != NULL) {
+        char *c[12];
+        int k, act;
+        if (line[0] == '#' || line[0] == ';' || !line[0]) continue;
+        k = BgmSplit(line, c, 12);
+        if (k < 6 || strcmp(c[0], "chapter") == 0) continue;
+        act = BGM_INJ_OTHER;
+        if (strcmp(c[5], "INJECT_PS") == 0) act = BGM_INJ_INJECT;
+        else if (strcmp(c[5], "SKIP_PS_PC_ONLY") == 0) act = BGM_INJ_SKIP;
+        else if (strcmp(c[5], "CONFLICT") == 0) act = BGM_INJ_CONFLICT;
+        if (g_bgmInjN >= BGM_INJ_MAX) break;
+        g_bgmInj[g_bgmInjN].chapter = (int)strtol(c[0], NULL, 10);
+        g_bgmInj[g_bgmInjN].rec = (int)strtol(c[1], NULL, 10);
+        g_bgmInj[g_bgmInjN].cmd = (int)strtol(c[2], NULL, 10);
+        g_bgmInj[g_bgmInjN].mode = (int)strtol(c[3], NULL, 10);
+        g_bgmInj[g_bgmInjN].track = (int)strtol(c[4], NULL, 10);
+        g_bgmInj[g_bgmInjN].action = act;
+        g_bgmInjN++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return g_bgmInjN > 0;
+}
+
+static int BgmLoadEntry(void)
+{
+    DWORD n = 0;
+    char *buf = BgmReadFile(g_bgmEntryPath, &n);
+    char *p, *line;
+    if (!buf) return 0;
+    g_bgmEntry = (BGM_ENTRY *)HeapAlloc(GetProcessHeap(), 0, sizeof(BGM_ENTRY) * BGM_ENTRY_MAX);
+    if (!g_bgmEntry) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    g_bgmEntryN = 0;
+    p = buf;
+    while ((line = BgmNextLine(&p)) != NULL) {
+        char *c[10];
+        int k, act;
+        if (line[0] == '#' || line[0] == ';' || !line[0]) continue;
+        k = BgmSplit(line, c, 10);
+        if (k < 4 || strcmp(c[0], "chapter") == 0) continue;
+        act = BGM_ENTRY_UNRESOLVED;
+        if (strcmp(c[2], "SYNC_PS") == 0) act = BGM_ENTRY_SYNC_PS;
+        else if (strcmp(c[2], "SYNC_PC") == 0) act = BGM_ENTRY_SYNC_PC;
+        else if (strcmp(c[2], "SKIP_PC_ENTRY") == 0) act = BGM_ENTRY_SKIP;
+        else if (strcmp(c[2], "CONFLICT") == 0) act = BGM_ENTRY_CONFLICT;
+        if (g_bgmEntryN >= BGM_ENTRY_MAX) break;
+        g_bgmEntry[g_bgmEntryN].chapter = (int)strtol(c[0], NULL, 10);
+        g_bgmEntry[g_bgmEntryN].rec = (int)strtol(c[1], NULL, 10);
+        g_bgmEntry[g_bgmEntryN].action = act;
+        g_bgmEntry[g_bgmEntryN].track = (int)strtol(c[3], NULL, 10);
+        g_bgmEntryN++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return g_bgmEntryN > 0;
+}
+
+static int BgmLoadLine(void)
+{
+    DWORD n = 0;
+    char *buf = BgmReadFile(g_bgmLinePath, &n);
+    char *p, *line;
+    if (!buf) return 0;
+    g_bgmLines = (BGM_LINE *)HeapAlloc(GetProcessHeap(), 0,
+                                       sizeof(BGM_LINE) * BGM_LINE_MAX);
+    if (!g_bgmLines) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    g_bgmLinesN = 0;
+    p = buf;
+    while ((line = BgmNextLine(&p)) != NULL) {
+        char *c[8];
+        int k, pol;
+        if (line[0] == '#' || line[0] == ';' || !line[0]) continue;
+        k = BgmSplit(line, c, 8);
+        if (k < 3 || strcmp(c[0], "chapter") == 0) continue;
+        pol = 0;
+        if (strcmp(c[2], "common") == 0) pol = 1;
+        else if (strcmp(c[2], "pc_only") == 0) pol = 2;
+        else if (strcmp(c[2], "mixed") == 0) pol = 3;
+        if (g_bgmLinesN >= BGM_LINE_MAX) break;
+        g_bgmLines[g_bgmLinesN].chapter = (int)strtol(c[0], NULL, 10);
+        g_bgmLines[g_bgmLinesN].rec = (int)strtol(c[1], NULL, 10);
+        g_bgmLines[g_bgmLinesN].policy = pol;
+        g_bgmLinesN++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return g_bgmLinesN > 0;
+}
+
+static int BgmLinePolicy(int chap, int rec)
+{
+    int lo = 0, hi = g_bgmLinesN - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (g_bgmLines[mid].chapter == chap &&
+            g_bgmLines[mid].rec == rec)
+            return g_bgmLines[mid].policy;
+        if (g_bgmLines[mid].chapter < chap ||
+            (g_bgmLines[mid].chapter == chap &&
+             g_bgmLines[mid].rec < rec))
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return 0;
+}
+
+static void LoadBgmPolicy(void)
+{
+    int ok = 1;
+    char b[256];
+
+    if (!g_bgmPolicy) return;
+    if (!g_recPlay) {
+        QLog("BGMCFG", 0, "recplay=0; BGM event policy disabled");
+        g_bgmPolicy = 0;
+        return;
+    }
+    if (!BgmLoadChapters()) { ok = 0; QLog("BGMCFG", 0, "chapters load failed"); }
+    if (!BgmLoadOverride()) { ok = 0; QLog("BGMCFG", 1, "override load failed"); }
+    if (!BgmLoadInject())   { ok = 0; QLog("BGMCFG", 2, "inject load failed"); }
+    if (!BgmLoadEntry())    { ok = 0; QLog("BGMCFG", 3, "entry load failed"); }
+    if (!BgmLoadLine())     { ok = 0; QLog("BGMCFG", 4, "line policy load failed"); }
+    if (!ok) {
+        g_bgmPolicy = 0;
+        QLog("BGMCFG", 0, "disabled (load error)");
+        return;
+    }
+    wsprintfA(b, "ov=%d inj=%d entry=%d chapters=%d lines=%d",
+              g_bgmOvN, g_bgmInjN, g_bgmEntryN, g_bgmChN, g_bgmLinesN);
+    QLog("BGMPOLICY", 1, b);
+}
+
+static int BgmChapterForEnd(int end)
+{
+    int i;
+    for (i = 0; i < g_bgmChN; i++)
+        if (g_bgmCh[i].end == end) return g_bgmCh[i].chapter;
+    return 0;
+}
+
+static int BgmReadVm(DWORD_PTR vm, DWORD *op, DWORD *sub, int *ip, int *end)
+{
+    DWORD t, i, b, d1, d2;
+    int ok = 0;
+    if (!vm || !PlausiblePtr((void *)vm)) return 0;
+    __try {
+        i = *(DWORD *)((BYTE *)vm + 0x910);
+        t = *(DWORD *)((BYTE *)vm + 0x908);
+        b = *(DWORD *)((BYTE *)vm + 0x90C);
+        if (!PlausiblePtr((void *)(DWORD_PTR)t)) return 0;
+        {
+            const DWORD *p = (const DWORD *)((DWORD_PTR)t + (DWORD_PTR)i * 4);
+            d1 = p[1];
+            d2 = p[2];
+        }
+        if (op) *op = d1;
+        if (sub) *sub = d2;
+        if (ip) *ip = (int)i;
+        if (end) *end = (int)b;
+        ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    return ok;
+}
+
+static int BgmFindVmIp(int *chapOut, int *ip4Out)
+{
+    int i, ip = -1, end = 0;
+    DWORD op = 0, sub = 0;
+    int found = 0;
+
+    for (i = 0; i < g_vmCount; i++) {
+        if (BgmReadVm(g_vms[i], &op, &sub, &ip, &end) &&
+            op == 0x66660007u && sub == 0x33330007u) {
+            found = 1;
+            break;
+        }
+    }
+    if (!found && g_vm) {
+        if (BgmReadVm((DWORD_PTR)g_vm, &op, &sub, &ip, &end) &&
+            op == 0x66660007u && sub == 0x33330007u)
+            found = 1;
+    }
+    if (!found) return 0;
+    *ip4Out = ip * 4;
+    *chapOut = BgmChapterForEnd(end);
+    if (!*chapOut && g_curFile > 0) *chapOut = g_curFile;
+    return *chapOut > 0;
+}
+
+static int BgmFindOverride(int chap, int ip)
+{
+    int i;
+    for (i = 0; i < g_bgmOvN; i++)
+        if (g_bgmOv[i].chapter == chap && g_bgmOv[i].ip == ip)
+            return g_bgmOv[i].action;
+    return -1;
+}
+
+static int BgmCurrentTrack(void *cg)
+{
+    int tr = -99;
+    if (!cg) return tr;
+    __try {
+        tr = *(int *)((BYTE *)cg + 0x6DB4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        tr = -99;
+    }
+    return tr;
+}
+
+/* Call the original high-level handler through its trampoline. */
+__declspec(naked) void __stdcall BgmCallOriginal(void *self, int argc, int *argv)
+{
+    __asm {
+        mov  ecx, dword ptr [esp+4]
+        push dword ptr [esp+12]      /* argv */
+        push dword ptr [esp+12]      /* argc (after the first push) */
+        call dword ptr [g_trBgmCmd]
+        ret  12
+    }
+}
+
+static void BgmApplyTrack(void *cg, int track)
+{
+    int argv[2];
+    if (!cg || !g_trBgmCmd) return;
+    if (track > 0) {
+        argv[0] = track;
+        argv[1] = 0;
+        BgmCallOriginal(cg, 2, argv);
+    } else {
+        argv[0] = -1;
+        BgmCallOriginal(cg, 1, argv);
+    }
+}
+
+static void BgmApplyPsCue(void *cg, int mode, int track)
+{
+    int argv[2];
+    if (!cg || !g_trBgmCmd) return;
+    if (mode == 0 && track > 0) {
+        argv[0] = track;
+        argv[1] = 0;
+        BgmCallOriginal(cg, 2, argv);
+    } else if (mode == 2 || mode == 1) {
+        /* mode 1 is the rare PS fade command; the PC engine's stop with the
+           default fade is the closest equivalent. */
+        argv[0] = -1;
+        BgmCallOriginal(cg, 1, argv);
+    }
+}
+
+static void BgmQueueDrop(void)
+{
+    if (!g_bgmCsOk) return;
+    EnterCriticalSection(&g_bgmCs);
+    g_bgmQN = 0;
+    LeaveCriticalSection(&g_bgmCs);
+}
+
+static void BgmQueuePush(void *self, int argc, int *argv, int chap, int ip)
+{
+    int i, n;
+    if (!g_bgmCsOk || !self || argc <= 0) return;
+    EnterCriticalSection(&g_bgmCs);
+    if (g_bgmQN >= BGMQ_MAX) {
+        LeaveCriticalSection(&g_bgmCs);
+        BgmCallOriginal(self, argc, argv);
+        return;
+    }
+    n = argc;
+    if (n > 4) n = 4;
+    g_bgmQ[g_bgmQN].argc = n;
+    for (i = 0; i < n; i++) g_bgmQ[g_bgmQN].argv[i] = argv[i];
+    g_bgmQ[g_bgmQN].chapter = chap;
+    g_bgmQ[g_bgmQN].ip = ip;
+    g_bgmQN++;
+    g_bgmQTick = GetTickCount();
+    LeaveCriticalSection(&g_bgmCs);
+}
+
+static int BgmQueueTake(BGMQ *out, int max)
+{
+    int n;
+    if (!g_bgmCsOk) return 0;
+    EnterCriticalSection(&g_bgmCs);
+    n = g_bgmQN;
+    if (n > max) n = max;
+    if (n) memcpy(out, g_bgmQ, sizeof(BGMQ) * (size_t)n);
+    if (n == g_bgmQN) g_bgmQN = 0;
+    else {
+        memmove(g_bgmQ, g_bgmQ + n, sizeof(BGMQ) * (size_t)(g_bgmQN - n));
+        g_bgmQN -= n;
+    }
+    LeaveCriticalSection(&g_bgmCs);
+    return n;
+}
+
+/* If no dialogue line arrives, do not lose a queued BGM forever.  The caller
+   runs on the worker thread, so do not touch the game object while holding
+   the queue lock. */
+static void BgmFlushStale(void)
+{
+    BGMQ tmp[BGMQ_MAX];
+    int n, i, chap, ip, act;
+    void *cg;
+    DWORD now;
+
+    if (!g_bgmCsOk || !g_bgmPolicy || !g_trBgmCmd) return;
+    now = GetTickCount();
+    if (!g_bgmQN) return;
+    if ((DWORD)(now - g_bgmQTick) < 1500) return;
+    n = BgmQueueTake(tmp, BGMQ_MAX);
+    if (!n) return;
+    cg = GameObj();
+    if (!cg) return;
+    for (i = 0; i < n; i++) {
+        chap = tmp[i].chapter;
+        ip = tmp[i].ip;
+        act = BgmFindOverride(chap, ip);
+        if (act == BGM_OV_SUPPRESS ||
+            (act == BGM_OV_CONFLICT && g_bgmConflictPs)) {
+            QLog("BGMQ", 0, "stale drop");
+            continue;
+        }
+        BgmCallOriginal(cg, tmp[i].argc, tmp[i].argv);
+        QLog("BGMQ", 1, "stale pass");
+    }
+}
+
+static void BgmOnLine(int chap, int rec)
+{
+    void *cg;
+    int i, cur;
+    int pol, nq, applied = 0, dropped = 0;
+    BGMQ qtmp[BGMQ_MAX];
+    char b[256];
+
+    if (!g_bgmPolicy || !g_trBgmCmd || chap <= 0 || rec < 0) return;
+    cg = GameObj();
+    if (!cg) return;
+
+    /* Resolve PC BGM commands queued since the previous shown line.  A BGM
+       command is attributed to the event of the line it precedes; this is
+       the same next-line rule as the offline alignment. */
+    pol = BgmLinePolicy(chap, rec);
+    nq = BgmQueueTake(qtmp, BGMQ_MAX);
+    for (i = 0; i < nq; i++) {
+        if (pol == 1 || (pol == 3 && g_bgmConflictPs)) {
+            dropped++;
+            continue;
+        }
+        /* pc_only / no-event / default-pass for mixed */
+        BgmCallOriginal(cg, qtmp[i].argc, qtmp[i].argv);
+        applied++;
+    }
+    if (g_bgmDebug && (nq || pol)) {
+        wsprintfA(b, "ch=%d rec=%d policy=%d queued=%d applied=%d dropped=%d",
+                  chap, rec, pol, nq, applied, dropped);
+        QLog("BGMQ", nq ? 1 : 0, b);
+    }
+
+    /* ENTRY_SYNC for the event whose first line is this rec. */
+    for (i = 0; i < g_bgmEntryN; i++) {
+        BGM_ENTRY *e = &g_bgmEntry[i];
+        if (e->chapter != chap || e->rec != rec) continue;
+        if (e->action == BGM_ENTRY_SYNC_PS || e->action == BGM_ENTRY_SYNC_PC) {
+            int want = e->track;
+            if (e->action == BGM_ENTRY_SYNC_PC && applied > 0) {
+                if (g_bgmDebug) {
+                    wsprintfA(b, "ch=%d rec=%d pc sync skipped (pc bgm applied)",
+                              chap, rec);
+                    QLog("BGMENTRY", 0, b);
+                }
+                continue;
+            }
+            cur = BgmCurrentTrack(cg);
+            if ((want > 0 && cur == want - 1) ||
+                (want == 0 && cur == -1)) {
+                if (g_bgmDebug) {
+                    wsprintfA(b, "ch=%d rec=%d want=%d cur=%d already",
+                              chap, rec, want, cur);
+                    QLog("BGMENTRY", 0, b);
+                }
+            } else {
+                BgmApplyTrack(cg, want);
+                if (g_bgmDebug) {
+                    wsprintfA(b, "ch=%d rec=%d want=%d cur=%d apply",
+                              chap, rec, want, cur);
+                    QLog("BGMENTRY", 1, b);
+                }
+            }
+        } else if (g_bgmDebug) {
+            wsprintfA(b, "ch=%d rec=%d action=%d", chap, rec, e->action);
+            QLog("BGMENTRY", 0, b);
+        }
+    }
+
+    /* Injected PS cues anchored to this line. */
+    for (i = 0; i < g_bgmInjN; i++) {
+        BGM_INJ *q = &g_bgmInj[i];
+        if (q->chapter != chap || q->rec != rec) continue;
+        if (q->action == BGM_INJ_INJECT) {
+            BgmApplyPsCue(cg, q->mode, q->track);
+            if (g_bgmDebug) {
+                wsprintfA(b, "ch=%d rec=%d cmd=%d mode=%d track=%d",
+                          chap, rec, q->cmd, q->mode, q->track);
+                QLog("BGMINJ", 1, b);
+            }
+        } else if (q->action == BGM_INJ_CONFLICT && g_bgmDebug) {
+            wsprintfA(b, "ch=%d rec=%d cmd=%d conflict", chap, rec, q->cmd);
+            QLog("BGMINJ", 0, b);
+        }
+    }
+}
+
+int __cdecl JV_OnBgmCmd(void *self, int argc, int *argv)
+{
+    int ch = 0, ip4 = 0, act = -1;
+    char b[256];
+    int a0 = 0, a1 = 0;
+    int queued = 0;
+
+    if (g_bgmPolicy && !g_bgmGuard) {
+        if (BgmFindVmIp(&ch, &ip4))
+            act = BgmFindOverride(ch, ip4);
+        if (g_bgmCsOk) {
+            BgmQueuePush(self, argc, argv, ch, ip4);
+            queued = 1;
+        }
+    }
+    if (g_bgmDebug) {
+        __try {
+            if (argv && argc > 0) a0 = argv[0];
+            if (argv && argc > 1) a1 = argv[1];
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            a0 = a1 = 0;
+        }
+        wsprintfA(b, "ch=%d ip=%d act=%d argc=%d a0=%d a1=%d queued=%d",
+                  ch, ip4, act, argc, a0, a1, queued);
+        QLog("BGMCALL", queued, b);
+    }
+    if (queued) return 1;
+
+    if (g_bgmGuard) {
+        BgmCallOriginal(self, argc, argv);
+        return 1;
+    }
+    g_bgmGuard++;
+    BgmCallOriginal(self, argc, argv);
+    g_bgmGuard--;
+    return 1;
+}
+
+__declspec(naked) void JV_HookBgmCmd(void)
+{
+    __asm {
+        pushfd
+        pushad
+        mov  eax, dword ptr [esp+24]      /* saved ecx = CGame */
+        mov  edx, dword ptr [esp+40]      /* argc */
+        mov  ecx, dword ptr [esp+44]      /* argv */
+        push ecx
+        push edx
+        push eax
+        call JV_OnBgmCmd
+        add  esp, 12
+        mov  dword ptr [esp+28], eax
+        popad
+        popfd
+        ret  8
+    }
+}
+
+static void InstallBgmHooks(void)
+{
+    BYTE *base = (BYTE *)g_exe;
+    DWORD img = ImageSize(g_exe);
+    static const BYTE sigBgm[12] = {
+        0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x20,
+        0x53, 0x8B, 0x5D, 0x08, 0xC7, 0x45
+    };
+    char b[128];
+
+    if (!g_bgmPolicy) return;
+    if (!base || img < RVA_BGMCMD + 16) {
+        QLog("BGMHOOK", 0, "not the game image");
+        g_bgmPolicy = 0;
+        return;
+    }
+
+    /* The BGM override needs the script VM to identify the current command. */
+    if (!g_trVM) {
+        if (RVA_VM + 16 < img && SameBytes(base + RVA_VM, sigVM, 9)) {
+            g_tgVM = base + RVA_VM;
+            g_trVM = MakeTramp(g_tgVM, 9);
+            if (g_trVM && PatchEntryN(g_tgVM, (void *)JV_HookVM, sigVM, 9, 9)) {
+                QLog("VMHOOK", 1, "script VM entry (BGM)");
+            } else {
+                QLog("BGMHOOK", 0, "VM hook failed");
+                g_bgmPolicy = 0;
+                return;
+            }
+        } else {
+            QLog("BGMHOOK", 0, "VM signature mismatch");
+            g_bgmPolicy = 0;
+            return;
+        }
+    }
+
+    if (!g_trBgmCmd) {
+        g_tgBgmCmd = base + RVA_BGMCMD;
+        if (!SameBytes(g_tgBgmCmd, sigBgm, 12)) {
+            QLog("BGMHOOK", 0, "BGM signature mismatch");
+            g_bgmPolicy = 0;
+            return;
+        }
+        g_trBgmCmd = MakeTramp(g_tgBgmCmd, 6);
+        if (!g_trBgmCmd ||
+            !PatchEntryN(g_tgBgmCmd, (void *)JV_HookBgmCmd, sigBgm, 12, 6)) {
+            QLog("BGMHOOK", 0, "BGM hook failed");
+            g_bgmPolicy = 0;
+            return;
+        }
+    }
+    wsprintfA(b, "ov=%d inj=%d entry=%d vm=%p bgm=%p",
+              g_bgmOvN, g_bgmInjN, g_bgmEntryN,
+              (void *)g_trVM, (void *)g_trBgmCmd);
+    QLog("BGMHOOK", 1, b);
 }
 
 static void Replay(const char *id, int viaChannel)
@@ -6836,6 +7578,7 @@ static DWORD WINAPI Worker(LPVOID param){
         BYTE now1, now2, now3, now4;
         FlushLog();
         FlushIfQuiet();
+        BgmFlushStale();
         {
             static DWORD t0;
             static int started;
@@ -7138,6 +7881,14 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "vcprobe"))    g_vcprobe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "recprobe"))   g_recProbe = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "vmhook"))     g_vmHook = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "bgm"))        g_bgmPolicy = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "bgmdebug"))   g_bgmDebug = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "bgmconflict")) g_bgmConflictPs = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "bgm_override")) SafeCopy(g_bgmOverridePath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "bgm_inject"))   SafeCopy(g_bgmInjectPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "bgm_entry"))    SafeCopy(g_bgmEntryPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "bgm_chapters")) SafeCopy(g_bgmChapterPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "bgm_line"))     SafeCopy(g_bgmLinePath, val, MAX_PATH, MAX_PATH);
     /* (章, IP) 查表观察：ipvoice=1 时读 ipmap= 指定的文件（默认 JPVoice.ipmap） */
     else if (TrimCmp(key, "ipvoice"))    g_ipVoice = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "ipmap"))      SafeCopy(g_ipMapPath, val, MAX_PATH, MAX_PATH);
@@ -7239,6 +7990,22 @@ static void ReadConfig(void)
     ResolveRel(g_recsPath, MAX_PATH);
     if (!g_recVoicePath[0]) lstrcpynA(g_recVoicePath, "JPVoice.recvoice", MAX_PATH);
     ResolveRel(g_recVoicePath, MAX_PATH);
+
+    if (!g_bgmOverridePath[0])
+        lstrcpynA(g_bgmOverridePath, "_analysis\\bgm_runtime_override.tsv", MAX_PATH);
+    if (!g_bgmInjectPath[0])
+        lstrcpynA(g_bgmInjectPath, "_analysis\\bgm_runtime_inject.tsv", MAX_PATH);
+    if (!g_bgmEntryPath[0])
+        lstrcpynA(g_bgmEntryPath, "_analysis\\bgm_runtime_entry.tsv", MAX_PATH);
+    if (!g_bgmChapterPath[0])
+        lstrcpynA(g_bgmChapterPath, "_analysis\\bgm_runtime_chapters.tsv", MAX_PATH);
+    if (!g_bgmLinePath[0])
+        lstrcpynA(g_bgmLinePath, "_analysis\\bgm_runtime_linepolicy.tsv", MAX_PATH);
+    ResolveRel(g_bgmOverridePath, MAX_PATH);
+    ResolveRel(g_bgmInjectPath, MAX_PATH);
+    ResolveRel(g_bgmEntryPath, MAX_PATH);
+    ResolveRel(g_bgmChapterPath, MAX_PATH);
+    ResolveRel(g_bgmLinePath, MAX_PATH);
 
     /* 履历探针：整局都不发声，只把每行怎么画的记下来 */
     if (g_blProbe) g_forcedDry = 1;
@@ -9135,6 +9902,8 @@ static void InitOnce(void)
     g_waveCsOk = TRUE;
     InitializeCriticalSection(&g_textCs);
     g_textCsOk = TRUE;
+    InitializeCriticalSection(&g_bgmCs);
+    g_bgmCsOk = 1;
 
     BuildPaths();
 
@@ -9193,6 +9962,8 @@ static void InitOnce(void)
         }
     }
 
+    LoadBgmPolicy();
+
     /* 包内容表 + 预热目标：正文第一条补丁语音可能早于履历，必须提前把 pz 包加载进来
        （native=1 时尤其重要，否则第一条是 LOADMISS 静音） */
     LoadPzVtb();
@@ -9219,6 +9990,7 @@ static void InitOnce(void)
         return;
     }
     InstallHooks();
+    InstallBgmHooks();
     InstallProbe();
     InstallDsProbe();
     RegisterTextSink();

@@ -25,10 +25,16 @@ PC-only) and the points that could not be assigned an event.
 
 Outputs (all under `_analysis/`):
   event_bgm_policy.tsv
+  event_bgm_entry.tsv
   event_bgm_conflicts.tsv
   event_bgm_events.tsv
   event_bgm_out_of_scope.tsv
+  bgm_runtime_override.tsv / bgm_runtime_inject.tsv / bgm_runtime_entry.tsv
+  bgm_runtime_linepolicy.tsv / bgm_runtime_chapters.tsv
   BGM事件级策略摘要.md
+
+The runtime uses the last tables with the following switch in JPVoice.ini:
+  bgm=1   enable, bgm=0   disable (default in the DLL source).
 
 The .tsv files are ignored by git; the .md summary is tracked.
 """
@@ -108,6 +114,33 @@ def load_event_policy():
                 "C" if (r.get("ps_index") or "").strip() else "P")
         except ValueError:
             pass
+    return out
+
+
+def load_event_first_rec():
+    """event tag -> (chapter, old JPVoice.recs rec) of its first captured line."""
+    out = {}
+    for fn in sorted(glob.glob(os.path.join(AN, "quiz9_all_obs", "scenes",
+                                            "g*_s*.tsv"))):
+        try:
+            f = open(fn, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        head = f.readline().strip()
+        gm = re.search(r"gid=(\d+)", head)
+        im = re.search(r"idx=(\d+)", head)
+        if not gm or not im:
+            f.close()
+            continue
+        tag = "g%02d_s%03d" % (int(gm.group(1)), int(im.group(1)))
+        for line in f:
+            if "\tREC2\t" not in line:
+                continue
+            m = re.search(r"chap=(\d+) rec=(\d+)", line)
+            if m:
+                out[tag] = ("%04d" % int(m.group(1)), int(m.group(2)))
+                break
+        f.close()
     return out
 
 
@@ -497,6 +530,241 @@ def build_conflicts(rows):
     return out
 
 
+def build_entry_rows(ctx, firsts, maps, pc_rows, ps_rows):
+    """Event-entry BGM state sync.
+
+    A line is the runtime key: (chapter, old rec).  The inherited state is the
+    original version's BGM state *before* the event's own cues at that line.
+    For a common event the inherited state comes from the PS timeline; for a
+    PC-only event it comes from the PC timeline.  If the entry line already
+    carries a PC BGM cue and the event is PC-only, no sync is needed (the cue
+    itself sets the state before the line is drawn).
+    """
+    inv = {}
+    for ch, md in maps.items():
+        m = {}
+        for unit, rec in md["unit_rec"].items():
+            if rec not in m or unit < m[rec]:
+                m[rec] = unit
+        inv[ch] = m
+
+    groups = collections.defaultdict(list)
+    for tag, (ch, rec) in firsts.items():
+        groups[(ch, rec)].append(tag)
+
+    out = []
+    for (ch, rec), tags in groups.items():
+        entry_unit = inv.get(ch, {}).get(rec)
+        labels = ctx.labels(set(tags))
+        status = policy_status(labels)
+        md = maps.get(ch, {})
+        unit_rec = md.get("unit_rec", {})
+
+        def ps_anchor_rec(row):
+            no = str(row.get("ps_next_pc_no") or "")
+            if not no.isdigit():
+                return None
+            return unit_rec.get(int(no) - 1)
+
+        # PC inherited state: last PC cue whose next line's old rec is
+        # strictly before the event's first line.  Old rec numbers are the
+        # recs table's linear story order and are available even when the
+        # first rec itself was not bridged to a current unit.
+        pc_before = []
+        has_pc_at_entry = False
+        for r in pc_rows:
+            if r["scope"] != "event" or r["chapter"] != ch:
+                continue
+            nr = str(r.get("pc_next_rec") or "")
+            if not nr.isdigit():
+                continue
+            if int(nr) < rec:
+                pc_before.append(r)
+            elif int(nr) == rec:
+                has_pc_at_entry = True
+        pc_before.sort(key=lambda r: int(r["pc_ip"]))
+        pc_track = 0
+        if pc_before:
+            try:
+                tr = int(pc_before[-1].get("pc_track") or 0)
+            except ValueError:
+                tr = 0
+            pc_track = 0 if tr < 0 else tr
+
+        # PS inherited state: last PS cue (in PS script order) whose PC anchor
+        # line is strictly before the entry line.  Mode 1 is a fade command and
+        # is intentionally not allowed to invent a track here.
+        ps_before = []
+        has_ps_at_entry = False
+        for r in ps_rows:
+            if r["scope"] != "event" or r["chapter"] != ch:
+                continue
+            a = ps_anchor_rec(r)
+            if a is None:
+                continue
+            if a < rec:
+                ps_before.append(r)
+            elif a == rec:
+                has_ps_at_entry = True
+        ps_before.sort(key=lambda r: int(r["ps_cmd_pos"]))
+        ps_track = 0
+        mode1_after = False
+        for r in ps_before:
+            try:
+                mode = int(r.get("ps_mode") or -1)
+            except ValueError:
+                mode = -1
+            if mode == 0:
+                try:
+                    ps_track = int(r.get("ps_track") or 0)
+                except ValueError:
+                    ps_track = 0
+                mode1_after = False
+            elif mode == 2:
+                ps_track = 0
+                mode1_after = False
+            elif mode == 1:
+                mode1_after = True
+
+        if status == "common":
+            action = "SYNC_PS"
+        elif status == "pc_only":
+            action = "SKIP_PC_ENTRY" if has_pc_at_entry else "SYNC_PC"
+        elif status == "mixed":
+            action = "CONFLICT"
+        else:
+            action = "UNRESOLVED"
+        desired = ps_track if action == "SYNC_PS" else (
+            pc_track if action == "SYNC_PC" else None)
+        note = []
+        if has_pc_at_entry:
+            note.append("pc_cue_at_entry")
+        if has_ps_at_entry:
+            note.append("ps_cue_at_entry")
+        if mode1_after:
+            note.append("ps_mode1_before_entry_ignored")
+        if entry_unit is None:
+            note.append("first_rec_not_in_unit_map")
+        out.append(collections.OrderedDict([
+            ("chapter", ch), ("entry_rec", rec),
+            ("entry_unit", "" if entry_unit is None else entry_unit),
+            ("entry_pc_no", "" if entry_unit is None else entry_unit + 1),
+            ("event_tags", ",".join(sorted(tags))),
+            ("owner_policies", ",".join(sorted(labels))),
+            ("status", status), ("action", action),
+            ("desired_track", "" if desired is None else desired),
+            ("pc_entry_track", pc_track), ("ps_entry_track", ps_track),
+            ("has_pc_cue_at_entry", 1 if has_pc_at_entry else 0),
+            ("has_ps_cue_at_entry", 1 if has_ps_at_entry else 0),
+            ("confidence", "first_rec"),
+            ("basis", "exact_rec"),
+            ("note", ",".join(note)),
+        ]))
+    out.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999),
+                            int(r["entry_rec"])))
+    return out
+
+
+def build_line_rows(ctx, led_rec):
+    """Per-line event policy used by the DLL to resolve queued PC BGM
+    commands at the *next* displayed line.  A line can be in several events
+    (branch variants); if their policies disagree, the line is `mixed`."""
+    rows = []
+    for (ch, rec), tags in led_rec.items():
+        if ch not in {"%d" % int(c) for c in CHAPTERS}:
+            continue
+        try:
+            r = int(rec)
+        except ValueError:
+            continue
+        labels = ctx.labels(tags)
+        rows.append(collections.OrderedDict([
+            ("chapter", int(ch)), ("rec", r),
+            ("policy", policy_status(labels)),
+            ("tags", ",".join(sorted(tags))),
+        ]))
+    rows.sort(key=lambda x: (CH_ORDER.get("%04d" % x["chapter"], 999),
+                             x["rec"]))
+    return rows
+
+
+def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows):
+    """Write compact tables consumed by the DLL."""
+    # 1) PC script BGM command override: chapter + pc_ip.
+    rows = []
+    for r in pc_rows:
+        if r["scope"] != "event":
+            continue
+        rows.append(collections.OrderedDict([
+            ("chapter", r["chapter"]), ("pc_ip", r["pc_ip"]),
+            ("action", r["action"]), ("policy", r["policy"]),
+            ("status", r["status"]), ("confidence", r["confidence"]),
+            ("note", r["note"]),
+        ]))
+    rows.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999), int(r["pc_ip"])))
+    write_tsv(os.path.join(AN, "bgm_runtime_override.tsv"), rows)
+
+    # 2) PS cue injection: chapter + the PC line's old rec.  Only rows with a
+    #    real PC anchor can be injected.
+    rows = []
+    for r in ps_rows:
+        if r["scope"] != "event":
+            continue
+        no = str(r.get("ps_next_pc_no") or "")
+        if not no.isdigit():
+            continue
+        ch = r["chapter"]
+        unit = int(no) - 1
+        rec = maps.get(ch, {}).get("unit_rec", {}).get(unit)
+        if rec is None:
+            continue
+        rows.append(collections.OrderedDict([
+            ("chapter", ch), ("rec", rec), ("ps_cmd_pos", r["ps_cmd_pos"]),
+            ("mode", r["ps_mode"]), ("track", r["ps_track"]),
+            ("action", r["action"]), ("status", r["status"]),
+            ("policy", r["policy"]), ("confidence", r["confidence"]),
+            ("note", r["note"]),
+        ]))
+    rows.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999), int(r["rec"]),
+                             int(r["ps_cmd_pos"])))
+    write_tsv(os.path.join(AN, "bgm_runtime_inject.tsv"), rows)
+
+    # 3) event entry sync: chapter + first line rec.
+    rows = []
+    for r in entry_rows:
+        rows.append(collections.OrderedDict([
+            ("chapter", r["chapter"]), ("rec", r["entry_rec"]),
+            ("action", r["action"]), ("desired_track", r["desired_track"]),
+            ("has_pc_cue_at_entry", r["has_pc_cue_at_entry"]),
+            ("has_ps_cue_at_entry", r["has_ps_cue_at_entry"]),
+            ("event_tags", r["event_tags"]), ("policy", r["status"]),
+            ("confidence", r["confidence"]), ("note", r["note"]),
+        ]))
+    write_tsv(os.path.join(AN, "bgm_runtime_entry.tsv"), rows)
+
+    # 4) script end -> chapter, so the DLL can identify a chapter during an
+    #    activity-photo replay (where no spt is opened).
+    rows = []
+    for ch in CHAPTERS:
+        p = os.path.join(ROOT, "spt", ch + ".spt")
+        if os.path.exists(p):
+            rows.append(collections.OrderedDict([
+                ("end", os.path.getsize(p) // 4), ("chapter", ch),
+            ]))
+    write_tsv(os.path.join(AN, "bgm_runtime_chapters.tsv"), rows)
+
+    # 5) per-line event policy: chapter + old rec -> common / pc_only / mixed.
+    #    The DLL uses this to decide queued PC BGM commands at the next line.
+    lines = []
+    for r in line_rows:
+        lines.append(collections.OrderedDict([
+            ("chapter", r["chapter"]), ("rec", r["rec"]),
+            ("policy", r["policy"]), ("tags", r["tags"]),
+        ]))
+    write_tsv(os.path.join(AN, "bgm_runtime_linepolicy.tsv"), lines)
+    return len(rows)
+
+
 def main():
     meta = load_event_meta()
     policy = load_event_policy()
@@ -521,6 +789,11 @@ def main():
         CH_ORDER.get(r["chapter"], 999), KIND_ORDER.get(r["kind"], 9),
         int(r["order"]) if str(r["order"]).isdigit() else 0))
 
+    firsts = load_event_first_rec()
+    entry_rows = build_entry_rows(ctx, firsts, maps, pc_rows, ps_rows)
+    line_rows = build_line_rows(ctx, led_rec)
+    write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows)
+
     # Get summary count placeholders available to write_summary via module
     # globals; simpler: write the files and a compact summary inline here.
     write_tsv(os.path.join(AN, "event_bgm_policy.tsv"),
@@ -529,19 +802,24 @@ def main():
               [r for r in all_rows if r["scope"] != "event"])
     write_tsv(os.path.join(AN, "event_bgm_conflicts.tsv"), conflicts)
     write_tsv(os.path.join(AN, "event_bgm_events.tsv"), event_rows)
+    write_tsv(os.path.join(AN, "event_bgm_entry.tsv"), entry_rows)
 
     # summary is written with a small closure so it can see ctx/conflicts.
     write_summary_fixed(os.path.join(AN, "BGM事件级策略摘要.md"),
-                        event_rows, all_rows, conflicts, ctx)
+                        event_rows, all_rows, conflicts, ctx, entry_rows,
+                        line_rows)
     print("PC event-scoped", len(pc_rows),
           "PS event-scoped", len([r for r in ps_rows if r["scope"] == "event"]),
           "PC out", len(pc_out))
-    print("conflicts", len(conflicts))
+    print("conflicts", len(conflicts), "entry groups", len(entry_rows),
+          "first recs", len(firsts))
     print("wrote event_bgm_policy.tsv / event_bgm_conflicts.tsv / "
-          "event_bgm_events.tsv / event_bgm_out_of_scope.tsv")
+          "event_bgm_events.tsv / event_bgm_out_of_scope.tsv / "
+          "event_bgm_entry.tsv + runtime tables")
 
 
-def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx):
+def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
+                        line_rows):
     pc_all = [r for r in all_rows if r["scope"] == "event" and r["kind"] == "PC"]
     ps_all = [r for r in all_rows if r["scope"] == "event" and r["kind"] == "PS"]
     def cnt(rows, status):
@@ -623,11 +901,44 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx):
                  "该事件内的 PC cue 一律 `SUPPRESS_PC`，PS cue 一律 `INJECT_PS`；"
                  "即使 PC 的脚本更长，也不会因为多出来的台词/段落在本地改回 PC。")
     lines.append("")
+    lines.append("## ENTRY_SYNC（事件入口状态同步）\n")
+    if entry_rows:
+        ec = collections.Counter(r["action"] for r in entry_rows)
+        lines.append("- 入口组（按 `(章, 事件第一句的旧条号)` 去重）：%d 组" % len(entry_rows))
+        for a in ("SYNC_PS", "SYNC_PC", "SKIP_PC_ENTRY", "CONFLICT", "UNRESOLVED"):
+            lines.append("  - %s：%d" % (a, ec.get(a, 0)))
+        lines.append("- 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；"
+                     "common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，"
+                     "标 `SKIP_PC_ENTRY`，让原 PC 命令自己设置，避免覆盖。")
+        lines.append("- 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；"
+                     "运行时只需 `(章, rec)`，不需要 event ID。")
+    else:
+        lines.append("- 无入口行。")
+    lines.append("")
+    lines.append("## 运行期实现（JPVoice.dll，2026-12-24）\n")
+    lines.append("- `JPVoice.ini` 的 `bgm=1` 打开事件级 BGM 接管；`bgm=0` 关闭，"
+                 "回到原 PC 行为。`bgmdebug=1` 只控制 BGM 日志，仍需 `verbose=1`。\n")
+    lines.append("- 钩 `RVA 0x30EE0`（PC 脚本 BGM 高级处理器）并安装脚本 VM 入口钩。"
+                 "PC BGM 命令不立即播放，而是进入队列；在**下一句显示台词**的 compose "
+                 "时按 `bgm_runtime_linepolicy.tsv` 的逐行事件归属决定：common 丢弃，"
+                 "PC-only/无事件放行。这样连静态 SPT 线性抽取未覆盖的分支 BGM 命令也能"
+                 "按事件处理。" + "逐行策略表共 %d 行。" % len(line_rows) + "\n")
+    lines.append("- PS BGM cue 仍按 `(章, 旧条号)` 在对应台词点注入；"
+                 "`event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句同步 PS/PC 目标状态。"
+                 "已实测事件入口 `rec=84` 将 BGM 从 track 9 切到 PS 的 track 25，"
+                 "并实测 0304 的 `お願い`/0105 主线的 PS cue 注入与 PC BGM 丢弃。\n")
+    lines.append("- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`、"
+                 "`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、"
+                 "`bgm_runtime_chapters.tsv`。\n")
+    lines.append("- 注意：本摘要里的 1001 条 PC cue 是静态 SPT 线性抽取的集合；"
+                 "运行期的队列 + 逐行策略还覆盖未抽到的分支 BGM 命令，因此实际"
+                 "被抑制/放行的 PC BGM 点数会多于 1001。\n")
     lines.append("## 当前限制\n")
-    lines.append("- 初版只做 cue 级动作；事件入口的 BGM 状态同步（`ENTRY_SYNC`）"
-                 "还没写入；下一步需要把每个事件第一句的 PC/PS 目标曲目补上。\n")
     lines.append("- `mixed` 5 个 PC 点、6 个 PS 点尚需事件路径/flag 消歧；"
-                 "`unresolved` 12 个 PC 点、11 个 PS 点没有事件标签或没有 PC anchor。\n")
+                 "`unresolved` 12 个 PC 点、11 个 PS 点没有事件标签或没有 PC anchor。"
+                 "运行期这些点默认按 PC（`bgmconflict=0`）；`bgmconflict=1` 可让 "
+                 "LINE 层的 mixed 点也丢弃 PC 命令，但不会补 PS，且可能误伤 PC-only "
+                 "分支，未启用。\n")
     lines.append("- `op`、`ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，"
                  "已放入 `event_bgm_out_of_scope.tsv`。\n")
     open(path, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
