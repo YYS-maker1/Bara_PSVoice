@@ -262,6 +262,16 @@ op0                # 执行
   - PS-only 事件：PC 没有对应场景，跳过。
 - 采用运行时覆盖表（DLL 钩 `0x33330007` / `0x521780`）比直接改 SPT 更安全：可以只改对齐到的事件，PC 独有段落不会被动到。
 
+### 2.5 BGM 事件对齐表（已生成）
+
+- 生成脚本：`_analysis/re/bgm_align.py`；完整表：`_analysis/bgm_alignment.tsv`；摘要：`_analysis/BGM对齐摘要.md`。
+- 锚点 = 事件之后的下一条 PC 单位（`_answer/scene_*.tsv` / `scene5_op.tsv` 的 `pc_no`）。同一锚点内按顺序配对；一方多出的命令用 play/stop、同曲目做保序最优配对；没有下一条对齐台词的（no-anchor）不硬配。
+- 结果：PC BGM 事件 **1024**、PS2/PSP BGM 事件 **936**（含 PS2/PSP 额外脚本）、`both` **437**、`pc_only` **587**、`ps_only` **499**。no-anchor 事件：PC 83、PS 11（均标为单边，不配对）。
+- 新曲（20～30）：PS 侧共 **122** 条；其中能落到 PC BGM 事件（`both`）的 **38** 条，可直接用 PS 曲替换；其余 **84** 条 `ps_only`，PC 在这些锚点没有 BGM 事件，按“PS-only 跳过”的约定不会发声。84 条中 37 条来自 PC 没有的 `0109`/`0102_2`/`special`，47 条来自 PC 共同章节/序章里没有 BGM 命令的锚点（含 op 2 条）。
+- 因此按当前规则，真正能落到 PC 现有 BGM 事件上的 20～27 新曲只有 **38** 条；若要让 122 条全部发声，需要另加插入点/改 PC 脚本，这超出“只覆盖 PC 已有 BGM 事件”的范围。
+- 完整表字段：`chapter, status, anchor_pc_no, anchor_text, pc_ip, pc_track, pc_fade, pc_argc, pc_next_text, ps_cmd_pos, ps_mode, ps_track, ps_argc, ps_next_text, ps_psp_same, note`。`both/pc_only/ps_only` 即“双方都有/PC 独有/PS 独有”。
+- `syuki` 的 PS2/PSP BGM 序列略有差异（2 条 vs 1 条，均无新曲），表中以 PS2 为准；其他共同章节、`op` 和额外脚本的序列在 PS2/PSP 间一致。
+
 ## 3. 现有 PC 日志有没有 BGM
 
 没有曲目号/曲名信息。
@@ -359,7 +369,7 @@ CGame +0x2d8                   = CWaveMusic* [2]
    - PS2 与 PSP 的 17 正章 + 序章 18 个文件序列完全一致；`vmc_bgm_extract.py` 已导出 826 条；
    - 曲目 20～27 在这 18 个文件里使用 102 条；PS2/PSP 额外脚本还有 `0102_2`（用 28/29）、`special`、`0109`，PC 没有这些脚本；
    - PC 同名 16 章 + 序章范围内，20～27 的新曲点为 85 个；PC 没有 `0109`/`0102_2`/`special`，也没有“PSP 没有但 PC 有”的整章。
-4. 选择了 2/3 之后：先把 PS 事件与 PC `pc_bgm_events.tsv` 对齐（优先按台词/语音锚点，不能只按曲目号），再决定是改 SPT 还是在 JPVoice 里加运行时覆盖表。
+4. 事件级对齐已完成（§2.5 / `_analysis/bgm_alignment.tsv`）：按当前规则，PS 新曲 122 条中只有 38 条 `both` 可直接落到 PC 事件，84 条 `ps_only` 会被跳过；若要把 122 条全部用上，需要另加插入点/改 PC 脚本，需再定。
 5. 若走自定义 BGM 播放：先在 JPVoice 里加一个“只记录不播放”的 BGM 钩子（`0x521780` / `0x33330007`），跑一段 PC 剧情验证静态提取结果，再做接管。
 
 ## 7. 相关文件
@@ -370,6 +380,8 @@ CGame +0x2d8                   = CWaveMusic* [2]
 - PC→PS2 锚点匹配：`_analysis/pc_bgm_ps2_matches.tsv`
 - PS2 BGM 事件：`_analysis/ps2_bgm_events.tsv`
 - PSP BGM 事件：`_analysis/psp_bgm_events.tsv`
+- PC×PS BGM 对齐全表：`_analysis/bgm_alignment.tsv`（被 .gitignore 忽略）
+- 对齐摘要：`_analysis/BGM对齐摘要.md`
 - PSP→PC 曲目映射：`_analysis/psp_bgm_map.tsv`
 - 旧语音/引擎记录：`_analysis/引擎语音机制.md`（6.7 节有 BGM DirectSound 栈）
 - 存档 `MUSICFLAG` 说明：`_analysis/交接_2026-12-10.md`
@@ -381,6 +393,7 @@ CGame +0x2d8                   = CWaveMusic* [2]
 - `pc_bgm_anchors2.py`：把 BGM 命令关联到后续台词，并按文本匹配 PS2 记录
 - `pc_bgm_export.py`：导出干净的 `pc_bgm_events.tsv` / `pc_bgm_ps2_matches.tsv`
 - `vmc_bgm_extract.py`：按 `op18(1,3,2)` 抽取 PS2/PSP 的 BGM 命令（本报告 §2.3 的命令格式）
+- `bgm_align.py`：生成 §2.5 的 PC×PS2/PSP BGM 事件对齐表与摘要（依赖 `_analysis/vmc_extra/` 中已解包的 `0102_2`/`special`/`syuki`）
 - `decode_pc_bgm.py`、`bgm_chroma.py`、`bgm_cmp_avg.py`：PC/PSP BGM 解码与指纹对应
 - `psp_bgm_map.py`：生成 PSP AFS 条目 ↔ 曲目 ↔ loop 长度表
 - `vmc_cmdstats.py`、`vmc_constnext.py`、`vmc_around_rec.py`：PS `.vmc` 的 BGM 候选排查
