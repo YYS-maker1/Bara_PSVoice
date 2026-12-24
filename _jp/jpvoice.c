@@ -8051,7 +8051,7 @@ static void ReadConfig(void)
 /* ------------------------------------------------------------------ */
 /* 環境設定 overlay: two clickable rose icons                          */
 /*                                                                     */
-/* They sit in the title-menu settings screen, left of the 音楽 / 音声 */
+/* They sit in the title-menu settings screen, right of the 音楽 / 音声 */
 /* labels.  Each icon is a layered per-pixel-alpha window owned by     */
 /* the game window: it stays above the game even when the game is not  */
 /* the active window, while other windows can cover it normally.  A    */
@@ -8062,9 +8062,9 @@ static void ReadConfig(void)
 #define UI_OVERLAY_CLASS "JPVoiceSettingsOverlay"
 #define UI_BASE_W        800
 #define UI_BASE_H        600
-#define UI_CIR_BGM_X     90
+#define UI_CIR_BGM_X     160
 #define UI_CIR_BGM_Y     209
-#define UI_CIR_VOICE_X   90
+#define UI_CIR_VOICE_X   160
 #define UI_CIR_VOICE_Y   270
 #define UI_CIR_BASE_SIZE 20
 
