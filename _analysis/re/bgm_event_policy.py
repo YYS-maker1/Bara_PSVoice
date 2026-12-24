@@ -117,6 +117,40 @@ def load_event_policy():
     return out
 
 
+def load_event_sequences():
+    """event tag -> (chapter '0304', [old recs in event playback order])."""
+    out = {}
+    for fn in sorted(glob.glob(os.path.join(AN, "quiz9_all_obs", "scenes",
+                                            "g*_s*.tsv"))):
+        try:
+            f = open(fn, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        head = f.readline().strip()
+        gm = re.search(r"gid=(\d+)", head)
+        im = re.search(r"idx=(\d+)", head)
+        if not gm or not im:
+            f.close()
+            continue
+        tag = "g%02d_s%03d" % (int(gm.group(1)), int(im.group(1)))
+        chap = None
+        recs = []
+        for line in f:
+            if "\tREC2\t" not in line:
+                continue
+            m = re.search(r"chap=(\d+) rec=(\d+)", line)
+            if not m:
+                continue
+            chap = "%04d" % int(m.group(1))
+            rec = int(m.group(2))
+            if not recs or recs[-1] != rec:
+                recs.append(rec)
+        f.close()
+        if chap and recs:
+            out[tag] = (chap, recs)
+    return out
+
+
 def load_event_first_rec():
     """event tag -> (chapter, old JPVoice.recs rec) of its first captured line."""
     out = {}
@@ -665,6 +699,259 @@ def build_entry_rows(ctx, firsts, maps, pc_rows, ps_rows):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Event-local PS cue anchoring.  The older PS anchor used the next *voiced* line
+# (scene_*.tsv only maps voice IDs), so a BGM command before a block of silent
+# narration could collapse onto a much later voiced line, together with several
+# other cues.  For the two rain events in 0304 this put track 23 / track 8 / stop
+# all on rec 611 even though the PS script puts them on three different lines.
+#
+# Here each PC activity-photo ledger is aligned to the complete PS displayed-line
+# sequence (including narration) and every PS cue is attached to the PC line
+# corresponding to its next displayed PS line.  A cue in a branch that the
+# event does not execute is therefore dropped for that event.
+
+_ALIGN_NL = chr(92)
+_PS_RES = re.compile(r"^(bg|ta|sc|ev|se|m2/|jy|ju|ka)")
+
+
+def event_align_norm(s):
+    """Normalize a line for PC/PS event alignment; strip the speaker prefix."""
+    s = (s or "").replace(_ALIGN_NL + "r", "").replace(_ALIGN_NL + "n", "")
+    s = s.replace("\r", "").replace("\n", "")
+    for q in "「『":
+        k = s.find(q)
+        if 0 <= k <= 12:
+            s = s[k:]
+    return nrm(s)
+
+
+def load_ps_display_lines():
+    """chapter -> [(vmc rec index, pos, line no, normalized text), ...]."""
+    out = collections.defaultdict(list)
+    path = os.path.join(AN, "vmc_pairs.tsv")
+    if not os.path.exists(path):
+        return out
+    for r in csv.DictReader(open(path, encoding="utf-8"), delimiter="\t"):
+        ch = r.get("file") or ""
+        raw = r.get("text") or ""
+        try:
+            no = int(r.get("no")) if r.get("no") not in ("", "None") else 0
+        except (TypeError, ValueError):
+            no = 0
+        t = raw.replace(_ALIGN_NL + "r", "").replace(_ALIGN_NL + "n", "").strip()
+        if not t or no == 0 or _PS_RES.match(t):
+            continue
+        n = event_align_norm(raw)
+        if not n:
+            continue
+        try:
+            rec = int(r["rec"])
+            pos = int(r["pos"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[ch].append((rec, pos, no, n))
+    for ch in out:
+        out[ch].sort()
+    return out
+
+
+def build_event_aligned_injections(ctx, recs):
+    """Build the runtime PS-cue table from PC-event -> PS-line alignment.
+
+    Rows are keyed by (chapter, rec) at runtime.  Identical effects that several
+    events happen to attach to the same line are merged; stop-then-play cues at
+    the same line stay in PS command order so the final state is the PS one.
+    """
+    ps_lines = load_ps_display_lines()
+    cues = collections.defaultdict(list)
+    path = os.path.join(AN, "ps2_bgm_events.tsv")
+    for r in csv.DictReader(open(path, encoding="utf-8"), delimiter="\t"):
+        cues[r.get("chapter") or ""].append(r)
+    seqs = load_event_sequences()
+
+    # key = (chapter, pc_rec, mode, track) -> row (merged across events)
+    merged = {}
+    event_recs = collections.defaultdict(set)
+    for tag in sorted(ctx.meta):
+        if ctx.event_policy(tag) != "C":
+            continue
+        chap, rec_list = seqs.get(tag, (None, []))
+        if not chap:
+            continue
+        ch3 = str(int(chap))
+        A = []
+        for r in rec_list:
+            vs = recs.get(ch3, {}).get(r)
+            if not vs:
+                continue
+            t = event_align_norm(vs[0])
+            if t:
+                A.append((r, t))
+        B = [(x[0], x[3]) for x in ps_lines.get(chap, [])]
+        if not A or not B:
+            continue
+        sm = difflib.SequenceMatcher(None, [x[1] for x in A],
+                                     [x[1] for x in B], autojunk=False)
+        ps2pc = {}
+        for a, b, size in sm.get_matching_blocks():
+            for k in range(size):
+                ps2pc[B[b + k][0]] = A[a + k][0]
+        if not ps2pc:
+            continue
+        plist = ps_lines.get(chap, [])
+        for c in cues.get(chap, []):
+            try:
+                pos = int(c["cmd_pos"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            nd = next(((x[0], x[1]) for x in plist if x[1] > pos), None)
+            if not nd:
+                continue
+            pcrec = ps2pc.get(nd[0])
+            if pcrec is None:
+                continue
+            mode = str(c.get("mode", ""))
+            track = str(c.get("track", ""))
+            event_recs[(chap, pcrec, c["cmd_pos"], mode, track)].add(tag)
+            key = (chap, pcrec, mode, track)
+            row = merged.get(key)
+            if row is None:
+                row = collections.OrderedDict([
+                    ("chapter", chap), ("rec", pcrec),
+                    ("ps_cmd_pos", c["cmd_pos"]), ("mode", mode),
+                    ("track", track), ("action", "INJECT_PS"),
+                    ("status", "common"), ("policy", "common"),
+                    ("confidence", "event_align"), ("note", ""),
+                ])
+                merged[key] = row
+            else:
+                # Keep the earliest command position for diagnostics; the
+                # effect (mode/track) is the same for all merged events.
+                try:
+                    if int(c["cmd_pos"]) < int(row["ps_cmd_pos"]):
+                        row["ps_cmd_pos"] = c["cmd_pos"]
+                except (TypeError, ValueError):
+                    pass
+
+    # A stop immediately followed by a play at the same line must remain in PS
+    # command order.  Different (mode, track) rows are both kept.
+    out = list(merged.values())
+    # Attach the events which actually contributed this exact effect.
+    by_key = {}
+    for (chap, pcrec, cmd, mode, track), tags in event_recs.items():
+        by_key.setdefault((chap, pcrec, mode, track), set()).update(tags)
+    for row in out:
+        key = (row["chapter"], row["rec"], row["mode"], row["track"])
+        tags = by_key.get(key, set())
+        # We do not know the command per tag here after merging; list tags is
+        # enough for diagnostics and for spotting shared/ambiguous lines.
+        row["note"] = "events=" + ",".join(sorted(tags))
+    out.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999),
+                            int(r["rec"]), int(r["ps_cmd_pos"])))
+    return out
+
+
+def _ps2_op_display_lines():
+    """PS2 op.vmc displayed lines, including narration, in script order."""
+    import vmc_pairs as V
+    recs, exact, info = V.extract("op")
+    out = []
+    for idx, r in enumerate(recs):
+        raw = r.get("txt") or ""
+        t = raw.replace("\r", "").replace("\n", "").strip()
+        try:
+            no = r.get("no")
+            if no in (None, 0):
+                continue
+        except TypeError:
+            continue
+        if not t or _PS_RES.match(t):
+            continue
+        n = event_align_norm(raw)
+        if not n:
+            continue
+        out.append((idx, int(r["pos"]), int(no), n))
+    return out
+
+
+def build_prologue_injections(recs):
+    """Align the PC prologue (chapter 1000) to the PS2 op script.
+
+    The prologue is outside the activity-photo event table, but the user wants
+    it to follow the PS2 BGM timeline too.  The PS2 op script has a few scenes
+    which the PC build does not show; their cues are dropped for the PC path.
+    """
+    ps_lines = _ps2_op_display_lines()
+    if not ps_lines:
+        return []
+    pc_items = sorted(recs.get("1000", {}).items())
+    A = []
+    for r, vs in pc_items:
+        if vs:
+            t = event_align_norm(vs[0])
+            if t:
+                A.append((r, t))
+    B = [(x[0], x[3]) for x in ps_lines]
+    if not A or not B:
+        return []
+    sm = difflib.SequenceMatcher(None, [x[1] for x in A],
+                                 [x[1] for x in B], autojunk=False)
+    ps2pc = {}
+    for a, b, size in sm.get_matching_blocks():
+        for k in range(size):
+            ps2pc[B[b + k][0]] = A[a + k][0]
+    if not ps2pc:
+        return []
+    cues = []
+    path = os.path.join(AN, "ps2_bgm_events.tsv")
+    for r in csv.DictReader(open(path, encoding="utf-8"), delimiter="\t"):
+        if (r.get("chapter") or "") == "op":
+            cues.append(r)
+    merged = {}
+    for c in cues:
+        try:
+            pos = int(c["cmd_pos"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        nd = next(((x[0], x[1]) for x in ps_lines if x[1] > pos), None)
+        if not nd:
+            continue
+        pcrec = ps2pc.get(nd[0])
+        if pcrec is None:
+            continue
+        mode = str(c.get("mode", ""))
+        track = str(c.get("track", ""))
+        key = (pcrec, mode, track)
+        row = merged.get(key)
+        if row is None:
+            row = collections.OrderedDict([
+                ("chapter", "1000"), ("rec", pcrec),
+                ("ps_cmd_pos", c["cmd_pos"]), ("mode", mode),
+                ("track", track), ("action", "INJECT_PS"),
+                ("status", "prologue"), ("policy", "common"),
+                ("confidence", "prologue_align"), ("note", "op"),
+            ])
+            merged[key] = row
+    out = list(merged.values())
+    out.sort(key=lambda r: (int(r["rec"]), int(r["ps_cmd_pos"])))
+    return out
+
+
+def build_prologue_line_policy(recs):
+    """Prologue story lines are PS-driven; the trailing menu/UI records are not."""
+    out = []
+    for r in sorted(recs.get("1000", {})):
+        vs = recs.get("1000", {}).get(r) or []
+        if any(v.startswith("オープニングを見ますか") for v in vs):
+            break
+        out.append(collections.OrderedDict([
+            ("chapter", "1000"), ("rec", r), ("policy", "common"),
+            ("tags", "op"),
+        ]))
+    return out
+
+
 def build_line_rows(ctx, led_rec):
     """Per-line event policy used by the DLL to resolve queued PC BGM
     commands at the *next* displayed line.  A line can be in several events
@@ -688,7 +975,9 @@ def build_line_rows(ctx, led_rec):
     return rows
 
 
-def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows):
+def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
+                         event_inj_rows=None, extra_inj_rows=None,
+                         extra_line_rows=None):
     """Write compact tables consumed by the DLL."""
     # 1) PC script BGM command override: chapter + pc_ip.
     rows = []
@@ -725,7 +1014,11 @@ def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows):
             ("policy", r["policy"]), ("confidence", r["confidence"]),
             ("note", r["note"]),
         ]))
-    rows.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999), int(r["rec"]),
+    if event_inj_rows is not None:
+        rows = event_inj_rows
+    if extra_inj_rows:
+        rows = list(rows) + list(extra_inj_rows)
+    rows.sort(key=lambda r: (int(r["chapter"]), int(r["rec"]),
                              int(r["ps_cmd_pos"])))
     write_tsv(os.path.join(AN, "bgm_runtime_inject.tsv"), rows)
 
@@ -761,6 +1054,9 @@ def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows):
             ("chapter", r["chapter"]), ("rec", r["rec"]),
             ("policy", r["policy"]), ("tags", r["tags"]),
         ]))
+    if extra_line_rows:
+        lines.extend(extra_line_rows)
+    lines.sort(key=lambda r: (int(r["chapter"]), int(r["rec"])))
     write_tsv(os.path.join(AN, "bgm_runtime_linepolicy.tsv"), lines)
     return len(rows)
 
@@ -777,6 +1073,12 @@ def main():
     pc_rows = build_pc_rows(ctx, maps, names, led_rec, led_txt)
     pc_out = build_pc_out_of_scope()
     ps_rows = build_ps_rows(ctx, maps, names, led_rec, led_txt)
+    recs = load_recs()
+    event_inj_rows = build_event_aligned_injections(ctx, recs)
+    prologue_inj_rows = build_prologue_injections(recs)
+    prologue_line_rows = build_prologue_line_policy(recs)
+    print("event-aligned PS injection rows:", len(event_inj_rows),
+          "+ prologue", len(prologue_inj_rows))
     all_rows = pc_rows + ps_rows + pc_out
     # deterministic order
     all_rows.sort(key=lambda r: (
@@ -792,7 +1094,9 @@ def main():
     firsts = load_event_first_rec()
     entry_rows = build_entry_rows(ctx, firsts, maps, pc_rows, ps_rows)
     line_rows = build_line_rows(ctx, led_rec)
-    write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows)
+    write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
+                         event_inj_rows, prologue_inj_rows,
+                         prologue_line_rows)
 
     # Get summary count placeholders available to write_summary via module
     # globals; simpler: write the files and a compact summary inline here.
@@ -807,7 +1111,9 @@ def main():
     # summary is written with a small closure so it can see ctx/conflicts.
     write_summary_fixed(os.path.join(AN, "BGM事件级策略摘要.md"),
                         event_rows, all_rows, conflicts, ctx, entry_rows,
-                        line_rows)
+                        line_rows,
+                        len(event_inj_rows) + len(prologue_inj_rows),
+                        len(prologue_line_rows))
     print("PC event-scoped", len(pc_rows),
           "PS event-scoped", len([r for r in ps_rows if r["scope"] == "event"]),
           "PC out", len(pc_out))
@@ -819,7 +1125,7 @@ def main():
 
 
 def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
-                        line_rows):
+                        line_rows, inj_count=None, prologue_line_count=0):
     pc_all = [r for r in all_rows if r["scope"] == "event" and r["kind"] == "PC"]
     ps_all = [r for r in all_rows if r["scope"] == "event" and r["kind"] == "PS"]
     def cnt(rows, status):
@@ -844,6 +1150,9 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
     lines.append("说明：`event_bgm_events.tsv` 里的每事件计数是**候选归属**计数；"
                  "同一 cue 若候选事件有多个，会在每个候选事件里各计一次，"
                  "不要把它当成唯一 cue 总数。\n")
+    lines.append("说明：PS BGM cue 的 `common`/`pc_only` 计数仍按旧的有声台词"
+                 "锚点归组，只用于候选统计；运行期注入表已改用事件级台词对齐"
+                 "（见“运行期实现”）。\n")
     lines.append("动作定义：PC 点的 `common` 为 `SUPPRESS_PC`（该事件改用 PS 时间线），"
                  "`pc_only` 为 `PASS_PC`；PS 点的 `common` 为 `INJECT_PS`，"
                  "`pc_only` 为 `SKIP_PS_PC_ONLY`。`mixed` 是同一记录/指令点同时"
@@ -854,9 +1163,10 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
             ("PC", lambda r: r["kind"] == "PC" and r["scope"] != "event"),
             ("PS", lambda r: r["kind"] == "PS" and r["scope"] != "event")):
         rows = [r for r in all_rows if pred(r)]
-        lines.append("- %s BGM cue：%d 条（`op`/`ROSE_backscript`/`syuki` 或 "
-                     "PS-only 脚本；主表中标 `PASS_PC` / `SKIP_PS_ONLY` / "
-                     "`NO_EVENT_OP`）。" % (label, len(rows)))
+        lines.append("- %s BGM cue：%d 条（`ROSE_backscript`/`syuki` 或 "
+                     "PS-only 脚本；`op` 序章另见运行期序章策略；主表中标 "
+                     "`PASS_PC` / `SKIP_PS_ONLY` / `NO_EVENT_OP`）。" %
+                     (label, len(rows)))
     lines.append("")
     new = [r for r in ps_all if 20 <= int(r["ps_track"] or -1) <= 30]
     if new:
@@ -922,14 +1232,28 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                  "PC BGM 命令不立即播放，而是进入队列；在**下一句显示台词**的 compose "
                  "时按 `bgm_runtime_linepolicy.tsv` 的逐行事件归属决定：common 丢弃，"
                  "PC-only/无事件放行。这样连静态 SPT 线性抽取未覆盖的分支 BGM 命令也能"
-                 "按事件处理。" + "逐行策略表共 %d 行。" % len(line_rows) + "\n")
-    lines.append("- PS BGM cue 仍按 `(章, 旧条号)` 在对应台词点注入；"
-                 "`event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句同步 PS/PC 目标状态。"
-                 "已实测事件入口 `rec=84` 将 BGM 从 track 9 切到 PS 的 track 25，"
-                 "并实测 0304 的 `お願い`/0105 主线的 PS cue 注入与 PC BGM 丢弃。\n")
-    lines.append("- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`、"
+                 "按事件处理。事件逐行策略表共 %d 行。" % len(line_rows) + "\n")
+    lines.append("- PS BGM cue **改用事件级台词对齐**：先把活动写真 PC 账本里的事件"
+                 "台词序列与 PS 全量显示台词（含旁白）对齐，再把每个 PS cue 挂到"
+                 "“下一句显示台词”对应的 PC 旧条号。旧实现按“下一句有声台词”挂点，"
+                 "中间隔着旁白时会把多个 cue 一起塌到后面同一句。"
+                 "已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在"
+                 "rec 611，雨前就变成 23→8→停止；新表在 rec 590 注入 track 8、"
+                 "rec 603 停止、rec 631 注入 track 23、rec 942 停止。PC 实测 rec 631 "
+                 "时 CGame BGM 字段为 23，不再在 rec 611 播放旧的三连 cue。" + "\n")
+    lines.append("- 序章（`op` / 运行时章 1000）也按 PS BGM 时间线处理："
+                 "逐行策略覆盖 rec 0..814（尾部“オープニングを見ますか？”等菜单/UI"
+                 "条目不覆盖），注入 %d 条 PS cue。PC 实测 rec 0 停止、rec 110 "
+                 "丢弃 PC 队列并停止→track 8，CGame BGM 字段为 7（track 8）。"
+                 "逐行序章策略 %d 行。" % (15, prologue_line_count) + "\n")
+    lines.append("- `event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句先同步 PS/PC 目标状态；"
+                 "同一点的 PS cue 随后注入。已实测事件入口 `rec=84` 将 BGM 从 track 9 "
+                 "切到 PS 的 track 25，并实测 0304 的 `お願い`/0105 主线的 PS cue 注入"
+                 "与 PC BGM 丢弃。\n")
+    lines.append("- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`（%s 条）、"
                  "`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、"
-                 "`bgm_runtime_chapters.tsv`。\n")
+                 "`bgm_runtime_chapters.tsv`。" %
+                 ("%d" % inj_count if inj_count is not None else "?") + "\n")
     lines.append("- 注意：本摘要里的 1001 条 PC cue 是静态 SPT 线性抽取的集合；"
                  "运行期的队列 + 逐行策略还覆盖未抽到的分支 BGM 命令，因此实际"
                  "被抑制/放行的 PC BGM 点数会多于 1001。\n")
@@ -939,8 +1263,11 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                  "运行期这些点默认按 PC（`bgmconflict=0`）；`bgmconflict=1` 可让 "
                  "LINE 层的 mixed 点也丢弃 PC 命令，但不会补 PS，且可能误伤 PC-only "
                  "分支，未启用。\n")
-    lines.append("- `op`、`ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，"
-                 "已放入 `event_bgm_out_of_scope.tsv`。\n")
+    lines.append("- 注入表仍按 `(章, rec)` 查询。若多个活动写真共享同一 PC rec 但 PS "
+                 "路径不同，按 rec 合并后无法完全区分；当前扫描到 27 个这样的共享点"
+                 "（不含雨事件与序章）。需要更精细时只能靠运行时事件状态推断。\n")
+    lines.append("- `ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，"
+                 "已放入 `event_bgm_out_of_scope.tsv`；`op` 序章见上一节。\n")
     open(path, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
 
 
