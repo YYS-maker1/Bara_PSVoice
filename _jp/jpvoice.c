@@ -46,6 +46,9 @@
 
 #define DR_FLAC_NO_STDIO
 #include "dr_flac.h"
+/* Red/white rose frames extracted from the game's 活動写真 table asset
+   dwq\sys\ta_sigunaru1.dwq (frames 1 and 3, 29x31, premultiplied RGBA). */
+#include "jpvoice_rose.inc"
 
 /* ------------------------------------------------------------------ */
 /* embedded sample (voice_mn070040.wav, PCM 48k mono 16 bit)           */
@@ -8046,15 +8049,15 @@ static void ReadConfig(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 環境設定 overlay: two clickable circles                             */
+/* 環境設定 overlay: two clickable rose icons                          */
 /*                                                                     */
 /* They sit in the title-menu settings screen, left of the 音楽 / 音声 */
-/* labels.  Each circle is a layered per-pixel-alpha window owned by   */
+/* labels.  Each icon is a layered per-pixel-alpha window owned by     */
 /* the game window: it stays above the game even when the game is not  */
 /* the active window, while other windows can cover it normally.  A    */
 /* small hidden host window owns the poll timer.  The screen is        */
 /* detected from CGame: mode 0x0C (= settings) and flag +0x219C.       */
-/* Circles are red when the feature is enabled and white when off.     */
+/* The rose is red when the feature is enabled and white when off.     */
 /* ------------------------------------------------------------------ */
 #define UI_OVERLAY_CLASS "JPVoiceSettingsOverlay"
 #define UI_BASE_W        800
@@ -8103,60 +8106,62 @@ static int UiSettingsOpen(void)
     return open;
 }
 
-static void UiRenderCircle(BYTE *bits, int size, int state)
+static void UiRenderRose(BYTE *bits, int size, int state)
 {
-    double r = size * 0.42;
-    double ring = size * 0.075;
-    double c = size * 0.5;
-    int x, y, sx, sy, cov;
-    double sr, sg, sb, px, py, dx, dy, d, hx, hy, hd, t, cr, cg, cb, alpha;
+    const unsigned char *src = state ? g_roseRedRGBA : g_roseWhiteRGBA;
+    int dh, dw, ox, oy, x, y;
 
-    if (r < 3.0) r = 3.0;
-    if (ring < 1.0) ring = 1.0;
     memset(bits, 0, (size_t)size * (size_t)size * 4);
-    for (y = 0; y < size; y++) {
-        for (x = 0; x < size; x++) {
-            sr = sg = sb = 0.0;
-            cov = 0;
-            for (sy = 0; sy < 4; sy++) {
-                for (sx = 0; sx < 4; sx++) {
-                    px = (double)x + ((double)sx + 0.5) / 4.0;
-                    py = (double)y + ((double)sy + 0.5) / 4.0;
-                    dx = px - c;
-                    dy = py - c;
-                    d = sqrt(dx * dx + dy * dy);
-                    if (d > r) continue;
-                    if (d > r - ring) {
-                        if (state) { cr = 32.0; cg = 6.0; cb = 12.0; }
-                        else       { cr = 38.0; cg = 38.0; cb = 40.0; }
-                    } else {
-                        hx = dx + 0.32 * r;
-                        hy = dy + 0.32 * r;
-                        hd = sqrt(hx * hx + hy * hy) / (1.25 * r);
-                        if (hd > 1.0) hd = 1.0;
-                        t = 1.0 - hd;
-                        if (state) {
-                            cr = 175.0 + 80.0 * t;
-                            cg = 18.0 + 95.0 * t;
-                            cb = 42.0 + 85.0 * t;
-                        } else {
-                            cr = 225.0 + 30.0 * t;
-                            cg = 225.0 + 30.0 * t;
-                            cb = 225.0 + 28.0 * t;
-                        }
-                    }
-                    sr += cr; sg += cg; sb += cb;
-                    cov++;
-                }
-            }
-            if (cov) {
-                BYTE *p = bits + ((size_t)y * (size_t)size + (size_t)x) * 4;
-                alpha = (double)cov / 16.0;
-                p[0] = (BYTE)((sb / (double)cov) * alpha + 0.5);
-                p[1] = (BYTE)((sg / (double)cov) * alpha + 0.5);
-                p[2] = (BYTE)((sr / (double)cov) * alpha + 0.5);
-                p[3] = (BYTE)(alpha * 255.0 + 0.5);
-            }
+    dh = (int)(size * 0.95 + 0.5);
+    if (dh < 4) dh = 4;
+    if (dh > size) dh = size;
+    dw = (dh * ROSE_IMG_W + ROSE_IMG_H / 2) / ROSE_IMG_H;
+    if (dw < 4) dw = 4;
+    if (dw > size) dw = size;
+    ox = (size - dw) / 2;
+    oy = (size - dh) / 2;
+
+    for (y = 0; y < dh; y++) {
+        double sy = ((double)y + 0.5) * (double)ROSE_IMG_H / (double)dh - 0.5;
+        int y0 = (int)floor(sy);
+        int y1 = y0 + 1;
+        double fy = sy - (double)y0;
+
+        if (y0 < 0) { y0 = 0; y1 = 0; fy = 0.0; }
+        if (y1 >= ROSE_IMG_H) y1 = ROSE_IMG_H - 1;
+        if (y0 >= ROSE_IMG_H) { y0 = ROSE_IMG_H - 1; y1 = y0; }
+
+        for (x = 0; x < dw; x++) {
+            double sx = ((double)x + 0.5) * (double)ROSE_IMG_W / (double)dw - 0.5;
+            int x0 = (int)floor(sx);
+            int x1 = x0 + 1;
+            double fx = sx - (double)x0;
+            const unsigned char *p00, *p10, *p01, *p11;
+            double w00, w10, w01, w11, r, g, b, a;
+            BYTE *dst;
+
+            if (x0 < 0) { x0 = 0; x1 = 0; fx = 0.0; }
+            if (x1 >= ROSE_IMG_W) x1 = ROSE_IMG_W - 1;
+            if (x0 >= ROSE_IMG_W) { x0 = ROSE_IMG_W - 1; x1 = x0; }
+
+            p00 = src + ((size_t)y0 * ROSE_IMG_W + (size_t)x0) * 4;
+            p10 = src + ((size_t)y0 * ROSE_IMG_W + (size_t)x1) * 4;
+            p01 = src + ((size_t)y1 * ROSE_IMG_W + (size_t)x0) * 4;
+            p11 = src + ((size_t)y1 * ROSE_IMG_W + (size_t)x1) * 4;
+            w00 = (1.0 - fx) * (1.0 - fy);
+            w10 = fx * (1.0 - fy);
+            w01 = (1.0 - fx) * fy;
+            w11 = fx * fy;
+            r = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+            g = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+            b = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+            a = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
+
+            dst = bits + ((size_t)(oy + y) * (size_t)size + (size_t)(ox + x)) * 4;
+            dst[0] = (BYTE)(b + 0.5);
+            dst[1] = (BYTE)(g + 0.5);
+            dst[2] = (BYTE)(r + 0.5);
+            dst[3] = (BYTE)(a + 0.5);
         }
     }
 }
@@ -8183,7 +8188,7 @@ static int UiMakeBitmap(UI_CIRCLE *c, int size, int state)
         if (hbm) DeleteObject(hbm);
         return 0;
     }
-    UiRenderCircle((BYTE *)bits, size, state);
+    UiRenderRose((BYTE *)bits, size, state);
     if (c->hbm) {
         SelectObject(c->hdc, c->oldbmp);
         DeleteObject(c->hbm);
@@ -8373,7 +8378,7 @@ static DWORD WINAPI UiThread(LPVOID param)
     wc.lpszClassName = UI_OVERLAY_CLASS;
     RegisterClassExA(&wc);
 
-    /* Invisible host for the poll timer; the circle windows are created in
+    /* Invisible host for the poll timer; the rose windows are created in
        UiTick and owned by the game window so they survive with the game. */
     g_uiHost = CreateWindowExA(WS_EX_TOOLWINDOW, UI_OVERLAY_CLASS, "", WS_POPUP,
                                0, 0, 0, 0, NULL, NULL, hi, NULL);
@@ -10385,7 +10390,7 @@ static void InitOnce(void)
     CloseHandle(CreateThread(NULL, 0, Worker, NULL, 0, NULL));
     /* 履历 ♪ 按钮的点击检测：10ms 轮询左键（worker 那 40ms 会漏掉快按） */
     CloseHandle(CreateThread(NULL, 0, BlBtnThread, NULL, 0, NULL));
-    /* 環境設定 的两个开关圆圈（只对真正的游戏映像启用） */
+    /* 環境設定 的两个开关蔷薇（只对真正的游戏映像启用） */
     if (ImageSize(g_exe) > 0x1AE554 + 4)
         CloseHandle(CreateThread(NULL, 0, UiThread, NULL, 0, NULL));
 }
