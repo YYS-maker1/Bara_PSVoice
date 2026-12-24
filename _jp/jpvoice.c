@@ -46,8 +46,8 @@
 
 #define DR_FLAC_NO_STDIO
 #include "dr_flac.h"
-/* Red/white rose frames extracted from the game's 活動写真 table asset
-   dwq\sys\ta_sigunaru1.dwq (frames 1 and 3, 29x31, premultiplied RGBA). */
+/* Grey/white/red rose frames extracted from the game's 活動写真 table asset
+   dwq\sys\ta_sigunaru1.dwq (frames 0, 1, 3, 29x31, premultiplied RGBA). */
 #include "jpvoice_rose.inc"
 
 /* ------------------------------------------------------------------ */
@@ -8057,7 +8057,7 @@ static void ReadConfig(void)
 /* the active window, while other windows can cover it normally.  A    */
 /* small hidden host window owns the poll timer.  The screen is        */
 /* detected from CGame: mode 0x0C (= settings) and flag +0x219C.       */
-/* The rose is red when the feature is enabled and white when off.     */
+/* The rose is red when enabled, white when off, and grey on hover.    */
 /* ------------------------------------------------------------------ */
 #define UI_OVERLAY_CLASS "JPVoiceSettingsOverlay"
 #define UI_BASE_W        800
@@ -8079,6 +8079,7 @@ typedef struct {
     int shown;
     int dirty;
     int lastX, lastY;
+    int hover;
     volatile LONG *flag;
 } UI_CIRCLE;
 
@@ -8106,9 +8107,10 @@ static int UiSettingsOpen(void)
     return open;
 }
 
-static void UiRenderRose(BYTE *bits, int size, int state)
+static void UiRenderRose(BYTE *bits, int size, int visual)
 {
-    const unsigned char *src = state ? g_roseRedRGBA : g_roseWhiteRGBA;
+    const unsigned char *src = (visual == 2) ? g_roseGrayRGBA :
+                               (visual == 1 ? g_roseRedRGBA : g_roseWhiteRGBA);
     int dh, dw, ox, oy, x, y;
 
     memset(bits, 0, (size_t)size * (size_t)size * 4);
@@ -8166,7 +8168,7 @@ static void UiRenderRose(BYTE *bits, int size, int state)
     }
 }
 
-static int UiMakeBitmap(UI_CIRCLE *c, int size, int state)
+static int UiMakeBitmap(UI_CIRCLE *c, int size, int visual)
 {
     BITMAPINFO bi;
     HBITMAP hbm;
@@ -8188,7 +8190,7 @@ static int UiMakeBitmap(UI_CIRCLE *c, int size, int state)
         if (hbm) DeleteObject(hbm);
         return 0;
     }
-    UiRenderRose((BYTE *)bits, size, state);
+    UiRenderRose((BYTE *)bits, size, visual);
     if (c->hbm) {
         SelectObject(c->hdc, c->oldbmp);
         DeleteObject(c->hbm);
@@ -8197,14 +8199,14 @@ static int UiMakeBitmap(UI_CIRCLE *c, int size, int state)
     c->oldbmp = SelectObject(c->hdc, hbm);
     c->bits = bits;
     c->size = size;
-    c->state = state;
+    c->state = visual;
     c->dirty = 1;
     return 1;
 }
 
 static void UiUpdateCircle(UI_CIRCLE *c, int cx, int cy, int size, int visible)
 {
-    int state, x, y;
+    int visual, x, y;
     POINT dst, src;
     SIZE sz;
     BLENDFUNCTION bf;
@@ -8223,9 +8225,9 @@ static void UiUpdateCircle(UI_CIRCLE *c, int cx, int cy, int size, int visible)
         }
         return;
     }
-    state = (c->flag && *c->flag) ? 1 : 0;
-    if (c->size != size || c->state != state || !c->hbm) {
-        if (!UiMakeBitmap(c, size, state)) return;
+    visual = c->hover ? 2 : ((c->flag && *c->flag) ? 1 : 0);
+    if (c->size != size || c->state != visual || !c->hbm) {
+        if (!UiMakeBitmap(c, size, visual)) return;
     }
     x = cx - size / 2;
     y = cy - size / 2;
@@ -8275,6 +8277,18 @@ static void UiReviveCircle(UI_CIRCLE *c, HWND owner)
     c->lastY = -1;
 }
 
+static int UiCursorIn(int cx, int cy, int size)
+{
+    POINT pt;
+    int x0, y0;
+
+    if (!GetCursorPos(&pt)) return 0;
+    x0 = cx - size / 2;
+    y0 = cy - size / 2;
+    return pt.x >= x0 && pt.x < x0 + size &&
+           pt.y >= y0 && pt.y < y0 + size;
+}
+
 static void UiTick(void)
 {
     HWND game;
@@ -8284,6 +8298,8 @@ static void UiTick(void)
     int cw, ch, size, bgmCx, bgmCy, voiceCx, voiceCy, visible = 0;
     double sx, sy, s;
 
+    g_uiBgm.hover = 0;
+    g_uiVoice.hover = 0;
     game = FindWindowA("Baranokinibaranohanasaku_reclass", NULL);
     if (game) GetWindowThreadProcessId(game, &gpid);
     if (game && (gpid != GetCurrentProcessId() || !IsWindow(game)))
@@ -8308,6 +8324,8 @@ static void UiTick(void)
                     bgmCy = (int)((double)org.y + UI_CIR_BGM_Y * sy + 0.5);
                     voiceCx = (int)((double)org.x + UI_CIR_VOICE_X * sx + 0.5);
                     voiceCy = (int)((double)org.y + UI_CIR_VOICE_Y * sy + 0.5);
+                    g_uiBgm.hover = UiCursorIn(bgmCx, bgmCy, size);
+                    g_uiVoice.hover = UiCursorIn(voiceCx, voiceCy, size);
                     visible = 1;
                     UiUpdateCircle(&g_uiBgm, bgmCx, bgmCy, size, 1);
                     UiUpdateCircle(&g_uiVoice, voiceCx, voiceCy, size, 1);

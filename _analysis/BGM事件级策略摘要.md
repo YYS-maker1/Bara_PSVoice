@@ -88,11 +88,11 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - 标题菜单进入「環境設定」后，DLL 在设置画面上叠加两个可点击的蔷薇图标：
   「音楽」标签右边 = 新增 BGM；「音声」标签右边 = 新增语音。
-  红蔷薇 = 开启，白蔷薇 = 关闭，点击即时切换；默认都开。
+  红蔷薇 = 开启，白蔷薇 = 关闭，点击即时切换；鼠标悬停时显示灰色蔷薇帧，移开恢复红/白；默认都开。
 - 图标直接取游戏 活動写真 配对表的素材 `dwq\sys\ta_sigunaru1.dwq`。
   `init2\selectscenechara.fxf` 把它作为 `filenameHeart` / `kazariFilename`
-  （29x31）使用；该 DWQ 是 116x31 的 4 帧蔷薇：灰、白、蓝、红。这里取第 2 帧
-  （白）和第 4 帧（红），以 29x31 预乘 RGBA 嵌入 DLL（`_jp/jpvoice_rose.inc`，
+  （29x31）使用；该 DWQ 是 116x31 的 4 帧蔷薇：灰、白、蓝、红。这里取第 1 帧
+  （灰，悬停）、第 2 帧（白）和第 4 帧（红），以 29x31 预乘 RGBA 嵌入 DLL（`_jp/jpvoice_rose.inc`，
   由 `_analysis/gen_rose_frames.py` 生成），再双线性缩放到图标窗口。
 - 界面点击只改变本次运行的 `g_newBgm` / `g_newVoice`。下次启动的默认值由
   `JPVoice.ini` 的 `newbgm=` / `newvoice=` 决定（默认 1，即红蔷薇）。
@@ -108,7 +108,7 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   `MainWindowHandle`。位置按 800x600 客户区的比例计算（音楽/音声 中心
   y=209/270，x=165），客户区变化时随之缩放。
 - 实测（PC）：设置画面出现红蔷薇；点击后日志 `UIBGM` / `UIVOICE`
-  与蔷薇颜色同步切换；关闭 BGM 后进入「雨（光伸在学中）」日志没有
+  与蔷薇颜色同步切换，悬停变灰、移开恢复红/白也复测通过；关闭 BGM 后进入「雨（光伸在学中）」日志没有
   `BGMQ` / `BGMENTRY` / `BGMINJ`，PC BGM 命令 `queued=0` 原样通过；重新开启后
   恢复 `BGMENTRY want=5` 和 `AV-PLAY`。
 - 聚焦行为：不再要求游戏是活动窗口；设置画面打开且游戏窗口可见/未最小化时，
