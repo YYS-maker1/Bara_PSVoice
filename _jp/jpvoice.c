@@ -8049,10 +8049,12 @@ static void ReadConfig(void)
 /* 環境設定 overlay: two clickable circles                             */
 /*                                                                     */
 /* They sit in the title-menu settings screen, left of the 音楽 / 音声 */
-/* labels.  A layered per-pixel-alpha window is used so the rest of the*/
-/* area stays transparent/click-through.  The screen is detected from  */
-/* CGame: mode 0x0C (= settings) and flag +0x219C.  Circles are red    */
-/* when the feature is enabled and white when it is off.               */
+/* labels.  Each circle is a layered per-pixel-alpha window owned by   */
+/* the game window: it stays above the game even when the game is not  */
+/* the active window, while other windows can cover it normally.  A    */
+/* small hidden host window owns the poll timer.  The screen is        */
+/* detected from CGame: mode 0x0C (= settings) and flag +0x219C.       */
+/* Circles are red when the feature is enabled and white when off.     */
 /* ------------------------------------------------------------------ */
 #define UI_OVERLAY_CLASS "JPVoiceSettingsOverlay"
 #define UI_BASE_W        800
@@ -8078,7 +8080,7 @@ typedef struct {
 } UI_CIRCLE;
 
 static UI_CIRCLE g_uiBgm, g_uiVoice;
-static HWND g_uiOwner;
+static HWND g_uiHost;
 
 static int UiSettingsOpen(void)
 {
@@ -8203,7 +8205,12 @@ static void UiUpdateCircle(UI_CIRCLE *c, int cx, int cy, int size, int visible)
     BLENDFUNCTION bf;
     HDC screen;
 
-    if (!c || !c->hwnd) return;
+    if (!c) return;
+    if (c->hwnd && !IsWindow(c->hwnd)) {
+        c->hwnd = NULL;
+        c->shown = 0;
+    }
+    if (!c->hwnd) return;
     if (!visible) {
         if (c->shown) {
             ShowWindow(c->hwnd, SW_HIDE);
@@ -8240,46 +8247,65 @@ static void UiUpdateCircle(UI_CIRCLE *c, int cx, int cy, int size, int visible)
             c->shown = 1;
         }
     }
-    /* Stay above the game even if it raises itself into the topmost band. */
-    SetWindowPos(c->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+static HWND UiCreateCircle(HWND owner)
+{
+    return CreateWindowExA(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                           UI_OVERLAY_CLASS, "", WS_POPUP, 0, 0, 20, 20,
+                           owner, NULL, g_inst, NULL);
+}
+
+static void UiReviveCircle(UI_CIRCLE *c, HWND owner)
+{
+    if (!c) return;
+    if (c->hwnd && IsWindow(c->hwnd)) return;
+    c->hwnd = UiCreateCircle(owner);
+    if (!c->hwnd) return;
+    c->shown = 0;
+    c->dirty = 1;
+    c->state = -1;
+    c->size = 0;
+    c->lastX = -1;
+    c->lastY = -1;
 }
 
 static void UiTick(void)
 {
-    HWND game, fg;
+    HWND game;
     RECT rc;
     POINT org;
     DWORD gpid = 0;
     int cw, ch, size, bgmCx, bgmCy, voiceCx, voiceCy, visible = 0;
     double sx, sy, s;
 
-    if (UiSettingsOpen()) {
-        game = FindWindowA("Baranokinibaranohanasaku_reclass", NULL);
-        if (game) GetWindowThreadProcessId(game, &gpid);
-        if (game && gpid == GetCurrentProcessId() &&
-            IsWindow(game) && !IsIconic(game) && IsWindowVisible(game)) {
-            fg = GetForegroundWindow();
-            if (fg == game || fg == g_uiBgm.hwnd || fg == g_uiVoice.hwnd) {
-                if (GetClientRect(game, &rc)) {
-                    cw = rc.right - rc.left;
-                    ch = rc.bottom - rc.top;
-                    org.x = 0; org.y = 0;
-                    if (cw >= 320 && ch >= 240 && ClientToScreen(game, &org)) {
-                        sx = (double)cw / (double)UI_BASE_W;
-                        sy = (double)ch / (double)UI_BASE_H;
-                        s = sx < sy ? sx : sy;
-                        size = (int)(UI_CIR_BASE_SIZE * s + 0.5);
-                        if (size < 12) size = 12;
-                        if (size > 80) size = 80;
-                        bgmCx = (int)((double)org.x + UI_CIR_BGM_X * sx + 0.5);
-                        bgmCy = (int)((double)org.y + UI_CIR_BGM_Y * sy + 0.5);
-                        voiceCx = (int)((double)org.x + UI_CIR_VOICE_X * sx + 0.5);
-                        voiceCy = (int)((double)org.y + UI_CIR_VOICE_Y * sy + 0.5);
-                        visible = 1;
-                        UiUpdateCircle(&g_uiBgm, bgmCx, bgmCy, size, 1);
-                        UiUpdateCircle(&g_uiVoice, voiceCx, voiceCy, size, 1);
-                    }
+    game = FindWindowA("Baranokinibaranohanasaku_reclass", NULL);
+    if (game) GetWindowThreadProcessId(game, &gpid);
+    if (game && (gpid != GetCurrentProcessId() || !IsWindow(game)))
+        game = NULL;
+
+    if (game) {
+        UiReviveCircle(&g_uiBgm, game);
+        UiReviveCircle(&g_uiVoice, game);
+        if (UiSettingsOpen() && !IsIconic(game) && IsWindowVisible(game)) {
+            if (GetClientRect(game, &rc)) {
+                cw = rc.right - rc.left;
+                ch = rc.bottom - rc.top;
+                org.x = 0; org.y = 0;
+                if (cw >= 320 && ch >= 240 && ClientToScreen(game, &org)) {
+                    sx = (double)cw / (double)UI_BASE_W;
+                    sy = (double)ch / (double)UI_BASE_H;
+                    s = sx < sy ? sx : sy;
+                    size = (int)(UI_CIR_BASE_SIZE * s + 0.5);
+                    if (size < 12) size = 12;
+                    if (size > 80) size = 80;
+                    bgmCx = (int)((double)org.x + UI_CIR_BGM_X * sx + 0.5);
+                    bgmCy = (int)((double)org.y + UI_CIR_BGM_Y * sy + 0.5);
+                    voiceCx = (int)((double)org.x + UI_CIR_VOICE_X * sx + 0.5);
+                    voiceCy = (int)((double)org.y + UI_CIR_VOICE_Y * sy + 0.5);
+                    visible = 1;
+                    UiUpdateCircle(&g_uiBgm, bgmCx, bgmCy, size, 1);
+                    UiUpdateCircle(&g_uiVoice, voiceCx, voiceCy, size, 1);
                 }
             }
         }
@@ -8325,7 +8351,7 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (hwnd == g_uiVoice.hwnd) UiToggle(&g_uiVoice);
         return 0;
     case WM_DESTROY:
-        PostQuitMessage(0);
+        if (hwnd == g_uiHost) PostQuitMessage(0);
         return 0;
     default:
         break;
@@ -8338,7 +8364,6 @@ static DWORD WINAPI UiThread(LPVOID param)
     WNDCLASSEXA wc;
     HINSTANCE hi = g_inst ? g_inst : GetModuleHandleA(NULL);
     MSG msg;
-    DWORD ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 
     (void)param;
     ZeroMemory(&wc, sizeof(wc));
@@ -8348,27 +8373,21 @@ static DWORD WINAPI UiThread(LPVOID param)
     wc.lpszClassName = UI_OVERLAY_CLASS;
     RegisterClassExA(&wc);
 
-    /* A hidden, invisible owner keeps Process.MainWindowHandle pointed at the
-       game window even while the two owned circles are visible. */
-    g_uiOwner = CreateWindowExA(WS_EX_TOOLWINDOW, UI_OVERLAY_CLASS, "", WS_POPUP,
-                                0, 0, 0, 0, NULL, NULL, hi, NULL);
-    g_uiBgm.hwnd = CreateWindowExA(ex, UI_OVERLAY_CLASS, "", WS_POPUP,
-                                   0, 0, 20, 20, g_uiOwner, NULL, hi, NULL);
-    g_uiVoice.hwnd = CreateWindowExA(ex, UI_OVERLAY_CLASS, "", WS_POPUP,
-                                     0, 0, 20, 20, g_uiOwner, NULL, hi, NULL);
+    /* Invisible host for the poll timer; the circle windows are created in
+       UiTick and owned by the game window so they survive with the game. */
+    g_uiHost = CreateWindowExA(WS_EX_TOOLWINDOW, UI_OVERLAY_CLASS, "", WS_POPUP,
+                               0, 0, 0, 0, NULL, NULL, hi, NULL);
     g_uiBgm.flag = &g_newBgm;
     g_uiVoice.flag = &g_newVoice;
-    if (g_uiBgm.hwnd) g_uiBgm.hdc = CreateCompatibleDC(NULL);
-    if (g_uiVoice.hwnd) g_uiVoice.hdc = CreateCompatibleDC(NULL);
-    if (!g_uiBgm.hwnd || !g_uiVoice.hwnd || !g_uiBgm.hdc || !g_uiVoice.hdc) {
-        if (g_uiBgm.hwnd) DestroyWindow(g_uiBgm.hwnd);
-        if (g_uiVoice.hwnd) DestroyWindow(g_uiVoice.hwnd);
-        if (g_uiOwner) DestroyWindow(g_uiOwner);
+    g_uiBgm.hdc = CreateCompatibleDC(NULL);
+    g_uiVoice.hdc = CreateCompatibleDC(NULL);
+    if (!g_uiHost || !g_uiBgm.hdc || !g_uiVoice.hdc) {
+        if (g_uiHost) DestroyWindow(g_uiHost);
         if (g_uiBgm.hdc) DeleteDC(g_uiBgm.hdc);
         if (g_uiVoice.hdc) DeleteDC(g_uiVoice.hdc);
         return 0;
     }
-    SetTimer(g_uiBgm.hwnd, 1, 33, NULL);
+    SetTimer(g_uiHost, 1, 33, NULL);
     QLog("UIINIT", 0, "settings overlay");
     UiTick();
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {

@@ -97,10 +97,16 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   补丁语音由 worker 停掉。两个开关都不改变 `bgm=1` / `recplay=1` 的基础设施，
   所以切回开启后立即恢复。
 - 检测设置画面用的是 `CGame+0x270 == 0x0C` 且 `CGame+0x219C != 0`；圆圈窗口为
-  layered per-pixel-alpha、`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，由隐藏的
-  owner 窗口托管，不改变游戏的 `MainWindowHandle`。位置按 800x600 客户区的
-  比例计算（音楽/音声 中心 y=209/270，x=90），客户区变化时随之缩放。
+  layered per-pixel-alpha、`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，owner 是游戏
+  主窗口，因此即使游戏不是活动窗口圆点也仍在游戏上方，同时会被盖在游戏之上的
+  其他窗口自然遮住；一个隐藏的 host 窗口只负责轮询计时器，不改变游戏的
+  `MainWindowHandle`。位置按 800x600 客户区的比例计算（音楽/音声 中心
+  y=209/270，x=90），客户区变化时随之缩放。
 - 实测（PC）：设置画面出现红圆；点击后日志 `UIBGM` / `UIVOICE`
   与圆圈颜色同步切换；关闭 BGM 后进入「雨（光伸在学中）」日志没有
   `BGMQ` / `BGMENTRY` / `BGMINJ`，PC BGM 命令 `queued=0` 原样通过；重新开启后
   恢复 `BGMENTRY want=5` 和 `AV-PLAY`。
+- 聚焦行为：不再要求游戏是活动窗口；设置画面打开且游戏窗口可见/未最小化时，
+  切到别的窗口圆点仍显示。2026-12-24 实测：另开一个普通窗口置前，
+  游戏 `topmost=False`，两个圆点仍可见；在游戏非活动状态下点击「音楽」圆点
+  也能切换红/白，前台窗口保持不变；关闭测试窗口后游戏恢复前台。
