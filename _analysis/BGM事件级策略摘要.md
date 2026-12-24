@@ -82,3 +82,25 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - `ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，已放入 `event_bgm_out_of_scope.tsv`；`op` 序章见上一节。
 
+
+
+## 環境設定 圆圈开关（2026-12-24）
+
+- 标题菜单进入「環境設定」后，DLL 在设置画面上叠加两个可点击的圆形开关：
+  「音楽」标签左边 = 新增 BGM；「音声」标签左边 = 新增语音。
+  红色 = 开启，白色 = 关闭，点击即时切换；默认都开。
+- 界面点击只改变本次运行的 `g_newBgm` / `g_newVoice`。下次启动的默认值由
+  `JPVoice.ini` 的 `newbgm=` / `newvoice=` 决定（默认 1，即红色）。
+- `newbgm=0`：PC BGM 命令不再进队列，逐行策略 / ENTRY_SYNC / PS 注入全部停用，
+  完全回到 PC 原版 BGM 行为。`newvoice=0`：跳过补丁新增语音（`PlayMapped` /
+  `PumpPlay` / `Replay` / 履历 ♪ 的 pz 分支），原版引擎语音不动；正在播放的
+  补丁语音由 worker 停掉。两个开关都不改变 `bgm=1` / `recplay=1` 的基础设施，
+  所以切回开启后立即恢复。
+- 检测设置画面用的是 `CGame+0x270 == 0x0C` 且 `CGame+0x219C != 0`；圆圈窗口为
+  layered per-pixel-alpha、`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，由隐藏的
+  owner 窗口托管，不改变游戏的 `MainWindowHandle`。位置按 800x600 客户区的
+  比例计算（音楽/音声 中心 y=209/270，x=90），客户区变化时随之缩放。
+- 实测（PC）：设置画面出现红圆；点击后日志 `UIBGM` / `UIVOICE`
+  与圆圈颜色同步切换；关闭 BGM 后进入「雨（光伸在学中）」日志没有
+  `BGMQ` / `BGMENTRY` / `BGMINJ`，PC BGM 命令 `queued=0` 原样通过；重新开启后
+  恢复 `BGMENTRY want=5` 和 `AV-PLAY`。

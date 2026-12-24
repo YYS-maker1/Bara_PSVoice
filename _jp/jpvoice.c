@@ -1349,6 +1349,10 @@ static RECV2 *g_recVoice;
 static int g_recVoiceN;
 static int  g_recPlay;                       /* 0 = 只记日志 */
 static char g_recsPath[MAX_PATH], g_recVoicePath[MAX_PATH];
+/* 環境設定 overlay 的两个开关（红=开，白=关；默认都开）。它们只当运行时
+   闸门用：g_bgmPolicy / g_recPlay 仍保持 1 以便随时切回来。 */
+static volatile LONG g_newBgm = 1;   /* 0 = 不注入 PS BGM、不压 PC BGM 命令 */
+static volatile LONG g_newVoice = 1; /* 0 = 不播补丁新增语音（原版语音不动） */
 
 static unsigned Fnv1a(const unsigned char *p, int n)
 {
@@ -2635,6 +2639,12 @@ int __cdecl JV_OnPlayVoice(void *self, const char *id)
 
         QLog("PV-BLCLICK", 0, copy);
         g_watchTick = (LONG)GetTickCount();
+    }
+    if (!g_newVoice &&
+        (copy[0] == 'p' || copy[0] == 'P') &&
+        (copy[1] == 'z' || copy[1] == 'Z')) {
+        QLog("PV-OFF", 0, copy);
+        return 1;
     }
     /* 方案 B：pz* 的播放请求（现阶段唯一的来源就是**履历里点 ♪**）不再交给引擎，
        改成我们自己 waveOut 播 —— UI 一行不改：引擎照旧画 ♪、照旧接点击，我们只把
@@ -4925,6 +4935,10 @@ static void PlayMapped(const char *id, int file, int rec)
     g_lastPlayTick = GetTickCount();
     if (file >= 0) { g_curFile = file; g_curRec = rec; }
 
+    /* 新语音开关关闭时仍然照常认句、推进游标，只是不出声；这样中途切回
+       开启时匹配位置不会乱。 */
+    if (!g_newVoice) { QLog("AV-OFF", 0, id); return; }
+
     k = LookupIdx(id);
     if (k < 0) { QLog("AV-NOIDX", 0, id); return; }
     wsprintfA(path, "%s\\%05d.%s", g_voiceDir, k, g_voiceExt);
@@ -5708,6 +5722,10 @@ static void PumpPlay(void)
     entry = g_pendEntry;
     LeaveCriticalSection(&g_cs);
     g_pendDone = seq;
+    if (!g_newVoice) {
+        QLog("AV-OFF", (int)entry, id);
+        return;
+    }
     if (entry >= 0) {
         SafeCopy(g_pzOrigId, id, (int)sizeof(g_pzOrigId), (int)sizeof(g_pzOrigId));
         StopNativeVoice();             /* 上一句若是原生语音，先停掉再播补丁这句 */
@@ -7118,7 +7136,7 @@ static void BgmFlushStale(void)
     void *cg;
     DWORD now;
 
-    if (!g_bgmCsOk || !g_bgmPolicy || !g_trBgmCmd) return;
+    if (!g_bgmCsOk || !g_bgmPolicy || !g_newBgm || !g_trBgmCmd) return;
     now = GetTickCount();
     if (!g_bgmQN) return;
     if ((DWORD)(now - g_bgmQTick) < 1500) return;
@@ -7148,7 +7166,7 @@ static void BgmOnLine(int chap, int rec)
     BGMQ qtmp[BGMQ_MAX];
     char b[256];
 
-    if (!g_bgmPolicy || !g_trBgmCmd || chap <= 0 || rec < 0) return;
+    if (!g_bgmPolicy || !g_newBgm || !g_trBgmCmd || chap <= 0 || rec < 0) return;
     cg = GameObj();
     if (!cg) return;
 
@@ -7233,7 +7251,7 @@ int __cdecl JV_OnBgmCmd(void *self, int argc, int *argv)
     int a0 = 0, a1 = 0;
     int queued = 0;
 
-    if (g_bgmPolicy && !g_bgmGuard) {
+    if (g_bgmPolicy && g_newBgm && !g_bgmGuard) {
         if (BgmFindVmIp(&ch, &ip4))
             act = BgmFindOverride(ch, ip4);
         if (g_bgmCsOk) {
@@ -7346,6 +7364,10 @@ static void Replay(const char *id, int viaChannel)
     char copy[ID_MAX];
     SafeCopy(copy, id, ID_MAX, ID_MAX);
 
+    if (!g_newVoice) {
+        QLog("VOICE-OFF", 0, copy);
+        return;
+    }
     if (viaChannel == 2) {
         /* the engine's own channel path: put the id into the channel slot and
            let PlayChannel pick it up, so the game registers "this line has a
@@ -7572,12 +7594,22 @@ static void BpRefresh(void)
 
 static DWORD WINAPI Worker(LPVOID param){
     BYTE was1 = 0, was2 = 0, was3 = 0, was4 = 0;
+    int voicePrev = g_newVoice ? 1 : 0;
     (void)param;
 
     for (;;) {
         BYTE now1, now2, now3, now4;
+        int voiceNow = g_newVoice ? 1 : 0;
         FlushLog();
         FlushIfQuiet();
+        if (voicePrev && !voiceNow) {
+            /* switched off in 環境設定: stop only the patch-added voice;
+               engine/original PC voices are left alone. */
+            StopWave();
+            StopPrevVoice();
+            QLog("VOICEGATE", 0, "off");
+        }
+        voicePrev = voiceNow;
         BgmFlushStale();
         {
             static DWORD t0;
@@ -7884,6 +7916,8 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "bgm"))        g_bgmPolicy = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "bgmdebug"))   g_bgmDebug = (int)strtol(val, NULL, 0);
     else if (TrimCmp(key, "bgmconflict")) g_bgmConflictPs = (int)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "newbgm"))     g_newBgm = (LONG)strtol(val, NULL, 0);
+    else if (TrimCmp(key, "newvoice"))   g_newVoice = (LONG)strtol(val, NULL, 0);
     else if (TrimCmp(key, "bgm_override")) SafeCopy(g_bgmOverridePath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "bgm_inject"))   SafeCopy(g_bgmInjectPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "bgm_entry"))    SafeCopy(g_bgmEntryPath, val, MAX_PATH, MAX_PATH);
@@ -8009,6 +8043,339 @@ static void ReadConfig(void)
 
     /* 履历探针：整局都不发声，只把每行怎么画的记下来 */
     if (g_blProbe) g_forcedDry = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* 環境設定 overlay: two clickable circles                             */
+/*                                                                     */
+/* They sit in the title-menu settings screen, left of the 音楽 / 音声 */
+/* labels.  A layered per-pixel-alpha window is used so the rest of the*/
+/* area stays transparent/click-through.  The screen is detected from  */
+/* CGame: mode 0x0C (= settings) and flag +0x219C.  Circles are red    */
+/* when the feature is enabled and white when it is off.               */
+/* ------------------------------------------------------------------ */
+#define UI_OVERLAY_CLASS "JPVoiceSettingsOverlay"
+#define UI_BASE_W        800
+#define UI_BASE_H        600
+#define UI_CIR_BGM_X     90
+#define UI_CIR_BGM_Y     209
+#define UI_CIR_VOICE_X   90
+#define UI_CIR_VOICE_Y   270
+#define UI_CIR_BASE_SIZE 20
+
+typedef struct {
+    HWND hwnd;
+    HDC hdc;
+    HBITMAP hbm;
+    HGDIOBJ oldbmp;
+    void *bits;
+    int size;
+    int state;
+    int shown;
+    int dirty;
+    int lastX, lastY;
+    volatile LONG *flag;
+} UI_CIRCLE;
+
+static UI_CIRCLE g_uiBgm, g_uiVoice;
+static HWND g_uiOwner;
+
+static int UiSettingsOpen(void)
+{
+    BYTE *base;
+    void *cg;
+    int open = 0;
+
+    if (!g_exe) return 0;
+    base = (BYTE *)g_exe;
+    if (ImageSize(g_exe) <= 0x1AE554 + 4) return 0;
+    cg = *(void **)(base + 0x1AE554);
+    if (!cg) return 0;
+    __try {
+        if (*(void **)cg == (void *)(base + 0x168CF0) &&
+            *(int *)((BYTE *)cg + 0x270) == 0x0C)
+            open = *(BYTE *)((BYTE *)cg + 0x219C) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        open = 0;
+    }
+    return open;
+}
+
+static void UiRenderCircle(BYTE *bits, int size, int state)
+{
+    double r = size * 0.42;
+    double ring = size * 0.075;
+    double c = size * 0.5;
+    int x, y, sx, sy, cov;
+    double sr, sg, sb, px, py, dx, dy, d, hx, hy, hd, t, cr, cg, cb, alpha;
+
+    if (r < 3.0) r = 3.0;
+    if (ring < 1.0) ring = 1.0;
+    memset(bits, 0, (size_t)size * (size_t)size * 4);
+    for (y = 0; y < size; y++) {
+        for (x = 0; x < size; x++) {
+            sr = sg = sb = 0.0;
+            cov = 0;
+            for (sy = 0; sy < 4; sy++) {
+                for (sx = 0; sx < 4; sx++) {
+                    px = (double)x + ((double)sx + 0.5) / 4.0;
+                    py = (double)y + ((double)sy + 0.5) / 4.0;
+                    dx = px - c;
+                    dy = py - c;
+                    d = sqrt(dx * dx + dy * dy);
+                    if (d > r) continue;
+                    if (d > r - ring) {
+                        if (state) { cr = 32.0; cg = 6.0; cb = 12.0; }
+                        else       { cr = 38.0; cg = 38.0; cb = 40.0; }
+                    } else {
+                        hx = dx + 0.32 * r;
+                        hy = dy + 0.32 * r;
+                        hd = sqrt(hx * hx + hy * hy) / (1.25 * r);
+                        if (hd > 1.0) hd = 1.0;
+                        t = 1.0 - hd;
+                        if (state) {
+                            cr = 175.0 + 80.0 * t;
+                            cg = 18.0 + 95.0 * t;
+                            cb = 42.0 + 85.0 * t;
+                        } else {
+                            cr = 225.0 + 30.0 * t;
+                            cg = 225.0 + 30.0 * t;
+                            cb = 225.0 + 28.0 * t;
+                        }
+                    }
+                    sr += cr; sg += cg; sb += cb;
+                    cov++;
+                }
+            }
+            if (cov) {
+                BYTE *p = bits + ((size_t)y * (size_t)size + (size_t)x) * 4;
+                alpha = (double)cov / 16.0;
+                p[0] = (BYTE)((sb / (double)cov) * alpha + 0.5);
+                p[1] = (BYTE)((sg / (double)cov) * alpha + 0.5);
+                p[2] = (BYTE)((sr / (double)cov) * alpha + 0.5);
+                p[3] = (BYTE)(alpha * 255.0 + 0.5);
+            }
+        }
+    }
+}
+
+static int UiMakeBitmap(UI_CIRCLE *c, int size, int state)
+{
+    BITMAPINFO bi;
+    HBITMAP hbm;
+    void *bits;
+
+    if (!c || !c->hdc) return 0;
+    if (size < 8) size = 8;
+    if (size > 80) size = 80;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = size;
+    bi.bmiHeader.biHeight = -size;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    bits = NULL;
+    hbm = CreateDIBSection(c->hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!hbm || !bits) {
+        if (hbm) DeleteObject(hbm);
+        return 0;
+    }
+    UiRenderCircle((BYTE *)bits, size, state);
+    if (c->hbm) {
+        SelectObject(c->hdc, c->oldbmp);
+        DeleteObject(c->hbm);
+    }
+    c->hbm = hbm;
+    c->oldbmp = SelectObject(c->hdc, hbm);
+    c->bits = bits;
+    c->size = size;
+    c->state = state;
+    c->dirty = 1;
+    return 1;
+}
+
+static void UiUpdateCircle(UI_CIRCLE *c, int cx, int cy, int size, int visible)
+{
+    int state, x, y;
+    POINT dst, src;
+    SIZE sz;
+    BLENDFUNCTION bf;
+    HDC screen;
+
+    if (!c || !c->hwnd) return;
+    if (!visible) {
+        if (c->shown) {
+            ShowWindow(c->hwnd, SW_HIDE);
+            c->shown = 0;
+        }
+        return;
+    }
+    state = (c->flag && *c->flag) ? 1 : 0;
+    if (c->size != size || c->state != state || !c->hbm) {
+        if (!UiMakeBitmap(c, size, state)) return;
+    }
+    x = cx - size / 2;
+    y = cy - size / 2;
+    if (!c->shown || c->lastX != x || c->lastY != y || c->dirty) {
+        dst.x = x; dst.y = y; src.x = 0; src.y = 0;
+        sz.cx = size; sz.cy = size;
+        bf.BlendOp = AC_SRC_OVER;
+        bf.BlendFlags = 0;
+        bf.SourceConstantAlpha = 255;
+        bf.AlphaFormat = AC_SRC_ALPHA;
+        screen = GetDC(NULL);
+        if (screen) {
+            BOOL ok = UpdateLayeredWindow(c->hwnd, screen, &dst, &sz,
+                                          c->hdc, &src, 0, &bf, ULW_ALPHA);
+            ReleaseDC(NULL, screen);
+            if (ok) {
+                c->lastX = x;
+                c->lastY = y;
+                c->dirty = 0;
+            }
+        }
+        if (!c->shown) {
+            ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+            c->shown = 1;
+        }
+    }
+    /* Stay above the game even if it raises itself into the topmost band. */
+    SetWindowPos(c->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+static void UiTick(void)
+{
+    HWND game, fg;
+    RECT rc;
+    POINT org;
+    DWORD gpid = 0;
+    int cw, ch, size, bgmCx, bgmCy, voiceCx, voiceCy, visible = 0;
+    double sx, sy, s;
+
+    if (UiSettingsOpen()) {
+        game = FindWindowA("Baranokinibaranohanasaku_reclass", NULL);
+        if (game) GetWindowThreadProcessId(game, &gpid);
+        if (game && gpid == GetCurrentProcessId() &&
+            IsWindow(game) && !IsIconic(game) && IsWindowVisible(game)) {
+            fg = GetForegroundWindow();
+            if (fg == game || fg == g_uiBgm.hwnd || fg == g_uiVoice.hwnd) {
+                if (GetClientRect(game, &rc)) {
+                    cw = rc.right - rc.left;
+                    ch = rc.bottom - rc.top;
+                    org.x = 0; org.y = 0;
+                    if (cw >= 320 && ch >= 240 && ClientToScreen(game, &org)) {
+                        sx = (double)cw / (double)UI_BASE_W;
+                        sy = (double)ch / (double)UI_BASE_H;
+                        s = sx < sy ? sx : sy;
+                        size = (int)(UI_CIR_BASE_SIZE * s + 0.5);
+                        if (size < 12) size = 12;
+                        if (size > 80) size = 80;
+                        bgmCx = (int)((double)org.x + UI_CIR_BGM_X * sx + 0.5);
+                        bgmCy = (int)((double)org.y + UI_CIR_BGM_Y * sy + 0.5);
+                        voiceCx = (int)((double)org.x + UI_CIR_VOICE_X * sx + 0.5);
+                        voiceCy = (int)((double)org.y + UI_CIR_VOICE_Y * sy + 0.5);
+                        visible = 1;
+                        UiUpdateCircle(&g_uiBgm, bgmCx, bgmCy, size, 1);
+                        UiUpdateCircle(&g_uiVoice, voiceCx, voiceCy, size, 1);
+                    }
+                }
+            }
+        }
+    }
+    if (!visible) {
+        UiUpdateCircle(&g_uiBgm, 0, 0, 0, 0);
+        UiUpdateCircle(&g_uiVoice, 0, 0, 0, 0);
+    }
+}
+
+static void UiToggle(UI_CIRCLE *c)
+{
+    LONG nv;
+
+    if (c == &g_uiBgm) {
+        nv = g_newBgm ? 0 : 1;
+        InterlockedExchange(&g_newBgm, nv);
+        if (!nv) BgmQueueDrop();
+        QLog("UIBGM", (int)nv, "toggle");
+    } else {
+        nv = g_newVoice ? 0 : 1;
+        InterlockedExchange(&g_newVoice, nv);
+        QLog("UIVOICE", (int)nv, "toggle");
+    }
+    c->dirty = 1;
+    UiTick();
+}
+
+static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    (void)lp;
+    switch (msg) {
+    case WM_TIMER:
+        if (wp == 1) UiTick();
+        return 0;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursor(NULL, IDC_HAND));
+        return TRUE;
+    case WM_LBUTTONDOWN:
+        if (hwnd == g_uiBgm.hwnd) UiToggle(&g_uiBgm);
+        else if (hwnd == g_uiVoice.hwnd) UiToggle(&g_uiVoice);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static DWORD WINAPI UiThread(LPVOID param)
+{
+    WNDCLASSEXA wc;
+    HINSTANCE hi = g_inst ? g_inst : GetModuleHandleA(NULL);
+    MSG msg;
+    DWORD ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+
+    (void)param;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = UiWndProc;
+    wc.hInstance = hi;
+    wc.lpszClassName = UI_OVERLAY_CLASS;
+    RegisterClassExA(&wc);
+
+    /* A hidden, invisible owner keeps Process.MainWindowHandle pointed at the
+       game window even while the two owned circles are visible. */
+    g_uiOwner = CreateWindowExA(WS_EX_TOOLWINDOW, UI_OVERLAY_CLASS, "", WS_POPUP,
+                                0, 0, 0, 0, NULL, NULL, hi, NULL);
+    g_uiBgm.hwnd = CreateWindowExA(ex, UI_OVERLAY_CLASS, "", WS_POPUP,
+                                   0, 0, 20, 20, g_uiOwner, NULL, hi, NULL);
+    g_uiVoice.hwnd = CreateWindowExA(ex, UI_OVERLAY_CLASS, "", WS_POPUP,
+                                     0, 0, 20, 20, g_uiOwner, NULL, hi, NULL);
+    g_uiBgm.flag = &g_newBgm;
+    g_uiVoice.flag = &g_newVoice;
+    if (g_uiBgm.hwnd) g_uiBgm.hdc = CreateCompatibleDC(NULL);
+    if (g_uiVoice.hwnd) g_uiVoice.hdc = CreateCompatibleDC(NULL);
+    if (!g_uiBgm.hwnd || !g_uiVoice.hwnd || !g_uiBgm.hdc || !g_uiVoice.hdc) {
+        if (g_uiBgm.hwnd) DestroyWindow(g_uiBgm.hwnd);
+        if (g_uiVoice.hwnd) DestroyWindow(g_uiVoice.hwnd);
+        if (g_uiOwner) DestroyWindow(g_uiOwner);
+        if (g_uiBgm.hdc) DeleteDC(g_uiBgm.hdc);
+        if (g_uiVoice.hdc) DeleteDC(g_uiVoice.hdc);
+        return 0;
+    }
+    SetTimer(g_uiBgm.hwnd, 1, 33, NULL);
+    QLog("UIINIT", 0, "settings overlay");
+    UiTick();
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -9999,6 +10366,9 @@ static void InitOnce(void)
     CloseHandle(CreateThread(NULL, 0, Worker, NULL, 0, NULL));
     /* 履历 ♪ 按钮的点击检测：10ms 轮询左键（worker 那 40ms 会漏掉快按） */
     CloseHandle(CreateThread(NULL, 0, BlBtnThread, NULL, 0, NULL));
+    /* 環境設定 的两个开关圆圈（只对真正的游戏映像启用） */
+    if (ImageSize(g_exe) > 0x1AE554 + 4)
+        CloseHandle(CreateThread(NULL, 0, UiThread, NULL, 0, NULL));
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
