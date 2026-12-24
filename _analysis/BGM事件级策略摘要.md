@@ -94,8 +94,9 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   （29x31）使用；该 DWQ 是 116x31 的 4 帧蔷薇：灰、白、蓝、红。这里取第 1 帧
   （灰，悬停）、第 2 帧（白）和第 4 帧（红），以 29x31 预乘 RGBA 嵌入 DLL（`_jp/jpvoice_rose.inc`，
   由 `_analysis/gen_rose_frames.py` 生成），再双线性缩放到图标窗口。
-- 界面点击只改变本次运行的 `g_newBgm` / `g_newVoice`。下次启动的默认值由
-  `JPVoice.ini` 的 `newbgm=` / `newvoice=` 决定（默认 1，即红蔷薇）。
+- 界面点击会立刻写回 `JPVoice.ini` 的 `newbgm=` / `newvoice=`；下次启动读取并
+  保持上一次选择。写入只替换值字符，保留文件其余内容和 UTF-8 注释；键缺失时
+  初始缺省仍为 1（红蔷薇）。
 - `newbgm=0`：PC BGM 命令不再进队列，逐行策略 / ENTRY_SYNC / PS 注入全部停用，
   完全回到 PC 原版 BGM 行为。`newvoice=0`：跳过补丁新增语音（`PlayMapped` /
   `PumpPlay` / `Replay` / 履历 ♪ 的 pz 分支），原版引擎语音不动；正在播放的
@@ -111,6 +112,9 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   与蔷薇颜色同步切换，悬停变灰、点击后立即显示新红/白、再移入才变灰也复测通过；关闭 BGM 后进入「雨（光伸在学中）」日志没有
   `BGMQ` / `BGMENTRY` / `BGMINJ`，PC BGM 命令 `queued=0` 原样通过；重新开启后
   恢复 `BGMENTRY want=5` 和 `AV-PLAY`。
+- 持久化实测：界面把两朵都关掉后，`JPVoice.ini` 立刻变成 `newbgm=0` /
+  `newvoice=0`（UTF-8 注释保持完好）；重启游戏后设置画面两朵都是白蔷薇；再点回
+  开启后写回 `newbgm=1` / `newvoice=1`。
 - 聚焦行为：不再要求游戏是活动窗口；设置画面打开且游戏窗口可见/未最小化时，
   切到别的窗口蔷薇仍显示。2026-12-24 实测：另开一个普通窗口置前，
   游戏 `topmost=False`，两个蔷薇仍可见；在游戏非活动状态下点击「音楽」蔷薇

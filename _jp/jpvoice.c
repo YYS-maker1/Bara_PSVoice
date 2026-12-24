@@ -1352,8 +1352,9 @@ static RECV2 *g_recVoice;
 static int g_recVoiceN;
 static int  g_recPlay;                       /* 0 = 只记日志 */
 static char g_recsPath[MAX_PATH], g_recVoicePath[MAX_PATH];
-/* 環境設定 overlay 的两个开关（红=开，白=关；默认都开）。它们只当运行时
-   闸门用：g_bgmPolicy / g_recPlay 仍保持 1 以便随时切回来。 */
+/* 環境設定 overlay 的两个开关（红=开，白=关）。它们只当运行时闸门用：
+   g_bgmPolicy / g_recPlay 仍保持 1 以便随时切回来。界面点击会写回
+   JPVoice.ini 的 newbgm= / newvoice=，下次启动保持上一次选择。 */
 static volatile LONG g_newBgm = 1;   /* 0 = 不注入 PS BGM、不压 PC BGM 命令 */
 static volatile LONG g_newVoice = 1; /* 0 = 不播补丁新增语音（原版语音不动） */
 
@@ -8110,6 +8111,112 @@ static int UiSettingsOpen(void)
     return open;
 }
 
+static int UiIniKeyEq(const BYTE *s, int len, const char *key)
+{
+    int i;
+    int klen = lstrlenA(key);
+
+    while (len > 0) {
+        BYTE c = s[len - 1];
+        if (c == ' ' || c == '\t') len--;
+        else break;
+    }
+    if (len != klen) return 0;
+    for (i = 0; i < len; i++) {
+        char a = (char)s[i];
+        char b = key[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* Persist one UI toggle by replacing the single value digit in JPVoice.ini.
+   The file is UTF-8 (with Chinese comments), so rewrite only that digit and
+   preserve every other byte/line ending.  Missing/empty keys are appended. */
+static void UiSaveToggle(const char *key, int value)
+{
+    HANDLE h;
+    DWORD size = 0, got = 0, wrote = 0, pos;
+    BYTE *buf = NULL;
+    LONG found = -1;
+    int needAppend = 0;
+    char digit, line[64];
+    int n;
+
+    if (!g_iniPath[0] || !key) return;
+    h = CreateFileA(g_iniPath, GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        QLog("UISAVE-FAIL", 0, key);
+        return;
+    }
+    size = GetFileSize(h, NULL);
+    if (size == INVALID_FILE_SIZE || size > 1024u * 1024u) {
+        CloseHandle(h);
+        return;
+    }
+    buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (size_t)size + 2);
+    if (!buf) { CloseHandle(h); return; }
+    if (size > 0 && (!ReadFile(h, buf, size, &got, NULL) || got != size)) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        CloseHandle(h);
+        return;
+    }
+    buf[size] = 0;
+    pos = 0;
+    while (pos < size) {
+        DWORD lineStart = pos;
+        DWORD lineEnd;
+        DWORD i;
+        long eq = -1;
+
+        while (lineStart < size && (buf[lineStart] == ' ' || buf[lineStart] == '\t'))
+            lineStart++;
+        lineEnd = lineStart;
+        while (lineEnd < size && buf[lineEnd] != '\r' && buf[lineEnd] != '\n')
+            lineEnd++;
+        for (i = lineStart; i < lineEnd; i++) {
+            if (buf[i] == '=') { eq = (long)i; break; }
+        }
+        if (eq >= 0 && UiIniKeyEq(buf + lineStart, (int)(eq - (long)lineStart), key)) {
+            DWORD v = (DWORD)eq + 1;
+            while (v < lineEnd && (buf[v] == ' ' || buf[v] == '\t')) v++;
+            if (v < lineEnd) {
+                found = (LONG)v;
+                needAppend = 0;
+            } else {
+                found = -1;
+                needAppend = 1;
+            }
+        }
+        pos = lineEnd;
+        if (pos < size && buf[pos] == '\r') pos++;
+        if (pos < size && buf[pos] == '\n') pos++;
+    }
+    if (found >= 0 && !needAppend) {
+        digit = value ? '1' : '0';
+        SetFilePointer(h, found, NULL, FILE_BEGIN);
+        if (!WriteFile(h, &digit, 1, &wrote, NULL) || wrote != 1)
+            QLog("UISAVE-FAIL", 1, key);
+        else
+            QLog("UISAVE", value, key);
+    } else {
+        n = wsprintfA(line, "%s=%d\n", key, value ? 1 : 0);
+        SetFilePointer(h, 0, NULL, FILE_END);
+        if (size > 0 && buf[size - 1] != '\n' && buf[size - 1] != '\r')
+            WriteFile(h, "\n", 1, &wrote, NULL);
+        if (!WriteFile(h, line, (DWORD)n, &wrote, NULL) || wrote != (DWORD)n)
+            QLog("UISAVE-FAIL", 2, key);
+        else
+            QLog("UISAVE", value, key);
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    CloseHandle(h);
+}
+
 static void UiRenderRose(BYTE *bits, int size, int visual)
 {
     const unsigned char *src = (visual == 2) ? g_roseGrayRGBA :
@@ -8362,21 +8469,25 @@ static void UiTick(void)
 static void UiToggle(UI_CIRCLE *c)
 {
     LONG nv;
+    const char *key;
 
     if (c == &g_uiBgm) {
         nv = g_newBgm ? 0 : 1;
         InterlockedExchange(&g_newBgm, nv);
         if (!nv) BgmQueueDrop();
+        key = "newbgm";
         QLog("UIBGM", (int)nv, "toggle");
     } else {
         nv = g_newVoice ? 0 : 1;
         InterlockedExchange(&g_newVoice, nv);
+        key = "newvoice";
         QLog("UIVOICE", (int)nv, "toggle");
     }
     c->hover = 0;
     c->inside = 1;
     c->dirty = 1;
     UiTick();
+    UiSaveToggle(key, (int)nv);
 }
 
 static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
