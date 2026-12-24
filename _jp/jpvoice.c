@@ -8057,7 +8057,9 @@ static void ReadConfig(void)
 /* the active window, while other windows can cover it normally.  A    */
 /* small hidden host window owns the poll timer.  The screen is        */
 /* detected from CGame: mode 0x0C (= settings) and flag +0x219C.       */
-/* The rose is red when enabled, white when off, and grey on hover.    */
+/* The rose is red when enabled, white when off.  Moving the mouse into */
+/* it shows grey; a click immediately shows the new red/white state     */
+/* until the mouse leaves and enters again.                             */
 /* ------------------------------------------------------------------ */
 #define UI_OVERLAY_CLASS "JPVoiceSettingsOverlay"
 #define UI_BASE_W        800
@@ -8080,6 +8082,7 @@ typedef struct {
     int dirty;
     int lastX, lastY;
     int hover;
+    int inside;
     volatile LONG *flag;
 } UI_CIRCLE;
 
@@ -8275,6 +8278,8 @@ static void UiReviveCircle(UI_CIRCLE *c, HWND owner)
     c->size = 0;
     c->lastX = -1;
     c->lastY = -1;
+    c->hover = 0;
+    c->inside = 0;
 }
 
 static int UiCursorIn(int cx, int cy, int size)
@@ -8296,10 +8301,9 @@ static void UiTick(void)
     POINT org;
     DWORD gpid = 0;
     int cw, ch, size, bgmCx, bgmCy, voiceCx, voiceCy, visible = 0;
+    int nowInside;
     double sx, sy, s;
 
-    g_uiBgm.hover = 0;
-    g_uiVoice.hover = 0;
     game = FindWindowA("Baranokinibaranohanasaku_reclass", NULL);
     if (game) GetWindowThreadProcessId(game, &gpid);
     if (game && (gpid != GetCurrentProcessId() || !IsWindow(game)))
@@ -8324,8 +8328,20 @@ static void UiTick(void)
                     bgmCy = (int)((double)org.y + UI_CIR_BGM_Y * sy + 0.5);
                     voiceCx = (int)((double)org.x + UI_CIR_VOICE_X * sx + 0.5);
                     voiceCy = (int)((double)org.y + UI_CIR_VOICE_Y * sy + 0.5);
-                    g_uiBgm.hover = UiCursorIn(bgmCx, bgmCy, size);
-                    g_uiVoice.hover = UiCursorIn(voiceCx, voiceCy, size);
+                    nowInside = UiCursorIn(bgmCx, bgmCy, size);
+                    if (nowInside) {
+                        if (!g_uiBgm.inside) g_uiBgm.hover = 1;
+                    } else {
+                        g_uiBgm.hover = 0;
+                    }
+                    g_uiBgm.inside = nowInside;
+                    nowInside = UiCursorIn(voiceCx, voiceCy, size);
+                    if (nowInside) {
+                        if (!g_uiVoice.inside) g_uiVoice.hover = 1;
+                    } else {
+                        g_uiVoice.hover = 0;
+                    }
+                    g_uiVoice.inside = nowInside;
                     visible = 1;
                     UiUpdateCircle(&g_uiBgm, bgmCx, bgmCy, size, 1);
                     UiUpdateCircle(&g_uiVoice, voiceCx, voiceCy, size, 1);
@@ -8334,6 +8350,10 @@ static void UiTick(void)
         }
     }
     if (!visible) {
+        g_uiBgm.hover = 0;
+        g_uiBgm.inside = 0;
+        g_uiVoice.hover = 0;
+        g_uiVoice.inside = 0;
         UiUpdateCircle(&g_uiBgm, 0, 0, 0, 0);
         UiUpdateCircle(&g_uiVoice, 0, 0, 0, 0);
     }
@@ -8353,6 +8373,8 @@ static void UiToggle(UI_CIRCLE *c)
         InterlockedExchange(&g_newVoice, nv);
         QLog("UIVOICE", (int)nv, "toggle");
     }
+    c->hover = 0;
+    c->inside = 1;
     c->dirty = 1;
     UiTick();
 }
