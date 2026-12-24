@@ -64,13 +64,13 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - 钩 `RVA 0x30EE0`（PC 脚本 BGM 高级处理器）并安装脚本 VM 入口钩。PC BGM 命令不立即播放，而是进入队列；在**下一句显示台词**的 compose 时按 `bgm_runtime_linepolicy.tsv` 的逐行事件归属决定：common 丢弃，PC-only/无事件放行。这样连静态 SPT 线性抽取未覆盖的分支 BGM 命令也能按事件处理。事件逐行策略表共 40881 行。
 
-- PS BGM cue **改用事件级台词对齐**：先把活动写真 PC 账本里的事件台词序列与 PS 全量显示台词（含旁白）对齐，再把每个 PS cue 挂到“下一句显示台词”对应的 PC 旧条号。旧实现按“下一句有声台词”挂点，中间隔着旁白时会把多个 cue 一起塌到后面同一句。已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在rec 611，雨前就变成 23→8→停止；新表在 rec 590 注入 track 8、rec 603 停止、rec 631 注入 track 23、rec 942 停止。PC 实测 rec 631 时 CGame BGM 字段为 23，不再在 rec 611 播放旧的三连 cue。
+- PS BGM cue **改用事件级台词对齐**：先把活动写真 PC 账本里的事件台词序列与 PS 全量显示台词（含旁白）对齐，再把每个 PS cue 挂到“下一句显示台词”对应的 PC 旧条号。旧实现按“下一句有声台词”挂点，中间隔着旁白时会把多个 cue 一起塌到后面同一句。事件第一句之前的 PS cue 属于上一段场景，不再注入（否则会覆盖ENTRY_SYNC）；序章不适用这条规则。已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在rec 611，雨前就变成 23→8→停止；新表保留入口 ENTRY_SYNC 的 track 5（鳥），rec 603 停止、rec 631 注入 track 23（自鳴琴）、rec 942 停止。PC 实测 rec 631 时 CGame BGM 字段为 23，rec 611 不再有旧的三连 cue。
 
 - 序章（`op` / 运行时章 1000）也按 PS BGM 时间线处理：逐行策略覆盖 rec 0..814（尾部“オープニングを見ますか？”等菜单/UI条目不覆盖），注入 15 条 PS cue。PC 实测 rec 0 停止、rec 110 丢弃 PC 队列并停止→track 8，CGame BGM 字段为 7（track 8）。逐行序章策略 815 行。
 
 - `event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句先同步 PS/PC 目标状态；同一点的 PS cue 随后注入。已实测事件入口 `rec=84` 将 BGM 从 track 9 切到 PS 的 track 25，并实测 0304 的 `お願い`/0105 主线的 PS cue 注入与 PC BGM 丢弃。
 
-- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`（548 条）、`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。
+- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`（347 条）、`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。
 
 - 注意：本摘要里的 1001 条 PC cue 是静态 SPT 线性抽取的集合；运行期的队列 + 逐行策略还覆盖未抽到的分支 BGM 命令，因此实际被抑制/放行的 PC BGM 点数会多于 1001。
 
@@ -78,7 +78,7 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - `mixed` 5 个 PC 点、6 个 PS 点尚需事件路径/flag 消歧；`unresolved` 12 个 PC 点、11 个 PS 点没有事件标签或没有 PC anchor。运行期这些点默认按 PC（`bgmconflict=0`）；`bgmconflict=1` 可让 LINE 层的 mixed 点也丢弃 PC 命令，但不会补 PS，且可能误伤 PC-only 分支，未启用。
 
-- 注入表仍按 `(章, rec)` 查询。若多个活动写真共享同一 PC rec 但 PS 路径不同，按 rec 合并后无法完全区分；当前扫描到 27 个这样的共享点（不含雨事件与序章）。需要更精细时只能靠运行时事件状态推断。
+- 注入表仍按 `(章, rec)` 查询。若多个活动写真共享同一 PC rec 但 PS 路径不同，按 rec 合并后无法完全区分；事件入口 cue 已按第一句规则排除，剩余共享行需要更精细的运行时事件状态推断。
 
 - `ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，已放入 `event_bgm_out_of_scope.tsv`；`op` 序章见上一节。
 

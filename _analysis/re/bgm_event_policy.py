@@ -770,15 +770,20 @@ def build_event_aligned_injections(ctx, recs):
         cues[r.get("chapter") or ""].append(r)
     seqs = load_event_sequences()
 
-    # key = (chapter, pc_rec, mode, track) -> row (merged across events)
-    merged = {}
-    event_recs = collections.defaultdict(set)
+    # key = (chapter, pc_rec, mode, track) -> [(tag, cmd_pos, is_entry), ...]
+    # A PS cue whose next displayed line is the event's very first line is the
+    # *previous* scene's BGM setup (the event replay starts at that line), so
+    # it must not override ENTRY_SYNC.  Only drop such a cue when it is an
+    # entry cue for every event that uses it; a mixed shared line is kept and
+    # noted.
+    usage = collections.defaultdict(list)
     for tag in sorted(ctx.meta):
         if ctx.event_policy(tag) != "C":
             continue
         chap, rec_list = seqs.get(tag, (None, []))
         if not chap:
             continue
+        first_rec = rec_list[0] if rec_list else None
         ch3 = str(int(chap))
         A = []
         for r in rec_list:
@@ -813,40 +818,27 @@ def build_event_aligned_injections(ctx, recs):
                 continue
             mode = str(c.get("mode", ""))
             track = str(c.get("track", ""))
-            event_recs[(chap, pcrec, c["cmd_pos"], mode, track)].add(tag)
-            key = (chap, pcrec, mode, track)
-            row = merged.get(key)
-            if row is None:
-                row = collections.OrderedDict([
-                    ("chapter", chap), ("rec", pcrec),
-                    ("ps_cmd_pos", c["cmd_pos"]), ("mode", mode),
-                    ("track", track), ("action", "INJECT_PS"),
-                    ("status", "common"), ("policy", "common"),
-                    ("confidence", "event_align"), ("note", ""),
-                ])
-                merged[key] = row
-            else:
-                # Keep the earliest command position for diagnostics; the
-                # effect (mode/track) is the same for all merged events.
-                try:
-                    if int(c["cmd_pos"]) < int(row["ps_cmd_pos"]):
-                        row["ps_cmd_pos"] = c["cmd_pos"]
-                except (TypeError, ValueError):
-                    pass
+            usage[(chap, pcrec, mode, track)].append(
+                (tag, c["cmd_pos"], pcrec == first_rec))
+
+    merged = {}
+    for key, uses in usage.items():
+        if all(u[2] for u in uses):
+            continue
+        chap, pcrec, mode, track = key
+        cmds = [str(u[1]) for u in uses if str(u[1]).isdigit()]
+        merged[key] = collections.OrderedDict([
+            ("chapter", chap), ("rec", pcrec),
+            ("ps_cmd_pos", min(cmds, key=int) if cmds else ""),
+            ("mode", mode), ("track", track), ("action", "INJECT_PS"),
+            ("status", "common"), ("policy", "common"),
+            ("confidence", "event_align"),
+            ("note", "events=" + ",".join(sorted({u[0] for u in uses}))),
+        ])
 
     # A stop immediately followed by a play at the same line must remain in PS
     # command order.  Different (mode, track) rows are both kept.
     out = list(merged.values())
-    # Attach the events which actually contributed this exact effect.
-    by_key = {}
-    for (chap, pcrec, cmd, mode, track), tags in event_recs.items():
-        by_key.setdefault((chap, pcrec, mode, track), set()).update(tags)
-    for row in out:
-        key = (row["chapter"], row["rec"], row["mode"], row["track"])
-        tags = by_key.get(key, set())
-        # We do not know the command per tag here after merging; list tags is
-        # enough for diagnostics and for spotting shared/ambiguous lines.
-        row["note"] = "events=" + ",".join(sorted(tags))
     out.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999),
                             int(r["rec"]), int(r["ps_cmd_pos"])))
     return out
@@ -1237,10 +1229,13 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                  "台词序列与 PS 全量显示台词（含旁白）对齐，再把每个 PS cue 挂到"
                  "“下一句显示台词”对应的 PC 旧条号。旧实现按“下一句有声台词”挂点，"
                  "中间隔着旁白时会把多个 cue 一起塌到后面同一句。"
+                 "事件第一句之前的 PS cue 属于上一段场景，不再注入（否则会覆盖"
+                 "ENTRY_SYNC）；序章不适用这条规则。"
                  "已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在"
-                 "rec 611，雨前就变成 23→8→停止；新表在 rec 590 注入 track 8、"
-                 "rec 603 停止、rec 631 注入 track 23、rec 942 停止。PC 实测 rec 631 "
-                 "时 CGame BGM 字段为 23，不再在 rec 611 播放旧的三连 cue。" + "\n")
+                 "rec 611，雨前就变成 23→8→停止；新表保留入口 ENTRY_SYNC 的 track 5"
+                 "（鳥），rec 603 停止、rec 631 注入 track 23（自鳴琴）、rec 942 停止。"
+                 "PC 实测 rec 631 时 CGame BGM 字段为 23，rec 611 不再有旧的三连 cue。"
+                 + "\n")
     lines.append("- 序章（`op` / 运行时章 1000）也按 PS BGM 时间线处理："
                  "逐行策略覆盖 rec 0..814（尾部“オープニングを見ますか？”等菜单/UI"
                  "条目不覆盖），注入 %d 条 PS cue。PC 实测 rec 0 停止、rec 110 "
@@ -1264,8 +1259,8 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                  "LINE 层的 mixed 点也丢弃 PC 命令，但不会补 PS，且可能误伤 PC-only "
                  "分支，未启用。\n")
     lines.append("- 注入表仍按 `(章, rec)` 查询。若多个活动写真共享同一 PC rec 但 PS "
-                 "路径不同，按 rec 合并后无法完全区分；当前扫描到 27 个这样的共享点"
-                 "（不含雨事件与序章）。需要更精细时只能靠运行时事件状态推断。\n")
+                 "路径不同，按 rec 合并后无法完全区分；事件入口 cue 已按第一句规则"
+                 "排除，剩余共享行需要更精细的运行时事件状态推断。\n")
     lines.append("- `ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，"
                  "已放入 `event_bgm_out_of_scope.tsv`；`op` 序章见上一节。\n")
     open(path, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
