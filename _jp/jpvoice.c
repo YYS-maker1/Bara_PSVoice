@@ -140,6 +140,11 @@ static int  g_f8mode = 2;   /* F8 走哪条：2=通道注入(CallPC) 1=PlayVoice
 static int  g_btrace = 0;     /* ini btrace=N：从文本钩子打 N 份引擎调用栈（逆向用） */
 static int  g_btraceN = 0;
 static int  g_blId = 1;       /* blid=1：把 pzNNNNNN 写进引擎的履历 voice id 表 */
+/* 環境設定 overlay 的两个开关（红=开，白=关）。它们只当运行时闸门用：
+   g_bgmPolicy / g_recPlay 仍保持 1 以便随时切回来。界面点击会写回
+   JPVoice.ini 的 newbgm= / newvoice=，下次启动保持上一次选择。 */
+static volatile LONG g_newBgm = 1;   /* 0 = 不注入 PS BGM、不压 PC BGM 命令 */
+static volatile LONG g_newVoice = 1; /* 0 = 不播补丁新增语音、不写履历 pz 音符 */
 /* arm=N：原生播放时，除了写通道 id 槽，再照引擎自己 arm 一条语音的做法补记账。
    引擎的 arm（实测 25ms 采样，13 次原生语音完全一致）只写三样：
        [obj+0x6ED8+ch*40] = id 槽
@@ -1139,7 +1144,7 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
            都能带上同一个行号。正文/菜单的行算不出来（-1），不影响任何判据。 */
         InterlockedExchange(&g_blLineIdx, (LONG)BlLineOfSrc(src));
         RecProbe(txt);                      /* B 方案：原文 → (章,条号) → 语音 */
-        if (g_blBtn && g_recBurstSuppress && g_recLineChap > 0) {
+        if (g_blBtn && g_newVoice && g_recBurstSuppress && g_recLineChap > 0) {
             const char *vid = VoiceOfRec(g_recLineChap, g_recLineRec);
             if (vid && !(vid[0] == '-' && vid[1] == 0)) {
                 if (g_verbose > 1) {
@@ -1156,7 +1161,7 @@ static void __cdecl JV_OnCompose(void *self, unsigned src, int a1, int a2,
         /* 履历页里"我们补过音"的行：把 pzNNNNNN 写进引擎的 voice id 表。
            写进去引擎就自己画原生 ♪、自己接点击、自己走 PlayVoice→LoadPack，
            我们不用再插字符、也不用自己轮询鼠标（blbtn 可以关掉）。 */
-        if (g_blId && g_recBurstSuppress && g_recLineChap > 0) {
+        if (g_blId && g_newVoice && g_recBurstSuppress && g_recLineChap > 0) {
             const char *vid2 = VoiceOfRec(g_recLineChap, g_recLineRec);
             if (vid2 && !(vid2[0] == '-' && vid2[1] == 0)) {
                 /* 同一句被引擎折成两屏时，两屏的文本地址不同 → 会写进两个不同的
@@ -1352,12 +1357,6 @@ static RECV2 *g_recVoice;
 static int g_recVoiceN;
 static int  g_recPlay;                       /* 0 = 只记日志 */
 static char g_recsPath[MAX_PATH], g_recVoicePath[MAX_PATH];
-/* 環境設定 overlay 的两个开关（红=开，白=关）。它们只当运行时闸门用：
-   g_bgmPolicy / g_recPlay 仍保持 1 以便随时切回来。界面点击会写回
-   JPVoice.ini 的 newbgm= / newvoice=，下次启动保持上一次选择。 */
-static volatile LONG g_newBgm = 1;   /* 0 = 不注入 PS BGM、不压 PC BGM 命令 */
-static volatile LONG g_newVoice = 1; /* 0 = 不播补丁新增语音（原版语音不动） */
-
 static unsigned Fnv1a(const unsigned char *p, int n)
 {
     unsigned h = 2166136261u;
@@ -5273,6 +5272,7 @@ static int BlIdWrite(unsigned src, const char *vid, int chap, int rec)
         BlIdMiss(BLID_WHY_NOCFG, -1, src, vid, chap, rec, "blid=0");
         return 0;
     }
+    if (!g_newVoice) return 0;
     if (!vid || !vid[0]) {
         BlIdMiss(BLID_WHY_NOVID, -1, src, vid, chap, rec, "");
         return 0;

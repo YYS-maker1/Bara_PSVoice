@@ -88,7 +88,7 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - 标题菜单进入「環境設定」后，DLL 在设置画面上叠加两个可点击的蔷薇图标：
   「音楽」标签右边 = 新增 BGM；「音声」标签右边 = 新增语音。
-  红蔷薇 = 开启，白蔷薇 = 关闭，点击即时切换；鼠标移入时显示灰色蔷薇帧；点击后立即显示新的红/白，直到鼠标移出再移入才再次变灰；默认都开。
+  红蔷薇 = 开启，白蔷薇 = 关闭，点击即时切换；鼠标移入时显示灰色蔷薇帧；点击后立即显示新的红/白，直到鼠标移出再移入才再次变灰。初始缺省为开，之后以 INI 保存值为准。
 - 图标直接取游戏 活動写真 配对表的素材 `dwq\sys\ta_sigunaru1.dwq`。
   `init2\selectscenechara.fxf` 把它作为 `filenameHeart` / `kazariFilename`
   （29x31）使用；该 DWQ 是 116x31 的 4 帧蔷薇：灰、白、蓝、红。这里取第 1 帧
@@ -99,9 +99,10 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   初始缺省仍为 1（红蔷薇）。
 - `newbgm=0`：PC BGM 命令不再进队列，逐行策略 / ENTRY_SYNC / PS 注入全部停用，
   完全回到 PC 原版 BGM 行为。`newvoice=0`：跳过补丁新增语音（`PlayMapped` /
-  `PumpPlay` / `Replay` / 履历 ♪ 的 pz 分支），原版引擎语音不动；正在播放的
-  补丁语音由 worker 停掉。两个开关都不改变 `bgm=1` / `recplay=1` 的基础设施，
-  所以切回开启后立即恢复。
+  `PumpPlay` / `Replay` / 履历 ♪ 的 pz 分支），并且不向引擎履历 voice id 表写
+  pz（`BlIdWrite` 也按 `g_newVoice` 闸住），所以新增语音在履历里也不会出现 ♪；
+  原版引擎语音和它自己的 ♪ 不动；正在播放的补丁语音由 worker 停掉。两个开关都
+  不改变 `bgm=1` / `recplay=1` 的基础设施，所以切回开启后立即恢复。
 - 检测设置画面用的是 `CGame+0x270 == 0x0C` 且 `CGame+0x219C != 0`；蔷薇窗口为
   layered per-pixel-alpha、`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，owner 是游戏
   主窗口，因此即使游戏不是活动窗口蔷薇也仍在游戏上方，同时会被盖在游戏之上的
@@ -112,6 +113,12 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   与蔷薇颜色同步切换，悬停变灰、点击后立即显示新红/白、再移入才变灰也复测通过；关闭 BGM 后进入「雨（光伸在学中）」日志没有
   `BGMQ` / `BGMENTRY` / `BGMINJ`，PC BGM 命令 `queued=0` 原样通过；重新开启后
   恢复 `BGMENTRY want=5` 和 `AV-PLAY`。
+- sav7（序章开头，data7，2026/12/11 08:19）实测：
+  红蔷薇：新增语音 `AV-PLAY 22020001/22020002` + `WAVPLAY`，原生语音
+  `PC ka020001/ka020002` 照常；履历里教授的两条新增和要的两条原生共 4 个 ♪。
+  白蔷薇：两条新增变成 `AV-OFF`、没有 `WAVPLAY`，也没有 `BLID-W`；原生
+  `PC ka020001/ka020002` 照常；履历里只剩要的两条原生 ♪（教授的两条新增
+  不再有 ♪）。见 `_analysis/_backlog_red.png` / `_analysis/_backlog_white.png`。
 - 持久化实测：界面把两朵都关掉后，`JPVoice.ini` 立刻变成 `newbgm=0` /
   `newvoice=0`（UTF-8 注释保持完好）；重启游戏后设置画面两朵都是白蔷薇；再点回
   开启后写回 `newbgm=1` / `newvoice=1`。
