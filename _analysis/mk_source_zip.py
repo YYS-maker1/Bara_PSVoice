@@ -92,6 +92,13 @@ def main():
             if f.startswith("bgm_runtime_") and f.endswith(".tsv"):
                 add(z, os.path.join(a, f), "_analysis/" + f)
                 n += 1
+        # v1.4.3: manual line-policy override (needed to regenerate the
+        # final-duel PC stop pass at 0102/2934)
+        f = "bgm_linepolicy_overrides.tsv"
+        p = os.path.join(a, f)
+        if os.path.isfile(p):
+            add(z, p, "_analysis/" + f)
+            n += 1
         # v1.4.0: quiz10 questionnaire/prefill and answer export
         for sub, arc in ((os.path.join(a, "quiz10"), "_analysis/quiz10"),
                          (os.path.join(ROOT, "_answer", "quiz10"), "_answer/quiz10")):

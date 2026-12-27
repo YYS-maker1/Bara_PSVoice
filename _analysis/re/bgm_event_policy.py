@@ -723,6 +723,7 @@ PSP_PROLOGUE_SYNC = os.path.join(AN, "psp_bgm_prologue_sync.tsv")
 PSP_PROLOGUE_PC_SUPPRESS = os.path.join(AN, "psp_bgm_prologue_pc_suppress.tsv")
 PSP_PC_REMAP = os.path.join(AN, "psp_bgm_pc_remap.tsv")
 PSP_ENTRY_CUE_REMAP = os.path.join(AN, "psp_bgm_entry_cue_remap.tsv")
+LINE_POLICY_OVERRIDE = os.path.join(AN, "bgm_linepolicy_overrides.tsv")
 
 
 def apply_entry_runtime_overrides(rows):
@@ -1237,6 +1238,78 @@ def apply_mixed_line_entry_guard(entry_rows, line_rows):
     return entry_rows
 
 
+def apply_linepolicy_overrides(line_rows):
+    """Overlay manual per-line PC/PS decisions proved by live runtime logs.
+
+    The event policy can label a shared line `common` even when one particular
+    PC BGM command there must still run (for example the stop at 0102/2934,
+    where the PS entry state belongs only to the g06 branch).  A small local
+    table lets such a line be marked explicitly without weakening the general
+    common/PC-only policy.
+    """
+    if not os.path.exists(LINE_POLICY_OVERRIDE):
+        return line_rows
+    ov = {}
+    with open(LINE_POLICY_OVERRIDE, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            try:
+                key = (str(int(r["chapter"])), str(r["rec"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            pol = (r.get("policy") or "").strip()
+            if pol:
+                ov[key] = pol
+    for row in line_rows:
+        key = (str(int(row["chapter"])), str(row["rec"]))
+        if key in ov:
+            row["policy"] = ov[key]
+    if ov:
+        print("manual line-policy overrides:", len(ov))
+    return line_rows
+
+
+def apply_shared_entry_guard(entry_rows, line_rows):
+    """Make branch-shared event entries apply only at a fresh scene start.
+
+    The entry table is keyed by (chapter, rec).  A line may be the first line
+    of one event while also appearing in the middle of other events.  Example:
+    0102/2934 starts g06_s040 (心中END), but the same line is mid-scene in all
+    five final-duel branches.  An unconditional entry sync sets track 1 for
+    those other branches, where the music should stay unchanged.  Mark such
+    entries ``*_FRESH``; the DLL then applies them only when this is the first
+    displayed line after a scene/script open (LastRecOf(chap) < 0).  Entries
+    whose line belongs only to the entering event keep the old behaviour.
+    """
+    lp = {(str(int(r["chapter"])), str(r["rec"])): r for r in line_rows}
+    n = 0
+    for e in entry_rows:
+        try:
+            key = (str(int(e["chapter"])), str(e["entry_rec"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        lr = lp.get(key)
+        if not lr:
+            continue
+        owners = set(t for t in str(lr.get("tags") or "").split(",") if t)
+        entrants = set(t for t in str(e.get("event_tags") or "").split(",") if t)
+        if not entrants or not (entrants < owners):
+            continue
+        act = e.get("action")
+        if act == "SYNC_PS":
+            e["action"] = "SYNC_PS_FRESH"
+        elif act == "SYNC_PC":
+            e["action"] = "SYNC_PC_FRESH"
+        else:
+            continue
+        note = e.get("note") or ""
+        if "linepolicy_shared_fresh" not in note:
+            e["note"] = (note + "," if note else "") + "linepolicy_shared_fresh"
+        n += 1
+    if n:
+        print("shared-line fresh-only entries:", n)
+    return entry_rows
+
+
 def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
                          event_inj_rows=None, extra_inj_rows=None,
                          extra_line_rows=None):
@@ -1379,7 +1452,9 @@ def main():
     entry_rows = apply_entry_runtime_overrides(entry_rows)
     entry_rows = apply_psp_entry_overrides(entry_rows)
     line_rows = build_line_rows(ctx, led_rec)
+    line_rows = apply_linepolicy_overrides(line_rows)
     entry_rows = apply_mixed_line_entry_guard(entry_rows, line_rows)
+    entry_rows = apply_shared_entry_guard(entry_rows, line_rows)
     write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
                          event_inj_rows, prologue_inj_rows,
                          prologue_line_rows)
@@ -1506,7 +1581,8 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
     if entry_rows:
         ec = collections.Counter(r["action"] for r in entry_rows)
         lines.append("- 入口组（按 `(章, 事件第一句的旧条号)` 去重）：%d 组" % len(entry_rows))
-        for a in ("SYNC_PS", "SYNC_PC", "SKIP_PC_ENTRY", "CONFLICT", "UNRESOLVED"):
+        for a in ("SYNC_PS", "SYNC_PC", "SYNC_PS_FRESH", "SYNC_PC_FRESH",
+                  "SKIP_PC_ENTRY", "CONFLICT", "UNRESOLVED"):
             lines.append("  - %s：%d" % (a, ec.get(a, 0)))
         lines.append("- 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；"
                      "common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，"
@@ -1529,6 +1605,17 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                          "（`linepolicy=mixed`），仅凭 `(章, rec)` 无法判定分支，"
                          "已降级为 `CONFLICT`（不强制同步），避免在另一分支误切 BGM；"
                          "例如 0103/1979（g01_s030 与 g01_s032）和 0607/1809。" % mixed_line_n)
+        shared_line_n = sum(1 for r in entry_rows
+                            if "linepolicy_shared_fresh" in (r.get("note") or ""))
+        if shared_line_n:
+            lines.append("- 另有 %d 条入口是某个事件的第一句，但同一句也在别的事件中途出现"
+                         "（入口事件的标签是逐行事件标签的真子集），仅凭 `(章, rec)` 无法区分；"
+                         "已标为 `SYNC_PS_FRESH` / `SYNC_PC_FRESH`，只在本场第一句"
+                         "（`LastRecOf(chap) < 0`）时同步，避免中途误切。"
+                         "例如 0102/2934：g06_s040 从这里开始，但五个最终对决分支只是经过。" % shared_line_n)
+        lines.append("- 手工逐行覆盖（`bgm_linepolicy_overrides.tsv`）：0102/2934 设为 "
+                     "`pc_only`，让该共享台词处 PC 的 BGM 停止命令通过（其他五条最终对决分支"
+                     "应静音）；g06_s040 作为事件入口仍由 `SYNC_PS_FRESH` 切到 track 1。")
         lines.append("- 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；"
                      "运行时只需 `(章, rec)`，不需要 event ID。")
     else:

@@ -50,14 +50,18 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 ## ENTRY_SYNC（事件入口状态同步）
 
 - 入口组（按 `(章, 事件第一句的旧条号)` 去重）：345 组
-  - SYNC_PS：251
-  - SYNC_PC：82
+  - SYNC_PS：242
+  - SYNC_PC：78
+  - SYNC_PS_FRESH：9
+  - SYNC_PC_FRESH：4
   - SKIP_PC_ENTRY：3
   - CONFLICT：9
   - UNRESOLVED：0
 - 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，标 `SKIP_PC_ENTRY`，让原 PC 命令自己设置，避免覆盖。
 - 其中 255 条入口的 desired/动作已由 PSP 实机录音覆盖（`psp_bgm_entry_sync.tsv`，数据来自 `bgm_detail_all_groups.tsv`）：3 条 SKIP_PC_ENTRY 处理同一入口行对应多个 PSP 入口曲的分支冲突，交回 PC 原 cue。PSP 入口无法确认的场次（6:11）保留原状。
 - 另有 8 条入口的入口行本身是 common / PC-only 共享台词（`linepolicy=mixed`），仅凭 `(章, rec)` 无法判定分支，已降级为 `CONFLICT`（不强制同步），避免在另一分支误切 BGM；例如 0103/1979（g01_s030 与 g01_s032）和 0607/1809。
+- 另有 13 条入口是某个事件的第一句，但同一句也在别的事件中途出现（入口事件的标签是逐行事件标签的真子集），仅凭 `(章, rec)` 无法区分；已标为 `SYNC_PS_FRESH` / `SYNC_PC_FRESH`，只在本场第一句（`LastRecOf(chap) < 0`）时同步，避免中途误切。例如 0102/2934：g06_s040 从这里开始，但五个最终对决分支只是经过。
+- 手工逐行覆盖（`bgm_linepolicy_overrides.tsv`）：0102/2934 设为 `pc_only`，让该共享台词处 PC 的 BGM 停止命令通过（其他五条最终对决分支应静音）；g06_s040 作为事件入口仍由 `SYNC_PS_FRESH` 切到 track 1。
 - 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；运行时只需 `(章, rec)`，不需要 event ID。
 
 ## 运行期实现（JPVoice.dll，2026-12-24）
@@ -90,9 +94,6 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - `ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，已放入 `event_bgm_out_of_scope.tsv`；`op` 序章见上一节。
 
-
-
----
 
 ## 历史手动附录（含 2026-12-24 设置/旧实验记录；字段索引已按 2026-12-26 修正，旧字段号仅作历史说明）
 
@@ -177,3 +178,14 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   该界面自行播放的 UI BGM 不属于序章策略范围。
 - PC 比 PS 多出的床戏文本按同一段处理，不因文本长度改变这段的 BGM 策略。
 
+
+## 0102/2934 最终对决共享台词 BGM 修复（2026-12-27）
+
+- 现象：红玫瑰 BGM 模式下，あずさ编 / 真弓编最终对决到「要は月明かりの中、幹彦の教授室の中に立った。」时响起 track 1「薔薇ノ木ニ薔薇ノ花咲ク」，但这两条分支此处应为静音。
+- 原因一：gm_runtime_entry.tsv 的 0102/2934 入口行只属于 g06_s040（心中 END），但同一 rec 也是另外五条最终对决分支的共享台词；旧 SYNC_PS 在分支中途强制切到 track 1。
+- 原因二：该句前 PC 的 BGM 停止命令 ip=374408 被逐行 common 策略丢弃，所以即使不去强制切曲，之前的曲子也不会停。
+- 修复：入口行改为 SYNC_PS_FRESH，只在本场第一句（LastRecOf(chap) < 0）应用；gm_linepolicy_overrides.tsv 把 0102/2934 逐行策略手工设为 pc_only，允许 PC 停止命令通过。
+- 实测：
+  - g01_s046（あずさ编）、g03_s043（真弓编）：rec2934 BGMQ policy=2 queued=1 applied=1 dropped=0，BGMENTRY fresh-only skipped，不再出现 track 1，BGM 停止。
+  - g06_s040（心中 END）干净进入：rec2934 BGMENTRY want=1 cur=-1 apply，仍播 track 1。
+- 日志：_analysis/pc_psp_test/runs/bgmfix_2934_g01b/1_46.raw.log、...g03/3_43.raw.log、...g06clean2/raw_after_20261227_234931.log。

@@ -6722,6 +6722,9 @@ static void *GameObj(void)
 #define BGM_ENTRY_SKIP    3
 #define BGM_ENTRY_CONFLICT 4
 #define BGM_ENTRY_UNRESOLVED 5
+/* 同一 rec 是别的事件中途台词时，只有本场第一句才允许同步 */
+#define BGM_ENTRY_SYNC_PS_FRESH 6
+#define BGM_ENTRY_SYNC_PC_FRESH 7
 
 typedef struct { int chapter, ip, action; } BGM_OV;
 typedef struct { int chapter, rec, cmd, mode, track, action; } BGM_INJ;
@@ -6949,6 +6952,8 @@ static int BgmLoadEntry(void)
         act = BGM_ENTRY_UNRESOLVED;
         if (strcmp(c[2], "SYNC_PS") == 0) act = BGM_ENTRY_SYNC_PS;
         else if (strcmp(c[2], "SYNC_PC") == 0) act = BGM_ENTRY_SYNC_PC;
+        else if (strcmp(c[2], "SYNC_PS_FRESH") == 0) act = BGM_ENTRY_SYNC_PS_FRESH;
+        else if (strcmp(c[2], "SYNC_PC_FRESH") == 0) act = BGM_ENTRY_SYNC_PC_FRESH;
         else if (strcmp(c[2], "SKIP_PC_ENTRY") == 0) act = BGM_ENTRY_SKIP;
         else if (strcmp(c[2], "CONFLICT") == 0) act = BGM_ENTRY_CONFLICT;
         if (g_bgmEntryN >= BGM_ENTRY_MAX) break;
@@ -7284,9 +7289,22 @@ static void BgmOnLine(int chap, int rec)
     for (i = 0; i < g_bgmEntryN; i++) {
         BGM_ENTRY *e = &g_bgmEntry[i];
         if (e->chapter != chap || e->rec != rec) continue;
-        if (e->action == BGM_ENTRY_SYNC_PS || e->action == BGM_ENTRY_SYNC_PC) {
+        if (e->action == BGM_ENTRY_SYNC_PS || e->action == BGM_ENTRY_SYNC_PC ||
+            e->action == BGM_ENTRY_SYNC_PS_FRESH ||
+            e->action == BGM_ENTRY_SYNC_PC_FRESH) {
             int want = e->track;
-            if (e->action == BGM_ENTRY_SYNC_PC && applied > 0) {
+            int freshOnly = (e->action == BGM_ENTRY_SYNC_PS_FRESH ||
+                             e->action == BGM_ENTRY_SYNC_PC_FRESH);
+            if (freshOnly && LastRecOf(chap) >= 0) {
+                if (g_bgmDebug) {
+                    wsprintfA(b, "ch=%d rec=%d fresh-only skipped (prev=%d)",
+                              chap, rec, LastRecOf(chap));
+                    QLog("BGMENTRY", 0, b);
+                }
+                continue;
+            }
+            if ((e->action == BGM_ENTRY_SYNC_PC ||
+                 e->action == BGM_ENTRY_SYNC_PC_FRESH) && applied > 0) {
                 if (g_bgmDebug) {
                     wsprintfA(b, "ch=%d rec=%d pc sync skipped (pc bgm applied)",
                               chap, rec);
