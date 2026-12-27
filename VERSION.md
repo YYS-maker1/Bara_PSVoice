@@ -16,7 +16,7 @@
 | 语音 ID→包内条目 | `JPVoice.idx` | 226.1 KB（15,193 条） | `5690FFF4…7936D3D` |
 | 脚本记录表 | `JPVoice.recs` | 4.3 MB（**61,909 行**，含序章） | `C2AE8417…ECBA5AB` |
 | 记录号→语音 | `JPVoice.recvoice` | 291.5 KB（**22,389 条**） | `CFCB5A4F…D2E3149` |
-| 运行时配置 | `JPVoice.ini` | 4,834 B | `7CD60340…3F1101D` |
+| 运行时配置 | `JPVoice.ini` | 4,834 B | `50BF3314…0A5DF9D` |
 | 角色音色表 | `JPVoice.chara` | 212.6 KB（11,715 条） | `A6131CF9…23C58D5` |
 | 启动器 | `StartJP.exe` | 122,880 B | `46C9631A…A00BC07` |
 | 非转区启动器 | `StartJPNoLocale.exe` | 122,880 B | `F8CA1996…458EE11` |
@@ -57,7 +57,9 @@
 - 「環境設定」界面新增两枚玫瑰开关：**新 BGM** 与 **新语音**；红=开、白=关，点击立即写入
   `JPVoice.ini` 的 `newbgm=` / `newvoice=`，重启后保持。关闭新 BGM 会回到 PC 原 BGM；
   关闭新语音会停止补丁语音和履历里的新增 ♪。
-- `newbgm` / `newvoice` 在发布档默认均为 1；`bgmconflict` 默认 0（mixed 点保守按 PC）。
+- **发布档默认：新语音=红（`newvoice=1`，开），新 BGM=白（`newbgm=0`，关）**；
+  想听本版 BGM 对齐，在「環境設定」把音乐旁的玫瑰点成红色，或把 `newbgm` 改成 `1`。
+  `bgm` 主开关保持 `1`，`bgmconflict` 默认 0（mixed 点保守按 PC）。
 
 ### 2.3 其它
 
@@ -84,8 +86,8 @@
 - `JPVoice.ini` 里 **`hooks=1`** 必须保留；默认 **`native=0` + `oggplay=1` + `flacplay=1`**：
   补丁语音由 DLL 自己用 waveOut 播放，优先解 `cdvaw\pzflac.vpk` 的 FLAC；缺失或失败回退
   `cdvaw\pz.vpk` 的 48 kHz Ogg。
-- BGM：`bgm=1` + `newbgm=1`（发布默认）；需要 `_analysis\bgm_runtime_*.tsv`。
-  新增语音：`newvoice=1`（发布默认）。两个开关可在游戏「環境設定」界面点击切换。
+- BGM：`bgm=1` + `newbgm=0`（发布默认，蔷薇白色；点红或改成 1 打开）；需要 `_analysis\bgm_runtime_*.tsv`。
+  新增语音：`newvoice=1`（发布默认，蔷薇红色）。两个开关可在游戏「環境設定」界面点击切换。
 - `JPVoice.recs` / `JPVoice.recvoice` / `JPVoice.map` / `JPVoice.idx` / `cdvaw\pz.vpk` /
   `cdvaw\pzflac.vpk` 必须同版本配套；从 v1.3.x 升级建议整套覆盖（本版 `_analysis` 也要复制）。
 
@@ -142,7 +144,8 @@
   换包不换表会表现为随机播错或静音；缺 BGM 表时 BGM 事件策略退回 PC 原 BGM。
 - 从 v1.3.x 升级建议整套覆盖（包括 `_analysis` 目录）；只覆盖 `recvoice` 不够。
 - 不想用无损包：把 `JPVoice.ini` 的 `flacplay` 改成 `0`（或删掉 `cdvaw\pzflac.*`）。
-- 不想用 BGM 事件策略：把 `bgm` 或 `newbgm` 改成 `0`（或点设置界面的玫瑰开关）。
+- BGM 事件策略发布默认关闭（`newbgm=0`，白玫瑰）；想用就把 `newbgm` 改成 `1`
+  （或点设置界面的音乐玫瑰）。总开关 `bgm` 默认保持 1。
 - 不想用新增语音：把 `newvoice` 改成 `0`。
 
 ---

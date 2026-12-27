@@ -15,8 +15,9 @@ REL = os.path.join(ROOT, "发布")
 SRC = os.path.join(REL, "v1.4.0")
 VER = "v1.4.0"
 
+force = "--force" in sys.argv
 voice = os.path.join(REL, "voice_patch_%s.zip" % VER)
-if os.path.exists(voice):
+if os.path.exists(voice) and not force:
     raise SystemExit("zip already exists: %s" % voice)
 files = []
 for root, dirs, names in os.walk(SRC):
@@ -33,7 +34,7 @@ with zipfile.ZipFile(voice, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
 print("WROTE", voice, os.path.getsize(voice), flush=True)
 
 locale = os.path.join(REL, "locale_patch_%s.zip" % VER)
-if os.path.exists(locale):
+if os.path.exists(locale) and not force:
     raise SystemExit("zip already exists: %s" % locale)
 readme = """\ufeff# 转区补丁（单独版）
 

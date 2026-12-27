@@ -36,7 +36,8 @@
 - **PC×PS2/PSP BGM**：事件级策略与运行时注入/入口同步，包含序章与雨场景修复；
   `_analysis\bgm_runtime_*.tsv` 随包提供，缺了会退回 PC 原 BGM。
 - **设置界面**：新增「新 BGM」「新语音」两枚玫瑰开关，红=开/白=关，点击后写回
-  `JPVoice.ini` 的 `newbgm` / `newvoice`，重启后保持。
+  `JPVoice.ini` 的 `newbgm` / `newvoice`，重启后保持。发布默认新语音=红（开）、
+  新 BGM=白（关）。
 - 完整 482 场验证报告：`_analysis/pc_psp_test/报告_quiz10全量验证.md`；
   完整数据归档：`D:\Cyc Rose\成果归档`。
 

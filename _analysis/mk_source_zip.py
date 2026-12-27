@@ -49,12 +49,21 @@ def main():
             if os.path.isfile(p):
                 add(z, p, extra)
                 n += 1
-        # 各版发版说明（gitee release 正文）也一起带上，方便对照
+        # 各版发版说明（gitee release 正文）也一起带上，方便对照。
+        # 当前版本的 .release.md 含本包 SHA256，带进去会自引用导致哈希循环；
+        # 因此源码包里放不带附件哈希的当前版说明，历史版本照旧带 .release.md。
         notes = os.path.join(ROOT, "发布", "notes")
         if os.path.isdir(notes):
             for f in sorted(os.listdir(notes)):
                 p = os.path.join(notes, f)
-                if os.path.isfile(p) and f.endswith(".release.md"):
+                if not os.path.isfile(p):
+                    continue
+                if f.endswith(".release.md"):
+                    if f == ver + ".release.md":
+                        continue
+                    add(z, p, "docs/" + f)
+                    n += 1
+                elif f == ver + ".md":
                     add(z, p, "docs/" + f)
                     n += 1
         for f in sorted(os.listdir(os.path.join(ROOT, "_jp"))):

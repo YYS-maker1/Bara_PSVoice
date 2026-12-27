@@ -31,7 +31,7 @@ def release_ini(text):
     # Release config: no logging, BGM and added voice enabled by default.
     text = text.replace("发布版默认 verbose=1", "发布版默认 verbose=0")
     for key, val in [("verbose", "0"), ("bgm", "1"), ("bgmdebug", "0"),
-                     ("bgmconflict", "0"), ("newbgm", "1"), ("newvoice", "1")]:
+                     ("bgmconflict", "0"), ("newbgm", "0"), ("newvoice", "1")]:
         pat = re.compile(r"(?m)^" + re.escape(key) + r"=.*$")
         if pat.search(text):
             text = pat.sub(key + "=" + val, text, count=1)

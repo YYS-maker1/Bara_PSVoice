@@ -152,7 +152,9 @@ def make_version(st):
 - 「環境設定」界面新增两枚玫瑰开关：**新 BGM** 与 **新语音**；红=开、白=关，点击立即写入
   `JPVoice.ini` 的 `newbgm=` / `newvoice=`，重启后保持。关闭新 BGM 会回到 PC 原 BGM；
   关闭新语音会停止补丁语音和履历里的新增 ♪。
-- `newbgm` / `newvoice` 在发布档默认均为 1；`bgmconflict` 默认 0（mixed 点保守按 PC）。
+- **发布档默认：新语音=红（`newvoice=1`，开），新 BGM=白（`newbgm=0`，关）**；
+  想听本版 BGM 对齐，在「環境設定」把音乐旁的玫瑰点成红色，或把 `newbgm` 改成 `1`。
+  `bgm` 主开关保持 `1`，`bgmconflict` 默认 0（mixed 点保守按 PC）。
 
 ### 2.3 其它
 
@@ -179,8 +181,8 @@ def make_version(st):
 - `JPVoice.ini` 里 **`hooks=1`** 必须保留；默认 **`native=0` + `oggplay=1` + `flacplay=1`**：
   补丁语音由 DLL 自己用 waveOut 播放，优先解 `cdvaw\\pzflac.vpk` 的 FLAC；缺失或失败回退
   `cdvaw\\pz.vpk` 的 48 kHz Ogg。
-- BGM：`bgm=1` + `newbgm=1`（发布默认）；需要 `_analysis\\bgm_runtime_*.tsv`。
-  新增语音：`newvoice=1`（发布默认）。两个开关可在游戏「環境設定」界面点击切换。
+- BGM：`bgm=1` + `newbgm=0`（发布默认，蔷薇白色；点红或改成 1 打开）；需要 `_analysis\\bgm_runtime_*.tsv`。
+  新增语音：`newvoice=1`（发布默认，蔷薇红色）。两个开关可在游戏「環境設定」界面点击切换。
 - `JPVoice.recs` / `JPVoice.recvoice` / `JPVoice.map` / `JPVoice.idx` / `cdvaw\\pz.vpk` /
   `cdvaw\\pzflac.vpk` 必须同版本配套；从 v1.3.x 升级建议整套覆盖（本版 `_analysis` 也要复制）。
 
@@ -237,7 +239,8 @@ def make_version(st):
   换包不换表会表现为随机播错或静音；缺 BGM 表时 BGM 事件策略退回 PC 原 BGM。
 - 从 v1.3.x 升级建议整套覆盖（包括 `_analysis` 目录）；只覆盖 `recvoice` 不够。
 - 不想用无损包：把 `JPVoice.ini` 的 `flacplay` 改成 `0`（或删掉 `cdvaw\\pzflac.*`）。
-- 不想用 BGM 事件策略：把 `bgm` 或 `newbgm` 改成 `0`（或点设置界面的玫瑰开关）。
+- BGM 事件策略发布默认关闭（`newbgm=0`，白玫瑰）；想用就把 `newbgm` 改成 `1`
+  （或点设置界面的音乐玫瑰）。总开关 `bgm` 默认保持 1。
 - 不想用新增语音：把 `newvoice` 改成 `0`。
 
 ---
@@ -313,7 +316,7 @@ Bara_re\\
 - **PC×PS2/PSP BGM 事件级对齐**：事件级 BGM 策略、入口同步、序章与雨场景修复；
   需要 `_analysis\\bgm_runtime_*.tsv`。
 - **環境設定新增两枚玫瑰开关**：**新 BGM** / **新语音**；红=开、白=关，立即生效并写回 `JPVoice.ini`
-  （`newbgm` / `newvoice`），重启后保持。
+  （`newbgm` / `newvoice`），重启后保持。**发布默认：新语音=红（开），新 BGM=白（关）**。
 - **语音包补齐**：Ogg 10,083→10,090 条，FLAC 9,553→9,574 条；21 条 quiz10 新语音已全部入包。
 - 无损 FLAC 默认播放 / Ogg 回退、音量与履历功能保持 v1.3.11 的行为。
 
@@ -323,7 +326,7 @@ Bara_re\\
 |---|---|
 | 游戏打不开 / 乱码 | 必须用 `StartJP.exe` 启动，不要直接双击 `Bara_re.exe` |
 | 完全没有补丁声音 | 确认 `JPVoice.ini` 里 `autovoice=1`、`native=0`、`oggplay=1`、`recplay=1`；确认 `cdvaw\\pz.vpk`、`pz.vtb` 在位；如果 `flacplay=1`，再确认 `cdvaw\\pzflac.vpk`、`pzflac.vtb` 也在位（FLAC 缺失会自动回退 Ogg）；确认 `_analysis\\bgm_runtime_*.tsv` 已复制 |
-| BGM 还是 PC 原曲 | 确认 `JPVoice.ini` 的 `bgm=1`、`newbgm=1`；检查 `_analysis\\bgm_runtime_*.tsv` 六个表是否在游戏根目录下；点開關确认玫瑰是否为红色 |
+| BGM 还是 PC 原曲 | **发布默认新 BGM=白（关）**；在「環境設定」点成红色或把 `newbgm` 改成 `1`。仍不行时确认 `bgm=1`、`_analysis\\bgm_runtime_*.tsv` 六个表在位 |
 | 想关掉无损、只用 Ogg | 把 `JPVoice.ini` 的 `flacplay` 改成 `0` |
 | 想关掉新增 BGM / 新增语音 | 在「環境設定」点对应玫瑰，或改 ini 的 `newbgm=0` / `newvoice=0` |
 | 履历（追憶）界面里没声音 | 确认 `JPVoice.ini` 里 `blid=1`、`pvself=1`（默认开） |
@@ -351,6 +354,8 @@ def update_readme():
         "| Ogg 语音包（回退/兼容） | `cdvaw\\pz.vpk` 10,083 条，48kHz 单声道 Ogg，705MB（原生通道/回退） |",
         "| Ogg 语音包（回退/兼容） | `cdvaw\\pz.vpk` 10,090 条，48kHz 单声道 Ogg，706MB（原生通道/回退） |")
     anchor = "## 目录\n"
+    import re
+    s = re.sub(r"## v1\.4\.0：quiz10 与 BGM 事件级对齐.*?(?=## 目录\n)", "", s, flags=re.S)
     section = """## v1.4.0：quiz10 与 BGM 事件级对齐
 
 - **quiz10**：活动写真 482 场按 PSP VMC 重做，10,801 个目标 / 10,524 条 native 优先；
@@ -358,7 +363,8 @@ def update_readme():
 - **PC×PS2/PSP BGM**：事件级策略与运行时注入/入口同步，包含序章与雨场景修复；
   `_analysis\\bgm_runtime_*.tsv` 随包提供，缺了会退回 PC 原 BGM。
 - **设置界面**：新增「新 BGM」「新语音」两枚玫瑰开关，红=开/白=关，点击后写回
-  `JPVoice.ini` 的 `newbgm` / `newvoice`，重启后保持。
+  `JPVoice.ini` 的 `newbgm` / `newvoice`，重启后保持。发布默认新语音=红（开）、
+  新 BGM=白（关）。
 - 完整 482 场验证报告：`_analysis/pc_psp_test/报告_quiz10全量验证.md`；
   完整数据归档：`D:\\Cyc Rose\\成果归档`。
 
