@@ -1204,6 +1204,39 @@ def build_line_rows(ctx, led_rec):
     return rows
 
 
+def apply_mixed_line_entry_guard(entry_rows, line_rows):
+    """Do not force an entry sync at a line shared by common and PC-only events.
+
+    The entry table is keyed by (chapter, rec).  A PC-only event can start on
+    the same rec that a common event also displays (for example 0103/1979,
+    g01_s030 vs g01_s032).  Without branch state the entry sync would clobber
+    the common branch's current BGM.  The line policy already knows the line
+    is `mixed`, so degrade such entry syncs to CONFLICT (no-op) and preserve
+    the current BGM until the per-line policy/PC queue decides.
+    """
+    lp = {(str(int(r["chapter"])), str(r["rec"])): r for r in line_rows}
+    n = 0
+    for e in entry_rows:
+        try:
+            key = (str(int(e["chapter"])), str(e["entry_rec"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        lr = lp.get(key)
+        if not lr or lr.get("policy") != "mixed":
+            continue
+        if e.get("action") not in ("SYNC_PS", "SYNC_PC"):
+            continue
+        e["action"] = "CONFLICT"
+        e["desired_track"] = ""
+        note = e.get("note") or ""
+        if "linepolicy_mixed" not in note:
+            e["note"] = (note + "," if note else "") + "linepolicy_mixed"
+        n += 1
+    if n:
+        print("mixed-line entry conflicts:", n)
+    return entry_rows
+
+
 def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
                          event_inj_rows=None, extra_inj_rows=None,
                          extra_line_rows=None):
@@ -1346,6 +1379,7 @@ def main():
     entry_rows = apply_entry_runtime_overrides(entry_rows)
     entry_rows = apply_psp_entry_overrides(entry_rows)
     line_rows = build_line_rows(ctx, led_rec)
+    entry_rows = apply_mixed_line_entry_guard(entry_rows, line_rows)
     write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
                          event_inj_rows, prologue_inj_rows,
                          prologue_line_rows)
@@ -1488,6 +1522,13 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                          "%d 条 SKIP_PC_ENTRY 处理同一入口行对应多个 PSP 入口曲的分支冲突，"
                          "交回 PC 原 cue。PSP 入口无法确认的场次（6:11）保留原状。"
                          % (psp_n, psp_skip))
+        mixed_line_n = sum(1 for r in entry_rows
+                           if "linepolicy_mixed" in (r.get("note") or ""))
+        if mixed_line_n:
+            lines.append("- 另有 %d 条入口的入口行本身是 common / PC-only 共享台词"
+                         "（`linepolicy=mixed`），仅凭 `(章, rec)` 无法判定分支，"
+                         "已降级为 `CONFLICT`（不强制同步），避免在另一分支误切 BGM；"
+                         "例如 0103/1979（g01_s030 与 g01_s032）和 0607/1809。" % mixed_line_n)
         lines.append("- 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；"
                      "运行时只需 `(章, rec)`，不需要 event ID。")
     else:

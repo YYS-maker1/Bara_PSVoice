@@ -8,7 +8,7 @@
 
 ## 下载 / 安装
 
-到本仓库 **Releases** 页面下载最新的补丁 zip（v1.4.0 为 `voice_patch_v1.4.0.zip`，
+到本仓库 **Releases** 页面下载最新的补丁 zip（v1.4.1 为 `voice_patch_v1.4.1.zip`，
 含无损 FLAC 语音包和 Ogg 回退包，约 1.9 GB），解压后把里面的文件**覆盖到游戏根目录**
 （`Bara_re.exe` 所在文件夹），以后用 `StartJP.exe` 启动游戏即可。
 安装**不需要删除任何文件**，也不改动游戏本体。
@@ -28,6 +28,13 @@
 | 播放命中率 | 全章离线验证 **召回 97.2% / 精确 99.6%** |
 | 无损语音包（默认自播） | `cdvaw\pzflac.vpk` **9,574 条，48kHz 单声道 FLAC，1.23GB**（无损，DLL 自播） |
 | Ogg 语音包（回退/兼容） | `cdvaw\pz.vpk` 10,090 条，48kHz 单声道 Ogg，706MB（原生通道/回退） |
+
+## v1.4.1：BGM 共享 rec 入口同步修复
+
+- 修复 BGM `ENTRY_SYNC` 在 common / PC-only 共享台词（`linepolicy=mixed`）上错误强制同步：
+  `0103/1979`（`1:32「無視」`）不再把 track 25 切到 track 9；同类 8 条入口降级为 `CONFLICT`。
+- `JPVoice.dll` 同 v1.4.0；更新 `_analysis\bgm_runtime_entry.tsv` 等运行时表。
+- 发布默认：新语音=红（`newvoice=1`），新 BGM=白（`newbgm=0`）；在「環境設定」可随时点开。
 
 ## v1.4.0：quiz10 与 BGM 事件级对齐
 

@@ -40,7 +40,7 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0102	4034	SYNC_PS	2	0	0	g06_s041	common	psp_audio_measured	psp_audio_entry
 0102	4080	SYNC_PS	25	0	0	g02_s033,g02_s034	common	psp_audio_measured	psp_audio_entry
 0103	0	SYNC_PS	9	0	0	g01_s001	common	psp_audio_measured	psp_audio_entry
-0103	25	SYNC_PC	10	0	0	g01_s029	pc_only	first_rec	first_rec_not_in_unit_map
+0103	25	CONFLICT		0	0	g01_s029	pc_only	first_rec	first_rec_not_in_unit_map,linepolicy_mixed
 0103	66	SYNC_PS	4	0	1	g01_s002	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
 0103	86	SYNC_PS	9	0	0	g01_s003,g01_s004	common	psp_audio_measured	psp_audio_entry
 0103	187	SYNC_PS	9	0	0	g01_s005	common	psp_audio_measured	psp_audio_entry
@@ -61,7 +61,7 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0103	1802	SYNC_PC	9	0	0	g01_s027	pc_only	first_rec	
 0103	1920	SYNC_PS	25	0	0	g01_s031	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
 0103	1957	SYNC_PS	25	0	0	g01_s032	common	psp_audio_measured	psp_audio_entry
-0103	1979	SYNC_PC	9	0	0	g01_s030	pc_only	first_rec	first_rec_not_in_unit_map
+0103	1979	CONFLICT		0	0	g01_s030	pc_only	first_rec	first_rec_not_in_unit_map,linepolicy_mixed
 0103	1981	SYNC_PS	9	0	1	g01_s033	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
 0103	2043	SYNC_PS	9	0	0	g01_s034	common	psp_audio_measured	psp_audio_entry
 0103	2087	SYNC_PS	21	0	0	g01_s035	common	psp_audio_measured	psp_audio_entry
@@ -76,7 +76,7 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0103	3345	SYNC_PS	4	0	0	g01_s049,g01_s050	common	psp_audio_measured	psp_audio_entry
 0103	3394	SYNC_PC	4	0	0	g01_s028	pc_only	first_rec	
 0104	0	SYNC_PS	9	0	0	g02_s001	common	psp_audio_measured	psp_audio_entry
-0104	34	SYNC_PC	9	0	0	g02_s024	pc_only	first_rec	first_rec_not_in_unit_map
+0104	34	CONFLICT		0	0	g02_s024	pc_only	first_rec	first_rec_not_in_unit_map,linepolicy_mixed
 0104	121	SYNC_PS	9	0	1	g02_s002	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
 0104	203	SYNC_PS	5	0	1	g02_s003	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
 0104	271	SYNC_PS	9	0	0	g02_s004	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
@@ -105,7 +105,7 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0104	2900	SYNC_PS	5	0	0	g02_s038	common	psp_audio_measured	psp_audio_entry
 0104	2927	SYNC_PC	5	0	0	g02_s023	pc_only	first_rec	
 0105	0	SYNC_PS	9	0	0	g03_s001	common	psp_audio_measured	psp_audio_entry
-0105	25	SYNC_PC	10	0	0	g03_s027	pc_only	first_rec	first_rec_not_in_unit_map
+0105	25	CONFLICT		0	0	g03_s027	pc_only	first_rec	first_rec_not_in_unit_map,linepolicy_mixed
 0105	66	SYNC_PS	9	0	0	g03_s002,g03_s003	common	psp_audio_measured	psp_audio_entry
 0105	168	SYNC_PS	6	0	0	g03_s004	common	psp_audio_measured	psp_audio_entry
 0105	236	SYNC_PS	25	0	0	g03_s005	common	psp_audio_measured	psp_audio_entry
@@ -139,7 +139,7 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0105	3257	SYNC_PC	6	0	0	g03_s025	pc_only	first_rec	
 0105	3309	SYNC_PC	6	0	0	g03_s026	pc_only	first_rec	
 0106	0	SYNC_PS	9	0	0	g04_s001,g04_s002	common	psp_audio_measured	psp_audio_entry
-0106	51	SYNC_PC	7	0	0	g04_s028,g04_s029	pc_only	first_rec	first_rec_not_in_unit_map
+0106	51	CONFLICT		0	0	g04_s028,g04_s029	pc_only	first_rec	first_rec_not_in_unit_map,linepolicy_mixed
 0106	110	SYNC_PS	9	0	0	g04_s003	common	psp_audio_measured	psp_audio_entry
 0106	236	SYNC_PS	9	1	0	g04_s004,g04_s005	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
 0106	612	SYNC_PS	9	0	0	g04_s006	common	psp_audio_measured	psp_audio_entry
@@ -249,7 +249,7 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0307	140	SYNC_PS	9	0	0	g10_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
 0307	186	SYNC_PS	9	0	0	g10_s010	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
 0307	228	SYNC_PS	4	0	0	g10_s012	common	psp_audio_measured	psp_audio_entry
-0307	240	SYNC_PC	4	0	0	g10_s021	pc_only	first_rec	first_rec_not_in_unit_map
+0307	240	CONFLICT		0	0	g10_s021	pc_only	first_rec	first_rec_not_in_unit_map,linepolicy_mixed
 0307	274	SYNC_PS	9	0	0	g10_s013	common	psp_audio_measured	psp_audio_entry
 0307	321	SYNC_PS	4	0	1	g10_s014	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
 0307	362	SKIP_PC_ENTRY		0	0	g10_s008,g10_s015	common	psp_audio_measured	psp_audio_entry,psp_entry_conflict,use_pc_original_cues
@@ -341,6 +341,6 @@ chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_t
 0607	1295	SYNC_PS	7	0	0	g16_s018	common	psp_audio_measured	psp_audio_entry
 0607	1437	SYNC_PS	9	0	0	g16_s019	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
 0607	1537	SYNC_PC	9	0	0	g16_s001,g16_s002	pc_only	first_rec	
-0607	1541	SYNC_PS	9	0	0	g16_s020,g16_s021	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
-0607	1809	SYNC_PS	25	0	0	g16_s015,g16_s016,g16_s017	common	psp_audio_measured	psp_audio_entry
+0607	1541	CONFLICT		0	0	g16_s020,g16_s021	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry,linepolicy_mixed
+0607	1809	CONFLICT		0	0	g16_s015,g16_s016,g16_s017	common	psp_audio_measured	psp_audio_entry,linepolicy_mixed
 0607	1893	SYNC_PC	11	0	0	g16_s003,g16_s004	pc_only	first_rec	

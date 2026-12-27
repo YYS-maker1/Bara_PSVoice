@@ -1,9 +1,10 @@
 # 薔薇ノ木ニ薔薇ノ花咲ク 復刻版 — PS2/PSP 语音移植补丁
 
-**版本号：`v1.4.0`** ｜ 发布：**2026-12-27** ｜ 分支：`master`
+**版本号：`v1.4.1`** ｜ 发布：**2026-12-27** ｜ 分支：`master`
 
 一句话：把 PS2/PSP 原版的角色语音，按「PC 这句台词 ↔ 原版那句录音」的对应关系重新挂回去，
-并用一个注入式 DLL 在 PC 复刻版运行时按字幕自动播放；本版同时加入 PC×PS2/PSP BGM 事件级对齐。
+并用一个注入式 DLL 在 PC 复刻版运行时按字幕自动播放；本版包含 PC×PS2/PSP BGM 事件级对齐，
+以及 v1.4.1 的 BGM 共享 rec 入口同步修复。
 
 ---
 
@@ -27,11 +28,20 @@
 
 完整哈希见 `JPVoice.sha256`。**`_analysis\bgm_runtime_*.tsv` 是运行时文件，必须随 DLL 一起
 放到游戏根目录的 `_analysis\` 下**；缺少时 BGM 事件策略不会生效，会退回 PC 原 BGM。
-完整安装文件见 `voice_patch_v1.4.0.zip`（内含 `_analysis` 目录）。
+完整安装文件见 `voice_patch_v1.4.1.zip`（内含 `_analysis` 目录）。
 
-## 2. 这一版新做了什么（相对 v1.3.11）
+## 2. 这一版包含什么（v1.4.0 内容 + v1.4.1 修复）
 
-### 2.1 quiz10：按 PSP VMC 重建活动写真语音映射
+### 2.1 v1.4.1 修复：BGM 共享 rec 入口同步
+
+- 修复 `ENTRY_SYNC` 在 common / PC-only 共享台词（`linepolicy=mixed`）上错误强制同步 BGM：
+  `0103/1979`（`1:32「無視」`）不再把 track 25 切到 track 9；`0607/1809` 等同类入口一并处理。
+- 生成器对 8 条 mixed 入口降级为 `CONFLICT`（不强制同步）；`JPVoice.dll` 与 v1.4.0 相同，
+  仅 `_analysis\bgm_runtime_entry.tsv` 等运行时表更新。
+- 发布默认保持：新语音=红（`newvoice=1`，开），新 BGM=白（`newbgm=0`，关）；
+  想开 BGM 在「環境設定」把音乐蔷薇点红，或改 `newbgm=1`。
+
+### 2.2 quiz10：按 PSP VMC 重建活动写真语音映射
 
 - PS 侧改为**PSP VMC**（实际台词和 voice id），不再沿用 quiz9 的 PS2 voice id；PC 侧仍使用
   quiz9 问卷的完整 PC 行（64,685 行）。
@@ -48,7 +58,7 @@
   需要 9,572 个 AFS 条目，两包均 100% 覆盖。全部 21 条新条目均已离线解码验证。
 - quiz10 的 HTML、预填、答案、验证报告和原始测试数据已归档（见 `成果归档`）。
 
-### 2.2 PC×PS2/PSP BGM 事件级对齐
+### 2.3 PC×PS2/PSP BGM 事件级对齐
 
 - 新增 PC/PS2/PSP BGM 事件对齐：按事件台词对齐 PS BGM cue，按事件入口做 ENTRY_SYNC，
   在运行时覆盖/抑制 PC BGM 并用 PS BGM 注入；包含序章、雨场景、事件入口曲目等修复。
@@ -61,11 +71,11 @@
   想听本版 BGM 对齐，在「環境設定」把音乐旁的玫瑰点成红色，或把 `newbgm` 改成 `1`。
   `bgm` 主开关保持 `1`，`bgmconflict` 默认 0（mixed 点保守按 PC）。
 
-### 2.3 其它
+### 2.4 其它
 
-- 补上 v1.3.11 之后 0306 的 4 条 quiz9 语音答案；该提交随本版首次进入正式包。
-- `JPVoice.dll` 更新（quiz10 matcher 修复 + BGM/设置界面）；`JPVoice.map`、`JPVoice.recvoice`、
-  `JPVoice.ini`、`cdvaw\pz.vpk` / `pzflac.vpk` 同步更新。
+- 补上 v1.3.11 之后 0306 的 4 条 quiz9 语音答案；该提交随 v1.4.0 首次进入正式包。
+- v1.4.0 更新了 `JPVoice.dll`（quiz10 matcher 修复 + BGM/设置界面）、`JPVoice.map`、
+  `JPVoice.recvoice`、`JPVoice.ini`、`cdvaw\pz.vpk` / `pzflac.vpk`；v1.4.1 沿用同一 DLL。
 - `JPVoice.idx`、`JPVoice.recs`、`JPVoice.chara`、启动器仍为 v1.3.11 配套版本。
 
 ## 3. 覆盖面
@@ -97,8 +107,9 @@
   52 条 recvoice 冲突（32 rec_conflict / 12 native_key / 8 x_shared）、9 个 mixed rec，
   以及少量分支 voice/覆盖缺失；group16 `16:12` 的 27180018 等问题仍在。
   详见 `_analysis/pc_psp_test/报告_quiz10全量验证.md`。
-- BGM 事件策略初版的 mixed（PC 5 / PS 2）与 unresolved（PC 12 / PS 11）点采用保守处理，
-  部分共享 rec 的分支仍需运行时状态推导；详见 `_analysis/BGM事件级策略摘要.md`。
+- BGM 事件策略初版的 mixed（PC 5 / PS 2）与 unresolved（PC 12 / PS 11）点采用保守处理；
+  共享 rec 的入口同步在 v1.4.1 已对 8 条 mixed 入口降级为 `CONFLICT`，其余共享 rec 分支
+  仍需运行时状态推导；详见 `_analysis/BGM事件级策略摘要.md`。
 - 复刻版新增的约 8,000 句台词原版没有录音，这些行不会有补丁语音。
 - 原生语音行 / 原生无语音行的等待保持引擎原逻辑（按「字幕表示速度」5 档表）；
   `speedwait1..5` 只影响补丁语音行。
@@ -136,6 +147,7 @@
 | **v1.3.10** | **2026-12-19** | **新增无损 FLAC 语音包（`cdvaw\pzflac.vpk`，48k 源 PCM 重打，`flacplay=1` 默认优先，dr_flac 解码走同一 waveOut；FLAC 缺失自动回退 Ogg）；修 3 屏长句折行时同文重复记录被误认导致重复念开头/两个 ♪（0107 1766/1810）；DLL、INI 更新，其余同 v1.3.9** |
 | **v1.3.11** | **2026-12-21** | **0306 章「無視（憲実監禁中）」（あずさ＆光伸 / 金×火）补齐 5 句语音；`JPVoice.recvoice` 5 条唯一映射；DLL/INI/语音包同 v1.3.10** |
 | **v1.4.0** | **2026-12-27** | **quiz10 按 PSP VMC 重做（10,801 目标 / 10,524 native 优先；全量 482 场验证，group13 回退修复）；PC×PS2/PSP BGM 事件级对齐（含序章/雨场景、运行时策略、设置界面玫瑰开关）；补齐 21 条语音包条目；`JPVoice.dll`/map/recvoice/INI/包更新** |
+| **v1.4.1** | **2026-12-27** | **修复 BGM ENTRY_SYNC 在 common/pc_only 共享 rec 上的误切（0103/1979 不再切到 track 9；8 条 mixed 入口降级 `CONFLICT`）；运行时表更新，DLL 同 v1.4.0；默认新 BGM 白/关、新语音 红/开** |
 
 ## 7. 兼容性说明
 

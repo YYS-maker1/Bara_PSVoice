@@ -50,13 +50,14 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 ## ENTRY_SYNC（事件入口状态同步）
 
 - 入口组（按 `(章, 事件第一句的旧条号)` 去重）：345 组
-  - SYNC_PS：253
-  - SYNC_PC：88
+  - SYNC_PS：251
+  - SYNC_PC：82
   - SKIP_PC_ENTRY：3
-  - CONFLICT：1
+  - CONFLICT：9
   - UNRESOLVED：0
 - 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，标 `SKIP_PC_ENTRY`，让原 PC 命令自己设置，避免覆盖。
 - 其中 255 条入口的 desired/动作已由 PSP 实机录音覆盖（`psp_bgm_entry_sync.tsv`，数据来自 `bgm_detail_all_groups.tsv`）：3 条 SKIP_PC_ENTRY 处理同一入口行对应多个 PSP 入口曲的分支冲突，交回 PC 原 cue。PSP 入口无法确认的场次（6:11）保留原状。
+- 另有 8 条入口的入口行本身是 common / PC-only 共享台词（`linepolicy=mixed`），仅凭 `(章, rec)` 无法判定分支，已降级为 `CONFLICT`（不强制同步），避免在另一分支误切 BGM；例如 0103/1979（g01_s030 与 g01_s032）和 0607/1809。
 - 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；运行时只需 `(章, rec)`，不需要 event ID。
 
 ## 运行期实现（JPVoice.dll，2026-12-24）
