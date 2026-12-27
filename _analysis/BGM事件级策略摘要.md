@@ -50,12 +50,13 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 ## ENTRY_SYNC（事件入口状态同步）
 
 - 入口组（按 `(章, 事件第一句的旧条号)` 去重）：345 组
-  - SYNC_PS：256
+  - SYNC_PS：253
   - SYNC_PC：88
-  - SKIP_PC_ENTRY：0
+  - SKIP_PC_ENTRY：3
   - CONFLICT：1
   - UNRESOLVED：0
 - 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，标 `SKIP_PC_ENTRY`，让原 PC 命令自己设置，避免覆盖。
+- 其中 255 条入口的 desired/动作已由 PSP 实机录音覆盖（`psp_bgm_entry_sync.tsv`，数据来自 `bgm_detail_all_groups.tsv`）：3 条 SKIP_PC_ENTRY 处理同一入口行对应多个 PSP 入口曲的分支冲突，交回 PC 原 cue。PSP 入口无法确认的场次（6:11）保留原状。
 - 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；运行时只需 `(章, rec)`，不需要 event ID。
 
 ## 运行期实现（JPVoice.dll，2026-12-24）
@@ -64,13 +65,19 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 
 - 钩 `RVA 0x30EE0`（PC 脚本 BGM 高级处理器）并安装脚本 VM 入口钩。PC BGM 命令不立即播放，而是进入队列；在**下一句显示台词**的 compose 时按 `bgm_runtime_linepolicy.tsv` 的逐行事件归属决定：common 丢弃，PC-only/无事件放行。这样连静态 SPT 线性抽取未覆盖的分支 BGM 命令也能按事件处理。事件逐行策略表共 40881 行。
 
-- PS BGM cue **改用事件级台词对齐**：先把活动写真 PC 账本里的事件台词序列与 PS 全量显示台词（含旁白）对齐，再把每个 PS cue 挂到“下一句显示台词”对应的 PC 旧条号。旧实现按“下一句有声台词”挂点，中间隔着旁白时会把多个 cue 一起塌到后面同一句。事件第一句之前的 PS cue 属于上一段场景，不再注入（否则会覆盖ENTRY_SYNC）；序章不适用这条规则。已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在rec 611，雨前就变成 23→8→停止；新表保留入口 ENTRY_SYNC 的 track 5（鳥），rec 603 停止、rec 631 注入 track 23（自鳴琴）、rec 942 停止。PC 实测 rec 631 时 CGame BGM 字段为 23，rec 611 不再有旧的三连 cue。
+- PS BGM cue **改用事件级台词对齐**：先把活动写真 PC 账本里的事件台词序列与 PS 全量显示台词（含旁白）对齐，再把每个 PS cue 挂到“下一句显示台词”对应的 PC 旧条号。旧实现按“下一句有声台词”挂点，中间隔着旁白时会把多个 cue 一起塌到后面同一句。事件第一句之前的 PS cue 属于上一段场景，不再注入（否则会覆盖ENTRY_SYNC）；序章不适用这条规则。已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在rec 611，雨前就变成 23→8→停止；新表经 PSP 实机（PPSSPP）核对，入口继承活动写真画廊的 track 9（それは当たり前の日々），而不是脚本推导出的 track 5（鳥）；入口曲由 `event_bgm_entry_runtime.tsv` 覆盖为 9。PSP 实测 rec 631 处是 track 24（おもいわずらい），不是 PS2 脚本的 track 23（自鳴琴）；`psp_bgm_inject_sync.tsv` 已将 0304/631 注入改为 24。rec 603 停止、rec 631 注入 track 24、rec 942 停止。PC 实测 rec 631 时 CGame BGM 字段应为 23（track 24），rec 611 不再有旧的三连 cue。
 
-- 序章（`op` / 运行时章 1000）也按 PS BGM 时间线处理：逐行策略覆盖 rec 0..814（尾部“オープニングを見ますか？”等菜单/UI条目不覆盖），注入 15 条 PS cue。PC 实测 rec 0 停止、rec 110 丢弃 PC 队列并停止→track 8，CGame BGM 字段为 7（track 8）。逐行序章策略 815 行。
+- 序章（`op` / 运行时章 1000）也按 PS BGM 时间线处理：逐行策略覆盖 rec 0..814（尾部“オープニングを見ますか？”等菜单/UI条目不覆盖），注入 18 条 PS cue（PS2 对齐 15 条 + PSP 实机补充 3 条早期 cue）。PC 实测 rec 0 停止、rec 110 丢弃 PC 队列并停止→track 9，CGame BGM 字段为 8（track 9）。逐行序章策略 815 行。
+
+- 序章早期 PSP 实机对齐（2026-12-26）：`psp_bgm_prologue_sync.tsv` 补充 rec 4 play track 1（母の手紙）、rec 11 stop（走廊）、rec 13 play track 9。此前 PS2 op 对齐把 play@777 挂到 PC 不存在的“要へ”行而丢弃，导致第一句「うわっ！」（display line 16 / PC rec 13）起 silent；PSP 实际在此处播放「それは当たり前の日々」（track 9）。同时 `psp_bgm_prologue_pc_suppress.tsv` 把对应 PC 原始 cue（ip 2136/6612/7732/8204）标为 SUPPRESS_PC，避免 1.5s stale 先放原曲或重复重启；启动日志由 ov=1001 增至 ov=1005，inject 由 347 增至 350。
 
 - `event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句先同步 PS/PC 目标状态；同一点的 PS cue 随后注入。已实测事件入口 `rec=84` 将 BGM 从 track 9 切到 PS 的 track 25，并实测 0304 的 `お願い`/0105 主线的 PS cue 注入与 PC BGM 丢弃。
 
-- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`（347 条）、`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。
+- PSP 入口对齐（2026-12-25）：255 条活动写真入口由实机录音覆盖。0102/2017 的共享入口分别需要 track 10（6:32）与 27（6:37），ENTRY_SYNC 交回 PC 原 cue，并对 `ip=279504` 加 PC remap 10→27（6:36/6:37 都因此得到 track 27）；0307/0、0307/362 同样交回 PC 原 cue。0507/1177 的事件入口 PS cue 由 `psp_bgm_inject_sync.tsv` 改为 track 6；0304/631 的雨场景中间注入由 track 23 改为 PSP 实测的 track 24（おもいわずらい）。另有 45 条 PC 开场入口 cue 由 `psp_bgm_entry_cue_remap.tsv` remap 到 PSP 入口曲，避免第一句台词到来前先播放 PC 原曲（与 PC-only 共用的一条 cue 未改，见报告）。运行期新增 `bgm_runtime_pc_remap.tsv`（DLL `bgm_pcremap` 可改路径）。
+
+- PS2/PSP BGM 脚本的 `track` 参数是 CGame BGM 字段号（0-based）；生成器写入运行期 inject 时对所有 `mode=0` 播放行统一 +1 转成实际曲目号（例：脚本字段23 → 实际 track24，0304/631 即此例）。活动写真事件与序章的 inject 播放行都按这个规则转换；入口表使用 PSP 实测入口曲，不依赖这个脚本字段。
+
+- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`（350 条）、`bgm_runtime_entry.tsv`、`bgm_runtime_pc_remap.tsv`、`bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。
 
 - 注意：本摘要里的 1001 条 PC cue 是静态 SPT 线性抽取的集合；运行期的队列 + 逐行策略还覆盖未抽到的分支 BGM 命令，因此实际被抑制/放行的 PC BGM 点数会多于 1001。
 
@@ -83,6 +90,10 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
 - `ROSE_backscript`、`syuki` 与 PS-only 额外脚本不在事件表本体内，已放入 `event_bgm_out_of_scope.tsv`；`op` 序章见上一节。
 
 
+
+---
+
+## 历史手动附录（含 2026-12-24 设置/旧实验记录；字段索引已按 2026-12-26 修正，旧字段号仅作历史说明）
 
 ## 環境設定 蔷薇开关（2026-12-24）
 
@@ -126,3 +137,40 @@ PC 比 PS 多出来的床戏段也按事件政策处理：事件仍是 common，
   切到别的窗口蔷薇仍显示。2026-12-24 实测：另开一个普通窗口置前，
   游戏 `topmost=False`，两个蔷薇仍可见；在游戏非活动状态下点击「音楽」蔷薇
   也能切换红/白，前台窗口保持不变；关闭测试窗口后游戏恢复前台。
+- 音楽蔷薇（BGM）实测（「雨（光伸在学中）」，章 304 / rec 590，音声保持红蔷薇 newvoice=1）：
+  2026-12-24 修正：入口 BGM 用 PSP 实机（PPSSPP）录音核对为 track 9「それは当たり前の日々」，
+  不是脚本推导的 track 5「鳥」。`bgm_runtime_entry.tsv` 的 0304/590 现在由
+  `_analysis/event_bgm_entry_runtime.tsv` 覆盖为 `desired_track=9`（`confidence=runtime_observed`）；
+  这是 PSP 活动写真画廊带入事件的 BGM，脚本里的 track5 是无关的上一事件残留。
+  红蔷薇（newbgm=1）：`BGMCALL 1 ch=304 ip=74552 act=-1 argc=2 a0=4 queued=1`
+  → `BGMQ 1 stale pass` → `REC2 590` 后 `BGMENTRY 1 ch=304 rec=590 want=9 cur=3 apply`；
+  用 `_analysis/read_bgmfield.py` 读 `CGame+0x6DB4=8`，即 track9「それは当たり前の日々」。
+  继续推进：rec603 `BGMINJ ... cmd=5657 mode=2 track=0` 停止；
+  rec631 `BGMINJ ... cmd=7109 mode=0 track=24` 播放，`CGame+0x6DB4=23`，即 track24「おもいわずらい」；
+  rec942 `BGMINJ ... cmd=27386 mode=2 track=0` 停止，`CGame+0x6DB4=-1`。
+  PSP（PPSSPP）录音：入口 track9；`あずさ「なんだよ、勉強教えてくれるって言ってたのに」` 这一句停止；
+  `光伸はやっぱり、あずさをコケにしていたのだ。` 这一句播放 track24。
+  入口、停止、track24 三个节点修正后的 PC 与 PSP 实测一致（2026-12-25 复测）。
+  白蔷薇（newbgm=0）：`BGMCALL 0 ch=0 ip=0 act=-1 argc=2 a0=4 queued=0`，
+  没有 `BGMQ` / `BGMENTRY` / `BGMINJ`，`CGame+0x6DB4=3`，即 track4「少年」（PC 原版曲）。
+  两种状态都仍有 `AV-PLAY 1591 a1090143`，所以差异只来自音楽蔷薇。
+  修正后日志：`_analysis/rain2_to631.log` / `_analysis/rain2_to942.log`；
+  修正前旧日志 `_analysis/_bgmtest_red_rain.txt`（want=5）仅留作对照。
+  测试发现游戏必须用 `StartJP.exe` 启动；直接运行 `Bara_re.exe` 不会注入 DLL，既没有 BGM 策略也不写日志。
+
+## PC 序章全量红灯实测（2026-12-24）
+
+- 环境：`JPVoice.ini` = `verbose=1` / `bgm=1` / `bgmdebug=1` / `newbgm=1` / `newvoice=1`，用 `StartJP.exe` 启动；
+  标题「最初から始める」→「オープニングを見ますか？」选「はい」进入序章正文。
+- 自动推进覆盖序章正文 rec 0..814；本次日志共有 1231 条 `REC2`（另有标题/日历用的同文 rec815 在序章开始前命中）。
+- `BGMINJ` 恰好 15 条，逐条与 PS2 `op` 对齐表一致：
+  - rec 0 停止；
+  - rec 110 停止 + track 8（cmd 15723 / 15958）；
+  - rec 157 停止；rec 176 track 1；rec 200 停止；rec 201 track 1；
+  - rec 222 track 24；rec 243 停止；rec 541 停止；rec 564 track 26；
+  - rec 614 track 9；rec 698 停止；rec 728 track 17；rec 811 停止。
+- 完整日志：`_analysis/JPVoice_prologue_full_red.log`。
+- 序章最后一条策略 cue 是 rec 811 停止；之后进入 PC 的日历/路线选择界面，
+  该界面自行播放的 UI BGM 不属于序章策略范围。
+- PC 比 PS 多出的床戏文本按同一段处理，不因文本长度改变这段的 BGM 策略。
+

@@ -8,7 +8,7 @@
 
 ## 下载 / 安装
 
-到本仓库 **Releases** 页面下载最新的补丁 zip（v1.3.11 为 `voice_patch_v1.3.11.zip`，
+到本仓库 **Releases** 页面下载最新的补丁 zip（v1.4.0 为 `voice_patch_v1.4.0.zip`，
 含无损 FLAC 语音包和 Ogg 回退包，约 1.9 GB），解压后把里面的文件**覆盖到游戏根目录**
 （`Bara_re.exe` 所在文件夹），以后用 `StartJP.exe` 启动游戏即可。
 安装**不需要删除任何文件**，也不改动游戏本体。
@@ -26,8 +26,19 @@
 | 有语音的行 | 14,434（PS2/PSP 脚本配对 14,319 条）|
 | PC 缺口（可补） | **9,998 行 / 9,359 个唯一语音 / 8.82 小时** |
 | 播放命中率 | 全章离线验证 **召回 97.2% / 精确 99.6%** |
-| 无损语音包（默认自播） | `cdvaw\pzflac.vpk` **9,553 条，48kHz 单声道 FLAC，1.23GB**（无损，DLL 自播） |
-| Ogg 语音包（回退/兼容） | `cdvaw\pz.vpk` 10,083 条，48kHz 单声道 Ogg，705MB（原生通道/回退） |
+| 无损语音包（默认自播） | `cdvaw\pzflac.vpk` **9,574 条，48kHz 单声道 FLAC，1.23GB**（无损，DLL 自播） |
+| Ogg 语音包（回退/兼容） | `cdvaw\pz.vpk` 10,090 条，48kHz 单声道 Ogg，706MB（原生通道/回退） |
+
+## v1.4.0：quiz10 与 BGM 事件级对齐
+
+- **quiz10**：活动写真 482 场按 PSP VMC 重做，10,801 个目标 / 10,524 条 native 优先；
+  group13 重复 `「…………」` 回退修复。482 场全量验证 398/482 `seq_equal`，native AV-PLAY 违规 0。
+- **PC×PS2/PSP BGM**：事件级策略与运行时注入/入口同步，包含序章与雨场景修复；
+  `_analysis\bgm_runtime_*.tsv` 随包提供，缺了会退回 PC 原 BGM。
+- **设置界面**：新增「新 BGM」「新语音」两枚玫瑰开关，红=开/白=关，点击后写回
+  `JPVoice.ini` 的 `newbgm` / `newvoice`，重启后保持。
+- 完整 482 场验证报告：`_analysis/pc_psp_test/报告_quiz10全量验证.md`；
+  完整数据归档：`D:\Cyc Rose\成果归档`。
 
 ## 目录
 

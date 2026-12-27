@@ -10,12 +10,13 @@ PS2/PSP VMC command format (verified in PCSX2 at 0x6340 and 0x89aa):
     op0
     op3(arg1)       # mode: 0=play, 1=fade, 2=stop
     op0
-    op3(arg2)       # track (1..30; stop uses 0)
+    op3(arg2)       # engine BGM field index (0-based; actual track = arg2+1; stop 0)
     op0             # execute
     ...
 
 The high-level CGame command is 0x33330007 (the same ID as the PC BGM command).
-Runtime: [0,0,24] changed CGame BGM field to 24; [0,2,0] changed it to -1.
+Runtime: [0,0,24] sets CGame BGM field to 24 (actual track 25); [0,2,0] sets it to -1.
+The generator adds 1 when converting a play command to the PC/audio 1-based track id.
 
 Usage:
     py vmc_bgm_extract.py [--psp] [--out FILE]

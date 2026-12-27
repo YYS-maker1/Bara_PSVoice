@@ -77,6 +77,23 @@ def nrm(s):
     return "".join(c for c in s if c not in DROP)
 
 
+def ps_bgm_play_track(mode, track):
+    """PS2/PSP BGM command argument 2 is the CGame BGM *field index* (0-based).
+
+    The PC BGM handler and the audio track numbering are 1-based.  For a play
+    command (mode=0) the actual track is therefore arg2+1.  Stops (mode=2) use
+    track 0 and keep it as-is.
+    """
+    try:
+        m = int(mode)
+        t = int(track)
+    except (TypeError, ValueError):
+        return str(track)
+    if m == 0:
+        return str(t + 1)
+    return str(t)
+
+
 def clean(s, limit=320):
     s = (s or "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
     return " ".join(s.split())[:limit]
@@ -699,6 +716,225 @@ def build_entry_rows(ctx, firsts, maps, pc_rows, ps_rows):
     return out
 
 
+ENTRY_RUNTIME_OVERRIDE = os.path.join(AN, "event_bgm_entry_runtime.tsv")
+PSP_ENTRY_OVERRIDE = os.path.join(AN, "psp_bgm_entry_sync.tsv")
+PSP_INJECT_OVERRIDE = os.path.join(AN, "psp_bgm_inject_sync.tsv")
+PSP_PROLOGUE_SYNC = os.path.join(AN, "psp_bgm_prologue_sync.tsv")
+PSP_PROLOGUE_PC_SUPPRESS = os.path.join(AN, "psp_bgm_prologue_pc_suppress.tsv")
+PSP_PC_REMAP = os.path.join(AN, "psp_bgm_pc_remap.tsv")
+PSP_ENTRY_CUE_REMAP = os.path.join(AN, "psp_bgm_entry_cue_remap.tsv")
+
+
+def apply_entry_runtime_overrides(rows):
+    """Overlay PS-side BGM states observed at runtime on event entry rows.
+
+    The PS BGM command scan only sees commands inside the event script.  An
+    activity-photo event inherits the gallery's current BGM until its own first
+    BGM command; a script command that is never reached must not be mistaken for
+    that inherited state.  A few such states have been measured on the real
+    PSP runtime and are recorded in event_bgm_entry_runtime.tsv.  They win over
+    the script-derived value.
+    """
+    if not os.path.exists(ENTRY_RUNTIME_OVERRIDE):
+        return rows
+    ov = {}
+    with open(ENTRY_RUNTIME_OVERRIDE, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            try:
+                ch = str(int(r["chapter"]))
+                rec = int(r["entry_rec"])
+                track = int(r["desired_track"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            ov[(ch, rec)] = (track, (r.get("note") or "").strip())
+    for row in rows:
+        hit = ov.get((str(int(row["chapter"])), int(row["entry_rec"])))
+        if hit is None:
+            continue
+        track, why = hit
+        row["desired_track"] = track
+        row["ps_entry_track"] = track
+        row["confidence"] = "runtime_observed"
+        notes = [n for n in str(row.get("note") or "").split(",") if n]
+        notes.append("psp_runtime_entry")
+        if why:
+            notes.append("psp_runtime_entry_note")
+        row["note"] = ",".join(dict.fromkeys(notes))
+    return rows
+
+
+def apply_psp_entry_overrides(rows):
+    """Overlay entry BGM tracks measured from the real PSP soundtrack.
+
+    The script-derived entry state can disagree with what the PSP actually
+    plays at an activity-photo scene start (shared event rows, branch choices,
+    and gallery BGM carried across scenes).  psp_bgm_entry_sync.tsv is derived
+    from the completed PC/PSP audio comparison and is the authority for the
+    matched scenes.  A row whose scenes have different PSP entries drops the
+    entry sync and leaves the original PC cues in place.
+    """
+    if not os.path.exists(PSP_ENTRY_OVERRIDE):
+        return rows
+    ov = {}
+    with open(PSP_ENTRY_OVERRIDE, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            try:
+                ch = str(int(r["chapter"]))
+                rec = int(r["entry_rec"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            action = (r.get("action") or "").strip()
+            desired = (r.get("desired_track") or "").strip()
+            ov[(ch, rec)] = (action, desired, (r.get("note") or "").strip())
+    for row in rows:
+        hit = ov.get((str(int(row["chapter"])), int(row["entry_rec"])))
+        if hit is None:
+            continue
+        action, desired, why = hit
+        if action:
+            row["action"] = action
+        if desired:
+            row["desired_track"] = desired
+            row["ps_entry_track"] = desired
+        elif action == "SKIP_PC_ENTRY":
+            row["desired_track"] = ""
+            row["ps_entry_track"] = ""
+        row["confidence"] = "psp_audio_measured"
+        notes = [n for n in str(row.get("note") or "").split(",") if n]
+        notes.append("psp_audio_entry")
+        if why:
+            notes.extend([n for n in why.split(";") if n])
+        row["note"] = ",".join(dict.fromkeys(notes))
+    return rows
+
+
+def apply_psp_inject_overrides(rows):
+    """Overlay a PS cue injection when the PSP audio proves its track differs."""
+    if not os.path.exists(PSP_INJECT_OVERRIDE):
+        return rows
+    ov = {}
+    with open(PSP_INJECT_OVERRIDE, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            try:
+                key = (str(int(r["chapter"])), int(r["rec"]),
+                       int(r["ps_cmd_pos"]))
+                track = int(r["track"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            ov[key] = (track, (r.get("mode") or "").strip(),
+                       (r.get("note") or "").strip())
+    for row in rows:
+        try:
+            key = (str(int(row["chapter"])), int(row["rec"]),
+                   int(row["ps_cmd_pos"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        hit = ov.get(key)
+        if hit is None:
+            continue
+        track, mode, why = hit
+        row["track"] = str(track)
+        if mode:
+            row["mode"] = mode
+        notes = [n for n in str(row.get("note") or "").split(";") if n]
+        notes.append("psp_audio_entry")
+        if why:
+            notes.append(why)
+        row["note"] = ";".join(dict.fromkeys(notes))
+    return rows
+
+
+def apply_psp_prologue_sync(rows):
+    """Merge real-PSP prologue cues that the PS2 op script anchoring misses.
+
+    The prologue inject table is aligned from the PS2 op script.  A few cues sit
+    before a PS2 display line that the PC prologue does not contain (the
+    mother's-letter header), so they were dropped.  The real PSP soundtrack
+    proves the opening theme (track 1) plays over the letter and track 9 starts
+    at the first 「うわっ！」.  Those cues are recorded from the PSP audio in
+    psp_bgm_prologue_sync.tsv and merged here.  Existing rows are overwritten
+    only when the same (rec, mode) is explicitly present in the sync table.
+    """
+    if not os.path.exists(PSP_PROLOGUE_SYNC):
+        return rows
+    by_key = {(str(int(r["chapter"])), int(r["rec"]), str(r["mode"])): r
+              for r in rows}
+    for psp in csv.DictReader(
+            open(PSP_PROLOGUE_SYNC, encoding="utf-8-sig", newline=""),
+            delimiter="\t"):
+        try:
+            ch = str(int(psp["chapter"]))
+            rec = int(psp["rec"])
+            mode = str(int(psp["mode"]))
+            track = int(psp["track"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ch != "1000":
+            continue
+        key = (ch, rec, mode)
+        row = by_key.get(key)
+        if row is None:
+            row = collections.OrderedDict([
+                ("chapter", ch), ("rec", rec), ("ps_cmd_pos", "0"),
+                ("mode", mode), ("track", str(track)),
+                ("action", "INJECT_PS"), ("status", "prologue"),
+                ("policy", "common"), ("confidence", "psp_audio_measured"),
+                ("note", "psp_prologue_sync"),
+            ])
+            rows.append(row)
+            by_key[key] = row
+        else:
+            row["track"] = str(track)
+            notes = [n for n in str(row.get("note") or "").split(";") if n]
+            notes.append("psp_prologue_sync")
+            row["note"] = ";".join(dict.fromkeys(notes))
+        why = (psp.get("note") or "").strip()
+        if why:
+            row["note"] = (str(row.get("note") or "") + ";" + why).strip(";")
+    rows.sort(key=lambda r: (int(r["chapter"]), int(r["rec"]),
+                             int(r["ps_cmd_pos"])))
+    return rows
+
+
+def write_pc_remap_table():
+    """Write the PC command remap table consumed by the DLL.
+
+    Two sources are merged:
+      * psp_bgm_pc_remap.tsv          - explicit/shared-branch remaps
+      * psp_bgm_entry_cue_remap.tsv   - PC entry cues that should start the
+        measured PSP entry track (derived from runtime logs + entry table)
+    """
+    rows = []
+    seen = {}
+    for path in (PSP_PC_REMAP, PSP_ENTRY_CUE_REMAP):
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            src = list(csv.DictReader(f, delimiter="\t"))
+        for r in src:
+            try:
+                key = (str(int(r["chapter"])), str(int(r["pc_ip"])))
+                row = collections.OrderedDict([
+                    ("chapter", key[0]),
+                    ("pc_ip", key[1]),
+                    ("to_track", str(int(r["to_track"]))),
+                    ("from_track", (r.get("from_track") or "").strip()),
+                    ("note", (r.get("note") or "").strip()),
+                ])
+            except (KeyError, TypeError, ValueError):
+                continue
+            old = seen.get(key)
+            if old is not None:
+                if old["to_track"] != row["to_track"]:
+                    print("  remap conflict", key, old["to_track"], row["to_track"])
+                continue
+            seen[key] = row
+            rows.append(row)
+    rows.sort(key=lambda r: (int(r["chapter"]), int(r["pc_ip"])))
+    write_tsv(os.path.join(AN, "bgm_runtime_pc_remap.tsv"), rows)
+    return len(rows)
+
+
 # ---------------------------------------------------------------------------
 # Event-local PS cue anchoring.  The older PS anchor used the next *voiced* line
 # (scene_*.tsv only maps voice IDs), so a BGM command before a block of silent
@@ -830,7 +1066,8 @@ def build_event_aligned_injections(ctx, recs):
         merged[key] = collections.OrderedDict([
             ("chapter", chap), ("rec", pcrec),
             ("ps_cmd_pos", min(cmds, key=int) if cmds else ""),
-            ("mode", mode), ("track", track), ("action", "INJECT_PS"),
+            ("mode", mode), ("track", ps_bgm_play_track(mode, track)),
+            ("action", "INJECT_PS"),
             ("status", "common"), ("policy", "common"),
             ("confidence", "event_align"),
             ("note", "events=" + ",".join(sorted({u[0] for u in uses}))),
@@ -920,7 +1157,7 @@ def build_prologue_injections(recs):
             row = collections.OrderedDict([
                 ("chapter", "1000"), ("rec", pcrec),
                 ("ps_cmd_pos", c["cmd_pos"]), ("mode", mode),
-                ("track", track), ("action", "INJECT_PS"),
+                ("track", ps_bgm_play_track(mode, track)), ("action", "INJECT_PS"),
                 ("status", "prologue"), ("policy", "common"),
                 ("confidence", "prologue_align"), ("note", "op"),
             ])
@@ -982,6 +1219,25 @@ def write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
             ("status", r["status"]), ("confidence", r["confidence"]),
             ("note", r["note"]),
         ]))
+    # The early prologue is now driven entirely by the PSP-audio inject rows;
+    # suppress the matching original PC cues so they cannot stale-pass before
+    # the explicit rec4/rec11/rec13 cues (which would restart the same track).
+    if os.path.exists(PSP_PROLOGUE_PC_SUPPRESS):
+        for r in csv.DictReader(
+                open(PSP_PROLOGUE_PC_SUPPRESS, encoding="utf-8-sig", newline=""),
+                delimiter="\t"):
+            try:
+                ch = str(int(r["chapter"]))
+                ip = str(int(r["pc_ip"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            rows.append(collections.OrderedDict([
+                ("chapter", ch), ("pc_ip", ip),
+                ("action", (r.get("action") or "SUPPRESS_PC").strip()),
+                ("policy", "common"), ("status", "prologue"),
+                ("confidence", "psp_audio_measured"),
+                ("note", (r.get("note") or "").strip()),
+            ]))
     rows.sort(key=lambda r: (CH_ORDER.get(r["chapter"], 999), int(r["pc_ip"])))
     write_tsv(os.path.join(AN, "bgm_runtime_override.tsv"), rows)
 
@@ -1067,7 +1323,9 @@ def main():
     ps_rows = build_ps_rows(ctx, maps, names, led_rec, led_txt)
     recs = load_recs()
     event_inj_rows = build_event_aligned_injections(ctx, recs)
+    event_inj_rows = apply_psp_inject_overrides(event_inj_rows)
     prologue_inj_rows = build_prologue_injections(recs)
+    prologue_inj_rows = apply_psp_prologue_sync(prologue_inj_rows)
     prologue_line_rows = build_prologue_line_policy(recs)
     print("event-aligned PS injection rows:", len(event_inj_rows),
           "+ prologue", len(prologue_inj_rows))
@@ -1085,10 +1343,13 @@ def main():
 
     firsts = load_event_first_rec()
     entry_rows = build_entry_rows(ctx, firsts, maps, pc_rows, ps_rows)
+    entry_rows = apply_entry_runtime_overrides(entry_rows)
+    entry_rows = apply_psp_entry_overrides(entry_rows)
     line_rows = build_line_rows(ctx, led_rec)
     write_runtime_tables(maps, pc_rows, ps_rows, entry_rows, line_rows,
                          event_inj_rows, prologue_inj_rows,
                          prologue_line_rows)
+    print("PC command remap rows:", write_pc_remap_table())
 
     # Get summary count placeholders available to write_summary via module
     # globals; simpler: write the files and a compact summary inline here.
@@ -1118,6 +1379,10 @@ def main():
 
 def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                         line_rows, inj_count=None, prologue_line_count=0):
+    entry_remap_n = 0
+    if os.path.exists(PSP_ENTRY_CUE_REMAP):
+        with open(PSP_ENTRY_CUE_REMAP, encoding="utf-8-sig", newline="") as f:
+            entry_remap_n = len(list(csv.DictReader(f, delimiter="\t")))
     pc_all = [r for r in all_rows if r["scope"] == "event" and r["kind"] == "PC"]
     ps_all = [r for r in all_rows if r["scope"] == "event" and r["kind"] == "PS"]
     def cnt(rows, status):
@@ -1212,6 +1477,17 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
         lines.append("- 入口表的 `desired_track` = 该事件入口前、所选版本原始 BGM 状态；"
                      "common 取 PS，PC-only 取 PC。PC-only 事件若入口行本身有 PC BGM cue，"
                      "标 `SKIP_PC_ENTRY`，让原 PC 命令自己设置，避免覆盖。")
+        psp_n = sum(1 for r in entry_rows
+                    if r.get("confidence") == "psp_audio_measured")
+        psp_skip = sum(1 for r in entry_rows
+                       if r.get("confidence") == "psp_audio_measured" and
+                       r.get("action") == "SKIP_PC_ENTRY")
+        if psp_n:
+            lines.append("- 其中 %d 条入口的 desired/动作已由 PSP 实机录音覆盖"
+                         "（`psp_bgm_entry_sync.tsv`，数据来自 `bgm_detail_all_groups.tsv`）："
+                         "%d 条 SKIP_PC_ENTRY 处理同一入口行对应多个 PSP 入口曲的分支冲突，"
+                         "交回 PC 原 cue。PSP 入口无法确认的场次（6:11）保留原状。"
+                         % (psp_n, psp_skip))
         lines.append("- 入口查询键 = `(章, 事件第一句的旧条号)`，与 cue 表使用同一套旧条号；"
                      "运行时只需 `(章, rec)`，不需要 event ID。")
     else:
@@ -1232,22 +1508,48 @@ def write_summary_fixed(path, event_rows, all_rows, conflicts, ctx, entry_rows,
                  "事件第一句之前的 PS cue 属于上一段场景，不再注入（否则会覆盖"
                  "ENTRY_SYNC）；序章不适用这条规则。"
                  "已实测 `雨（光伸在学中）`：旧表把 track 23 / track 8 / stop 都挂在"
-                 "rec 611，雨前就变成 23→8→停止；新表保留入口 ENTRY_SYNC 的 track 5"
-                 "（鳥），rec 603 停止、rec 631 注入 track 23（自鳴琴）、rec 942 停止。"
-                 "PC 实测 rec 631 时 CGame BGM 字段为 23，rec 611 不再有旧的三连 cue。"
+                 "rec 611，雨前就变成 23→8→停止；新表经 PSP 实机（PPSSPP）核对，"
+                 "入口继承活动写真画廊的 track 9（それは当たり前の日々），而不是脚本"
+                 "推导出的 track 5（鳥）；入口曲由 `event_bgm_entry_runtime.tsv` 覆盖为 9。"
+                 "PSP 实测 rec 631 处是 track 24（おもいわずらい），不是 PS2 脚本的 track 23"
+                 "（自鳴琴）；`psp_bgm_inject_sync.tsv` 已将 0304/631 注入改为 24。"
+                 "rec 603 停止、rec 631 注入 track 24、rec 942 停止。"
+                 "PC 实测 rec 631 时 CGame BGM 字段应为 23（track 24），rec 611 不再有旧的三连 cue。"
                  + "\n")
     lines.append("- 序章（`op` / 运行时章 1000）也按 PS BGM 时间线处理："
                  "逐行策略覆盖 rec 0..814（尾部“オープニングを見ますか？”等菜单/UI"
-                 "条目不覆盖），注入 %d 条 PS cue。PC 实测 rec 0 停止、rec 110 "
-                 "丢弃 PC 队列并停止→track 8，CGame BGM 字段为 7（track 8）。"
-                 "逐行序章策略 %d 行。" % (15, prologue_line_count) + "\n")
+                 "条目不覆盖），注入 %d 条 PS cue（PS2 对齐 15 条 + PSP 实机补充 3 条早期 cue）。"
+                 "PC 实测 rec 0 停止、rec 110 丢弃 PC 队列并停止→track 9，CGame BGM 字段为 8（track 9）。"
+                 "逐行序章策略 %d 行。" % (18, prologue_line_count) + "\n")
+    lines.append("- 序章早期 PSP 实机对齐（2026-12-26）：`psp_bgm_prologue_sync.tsv` 补充 "
+                 "rec 4 play track 1（母の手紙）、rec 11 stop（走廊）、rec 13 play track 9。"
+                 "此前 PS2 op 对齐把 play@777 挂到 PC 不存在的“要へ”行而丢弃，导致第一句"
+                 "「うわっ！」（display line 16 / PC rec 13）起 silent；PSP 实际在此处播放"
+                 "「それは当たり前の日々」（track 9）。同时 `psp_bgm_prologue_pc_suppress.tsv` "
+                 "把对应 PC 原始 cue（ip 2136/6612/7732/8204）标为 SUPPRESS_PC，避免 1.5s "
+                 "stale 先放原曲或重复重启；启动日志由 ov=1001 增至 ov=1005，inject 由 347 "
+                 "增至 350。\n")
     lines.append("- `event_bgm_entry.tsv` 的 ENTRY_SYNC 在事件第一句先同步 PS/PC 目标状态；"
                  "同一点的 PS cue 随后注入。已实测事件入口 `rec=84` 将 BGM 从 track 9 "
                  "切到 PS 的 track 25，并实测 0304 的 `お願い`/0105 主线的 PS cue 注入"
                  "与 PC BGM 丢弃。\n")
+    lines.append("- PSP 入口对齐（2026-12-25）：255 条活动写真入口由实机录音覆盖。"
+                 "0102/2017 的共享入口分别需要 track 10（6:32）与 27（6:37），"
+                 "ENTRY_SYNC 交回 PC 原 cue，并对 `ip=279504` 加 PC remap 10→27"
+                 "（6:36/6:37 都因此得到 track 27）；0307/0、0307/362 同样交回 PC 原 cue。"
+                 "0507/1177 的事件入口 PS cue 由 `psp_bgm_inject_sync.tsv` 改为 track 6；"
+                 "0304/631 的雨场景中间注入由 track 23 改为 PSP 实测的 track 24（おもいわずらい）。"
+                 "另有 %d 条 PC 开场入口 cue 由 `psp_bgm_entry_cue_remap.tsv` remap 到 PSP 入口曲，"
+                 "避免第一句台词到来前先播放 PC 原曲（与 PC-only 共用的一条 cue 未改，见报告）。"
+                 "运行期新增 `bgm_runtime_pc_remap.tsv`（DLL `bgm_pcremap` 可改路径）。\n"
+                 % entry_remap_n)
+    lines.append("- PS2/PSP BGM 脚本的 `track` 参数是 CGame BGM 字段号（0-based）；生成器写入运行期 inject 时"
+                 "对所有 `mode=0` 播放行统一 +1 转成实际曲目号（例：脚本字段23 → 实际 track24，"
+                 "0304/631 即此例）。活动写真事件与序章的 inject 播放行都按这个规则转换；"
+                 "入口表使用 PSP 实测入口曲，不依赖这个脚本字段。\n")
     lines.append("- 运行期表：`bgm_runtime_override.tsv`、`bgm_runtime_inject.tsv`（%s 条）、"
-                 "`bgm_runtime_entry.tsv`、`bgm_runtime_linepolicy.tsv`、"
-                 "`bgm_runtime_chapters.tsv`。" %
+                 "`bgm_runtime_entry.tsv`、`bgm_runtime_pc_remap.tsv`、"
+                 "`bgm_runtime_linepolicy.tsv`、`bgm_runtime_chapters.tsv`。" %
                  ("%d" % inj_count if inj_count is not None else "?") + "\n")
     lines.append("- 注意：本摘要里的 1001 条 PC cue 是静态 SPT 线性抽取的集合；"
                  "运行期的队列 + 逐行策略还覆盖未抽到的分支 BGM 命令，因此实际"

@@ -78,6 +78,29 @@ def main():
             if os.path.isfile(p) and f.lower().endswith((".py", ".js")):
                 add(z, p, "_analysis/re/" + f)
                 n += 1
+        # v1.4.0: BGM runtime policy tables (needed by the DLL at run time)
+        for f in sorted(os.listdir(a)):
+            if f.startswith("bgm_runtime_") and f.endswith(".tsv"):
+                add(z, os.path.join(a, f), "_analysis/" + f)
+                n += 1
+        # v1.4.0: quiz10 questionnaire/prefill and answer export
+        for sub, arc in ((os.path.join(a, "quiz10"), "_analysis/quiz10"),
+                         (os.path.join(ROOT, "_answer", "quiz10"), "_answer/quiz10")):
+            if not os.path.isdir(sub):
+                continue
+            for f in sorted(os.listdir(sub)):
+                p = os.path.join(sub, f)
+                if os.path.isfile(p):
+                    add(z, p, arc + "/" + f)
+                    n += 1
+        # v1.4.0: final quiz10 verification reports and expected table
+        for f in ("报告_quiz10全量验证.md", "报告_quiz10语音与原生策略.md",
+                  "报告_quiz10语音包实装.md", "verify_quiz10.txt",
+                  "quiz10_expected_voice.tsv"):
+            p = os.path.join(a, "pc_psp_test", f)
+            if os.path.isfile(p):
+                add(z, p, "_analysis/pc_psp_test/" + f)
+                n += 1
     print("源码包 %s：%d 个文件，%.2f MB" % (dst, n, os.path.getsize(dst) / 1e6))
 
 

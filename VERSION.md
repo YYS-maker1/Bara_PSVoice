@@ -1,9 +1,9 @@
 # 薔薇ノ木ニ薔薇ノ花咲ク 復刻版 — PS2/PSP 语音移植补丁
 
-**版本号：`v1.3.11`** ｜ 发布：**2026-12-21** ｜ 分支：`master`
+**版本号：`v1.4.0`** ｜ 发布：**2026-12-27** ｜ 分支：`master`
 
 一句话：把 PS2/PSP 原版的角色语音，按「PC 这句台词 ↔ 原版那句录音」的对应关系重新挂回去，
-并用一个注入式 DLL 在 PC 复刻版运行时按字幕自动播放。
+并用一个注入式 DLL 在 PC 复刻版运行时按字幕自动播放；本版同时加入 PC×PS2/PSP BGM 事件级对齐。
 
 ---
 
@@ -11,74 +11,98 @@
 
 | 组件 | 文件 | 大小 | SHA256 |
 |---|---|---|---|
-| 注入模块 | `JPVoice.dll` | 757.5 KB | `7758550A…DC3DE03` |
-| 文本→语音表 | `JPVoice.map` | 3.0 MB（**38,632 行 / 30,348 个 key**） | `73C3E54C…ED20D5E` |
+| 注入模块 | `JPVoice.dll` | 786.0 KB | `723A6AF9…30B0E30` |
+| 文本→语音表 | `JPVoice.map` | 4.3 MB（**54,846 行 / 30,477 个 key**） | `8AE229BE…A4553D6` |
 | 语音 ID→包内条目 | `JPVoice.idx` | 226.1 KB（15,193 条） | `5690FFF4…7936D3D` |
 | 脚本记录表 | `JPVoice.recs` | 4.3 MB（**61,909 行**，含序章） | `C2AE8417…ECBA5AB` |
-| 记录号→语音 | `JPVoice.recvoice` | 257.9 KB（**19,045 条**） | `22726C50…0C06125` |
-| 运行时配置 | `JPVoice.ini` | 4618 B | `9B9A37A9…DC084B6` |
+| 记录号→语音 | `JPVoice.recvoice` | 291.5 KB（**22,389 条**） | `CFCB5A4F…D2E3149` |
+| 运行时配置 | `JPVoice.ini` | 4,834 B | `7CD60340…3F1101D` |
 | 角色音色表 | `JPVoice.chara` | 212.6 KB（11,715 条） | `A6131CF9…23C58D5` |
-| 启动器 | `StartJP.exe` | 122880 B | `46C9631A…A00BC07` |
-| 非转区启动器 | `StartJPNoLocale.exe` | 122880 B | `F8CA1996…458EE11` |
-| 转区/文本注入 | `JPShim.dll` | 98304 B | `E6C84310…78C5D95` |
-| 原生语音包（Ogg 回退/兼容） | `cdvaw\pz.vpk` + `pz.vtb` | 673.0 MB（10,083 条） | `86F34CC8…51446F6` |
-| 无损语音包（FLAC，默认优先） | `cdvaw\pzflac.vpk` + `pzflac.vtb` | 1.1 GB（9,553 条） | `29239F07…125D18F` |
+| 启动器 | `StartJP.exe` | 122,880 B | `46C9631A…A00BC07` |
+| 非转区启动器 | `StartJPNoLocale.exe` | 122,880 B | `F8CA1996…458EE11` |
+| 转区/文本注入 | `JPShim.dll` | 98,304 B | `E6C84310…78C5D95` |
+| Ogg 语音包 | `cdvaw\pz.vpk` | 673.2 MB（**10,090 条**）+ pz.vtb | `1729A57C…CBDEF07` |
+| 无损语音包 | `cdvaw\pzflac.vpk` | 1.1 GB（**9,574 条**）+ pzflac.vtb | `AB8DF787…8E84AF9` |
+| BGM 运行时表 | `_analysis\bgm_runtime_*.tsv` | 1.3 MB（6 个，43,464 行） | 见 `JPVoice.sha256` |
 
-完整哈希见 `JPVoice.sha256`。
+完整哈希见 `JPVoice.sha256`。**`_analysis\bgm_runtime_*.tsv` 是运行时文件，必须随 DLL 一起
+放到游戏根目录的 `_analysis\` 下**；缺少时 BGM 事件策略不会生效，会退回 PC 原 BGM。
+完整安装文件见 `voice_patch_v1.4.0.zip`（内含 `_analysis` 目录）。
 
-## 2. 这一版新做了什么（相对 v1.3.10）
+## 2. 这一版新做了什么（相对 v1.3.11）
 
-### 2.1 0306「無視（憲実監禁中）」补齐 5 句语音
+### 2.1 quiz10：按 PSP VMC 重建活动写真语音映射
 
-- 本次只更新 0306 章的一个场景：**「無視（憲実監禁中）」**（CP：あずさ＆光伸 / 金×火）。
-- 该场景新增 **5 句**语音；对应 PC 行 1962 / 1963 / 1967 / 1968 / 1969，PS 编号 114–118。
-- 5 条映射均为唯一匹配，无 rec 冲突、无 X 共享、无 native 屏蔽。
-- 除 `JPVoice.recvoice` 外，`JPVoice.dll`、`JPVoice.ini`、`JPVoice.map`、`JPVoice.idx`、
-  `JPVoice.recs`、启动器、Ogg/FLAC 语音包均与 v1.3.10 相同。
+- PS 侧改为**PSP VMC**（实际台词和 voice id），不再沿用 quiz9 的 PS2 voice id；PC 侧仍使用
+  quiz9 问卷的完整 PC 行（64,685 行）。
+- **PC 原生语音优先**：全量验证中 10,524 条 native 行没有产生任何 AV-PLAY；6,908 个 native
+  `(章, rec)` 键在 `JPVoice.recvoice` 中写 `-`。
+- quiz10 活动写真预填 **10,801** 条目标（含 op 共 10,856）；5 条旧答案经同 voice id 回退补回；
+  0102 的手写表改为只保留 spoken 行，旁白不再误配。
+- 修复 group13 重复 `「…………」` 回退到 `nz150001`：`13:8` 目标 33/33、`seq_equal`，
+  AV-PLAY 33 条、`nz150001` 计数 0；`13:7` 目标 6/6、`seq_equal`。
+- 482 场全量验证：398/482 场 `seq_equal`；目标命中 10,636/10,801；native AV-PLAY 违规 0；
+  语音序列 missing 62 / extra 37 / replace 21。PSP 对应 331 场中 267/331 `seq_equal`，
+  PC-only 151 场中 131/151。
+- 根据最终映射补齐语音包：Ogg 10,083 → **10,090** 条，FLAC 9,553 → **9,574** 条；
+  需要 9,572 个 AFS 条目，两包均 100% 覆盖。全部 21 条新条目均已离线解码验证。
+- quiz10 的 HTML、预填、答案、验证报告和原始测试数据已归档（见 `成果归档`）。
 
-### 2.2 其它
+### 2.2 PC×PS2/PSP BGM 事件级对齐
 
-- `JPVoice.recvoice` 重新生成：19,045 条；与 v1.3.10 相比仅上述 5 条变化；
-- `JPVoice.sha256` 更新；
-- 无损 FLAC 默认播放与 Ogg 回退保持 v1.3.10 的行为。
+- 新增 PC/PS2/PSP BGM 事件对齐：按事件台词对齐 PS BGM cue，按事件入口做 ENTRY_SYNC，
+  在运行时覆盖/抑制 PC BGM 并用 PS BGM 注入；包含序章、雨场景、事件入口曲目等修复。
+- 运行时使用 6 个 `_analysis\bgm_runtime_*.tsv` 表（共 43,464 行），由 `bgm=1` 打开；
+  `bgmdebug=1` 只控制 BGM 调试日志（仍需要 `verbose=1`）。
+- 「環境設定」界面新增两枚玫瑰开关：**新 BGM** 与 **新语音**；红=开、白=关，点击立即写入
+  `JPVoice.ini` 的 `newbgm=` / `newvoice=`，重启后保持。关闭新 BGM 会回到 PC 原 BGM；
+  关闭新语音会停止补丁语音和履历里的新增 ♪。
+- `newbgm` / `newvoice` 在发布档默认均为 1；`bgmconflict` 默认 0（mixed 点保守按 PC）。
+
+### 2.3 其它
+
+- 补上 v1.3.11 之后 0306 的 4 条 quiz9 语音答案；该提交随本版首次进入正式包。
+- `JPVoice.dll` 更新（quiz10 matcher 修复 + BGM/设置界面）；`JPVoice.map`、`JPVoice.recvoice`、
+  `JPVoice.ini`、`cdvaw\pz.vpk` / `pzflac.vpk` 同步更新。
+- `JPVoice.idx`、`JPVoice.recs`、`JPVoice.chara`、启动器仍为 v1.3.11 配套版本。
 
 ## 3. 覆盖面
 
-- 16 个章节 + **序章**：`op`、`0102 0103 0104 0105 0106 0107 0304 0305 0306 0307 0405 0406 0407 0506 0507 0607`
-- 伪章（非剧情脚本，只参与记录号对齐）：`1001`
-- `JPVoice.map`：38,632 行 / 30,348 个 key
-- `JPVoice.recs`：61,909 行（条号 = 问卷行号 − 1）
-- `JPVoice.recvoice`：19,045 条记录能按记录号直出语音
-- 打包语音：Ogg **10,083 条**；FLAC **9,553 条**（当前实际用到的条目）
+- 16 个正章 + **序章**：`op`、`0102 0103 0104 0105 0106 0107 0304 0305 0306 0307 0405 0406 0407 0506 0507 0607`
+- `JPVoice.map`：54,846 行 / 30,477 个 key
+- `JPVoice.recs`：61,909 行
+- `JPVoice.recvoice`：22,389 条
+- `JPVoice.idx`：15,193 条；`JPVoice.chara`：11,715 条
+- 活动写真：482 场 / 64,685 个 PC 行；quiz10 目标 10,801（含 op 10,856），native 10,524
+- Ogg 语音包：10,090 条；FLAC 语音包：9,574 条
+- BGM 运行时策略表：6 个文件 / 43,464 行；BGM 调研与事件表也在归档中
 
 ## 4. 运行要求
 
 - Windows（32 位游戏），需 D3D/DSound 环境；`JPVoice.dll` 为 **x86** 编译。
 - 用 `StartJP.exe` 启动（负责转区与非官方 DLL 注入）。
 - `JPVoice.ini` 里 **`hooks=1`** 必须保留；默认 **`native=0` + `oggplay=1` + `flacplay=1`**：
-  补丁语音由 DLL 自己用 waveOut 播放，优先解 `cdvaw\pzflac.vpk` 的 FLAC；
-  FLAC 缺失/失败则解 `cdvaw\pz.vpk` 的 48 kHz Ogg；都不走后，最后才尝试 IMA 包（本版不带）。
-- `pak=` 留空（本版仍不附带 IMA 自播包）；`recplay=1` 控制记录号通道（默认开）；
-  履历（追憶）界面里的 ♪ 由 **`blid=1` + `pvself=1`** 控制（引擎画 ♪、接点击，实际播放由自播接管）；
-  `blplay=0` 是更早"我们自己画 ♪"的老办法，不用。
-- `native=1` 旧引擎原生通道保留，但需要原 Ogg 包 `cdvaw\pz.vpk` / `pz.vtb`。
+  补丁语音由 DLL 自己用 waveOut 播放，优先解 `cdvaw\pzflac.vpk` 的 FLAC；缺失或失败回退
+  `cdvaw\pz.vpk` 的 48 kHz Ogg。
+- BGM：`bgm=1` + `newbgm=1`（发布默认）；需要 `_analysis\bgm_runtime_*.tsv`。
+  新增语音：`newvoice=1`（发布默认）。两个开关可在游戏「環境設定」界面点击切换。
+- `JPVoice.recs` / `JPVoice.recvoice` / `JPVoice.map` / `JPVoice.idx` / `cdvaw\pz.vpk` /
+  `cdvaw\pzflac.vpk` 必须同版本配套；从 v1.3.x 升级建议整套覆盖（本版 `_analysis` 也要复制）。
 
 ## 5. 已知限制
 
-- 复刻版**新增的约 8,000 句台词**原版没有录音，这些行不会有补丁语音；
-- 序章有 5 句纯标点短句（「？」「！！」这类）识别不到，没有补丁语音；
-- 原生语音行 / 原生无语音行的等待仍由引擎原逻辑（按「字幕表示速度」5 档表）决定，**不跟随**「自動送り速度」；
-  `speedwait1..5` 只影响补丁语音行；
-- 默认 `native=0` 自播：音量滑条 / 静音 / 登場人物別音声由 `ApplySelfGain` 复刻；
-  `native=1` 旧引擎原生通道保留但可能有引擎解码截尾/尾音问题，仅兼容用；
-- 序章的语音不跟随「登場人物個別音声」个别音量（角色表里还没有序章的 ID），只跟总音量/语音滑条；
-- 路人角色（親衛隊・子供・通行人）没有滑条，只跟总音量；
-- 少量 `rec` 冲突 / `X` 共享行按约定留空；`JPVoice.map` 文本回退表仍是旧表，默认 `recplay=1` 优先走记录号通道；
-- 200ms 兜底只服务记录号通道；`recplay=0` 的纯文本匹配仍按 `TextOutA` 显示事件触发；
-- 0105 的 `要「何故……」` 在 4846 / 4908 用 PS 485，在 4790 用 PS 557；三者 `vid` 同为 `kn060544`，只是同句不同 PS 编号；
-- FLAC 包当前为 **9,553 条 / 1.1 GB**，Ogg 包为 **10,083 条 / 673.0 MB**；
-  同时带两份包体约 1.9 GB。无损包体积超过 Gitee 1 GB 附件额度，发布时需要按平台拆分/取舍；
-- FLAC 只能保住从 PS2 AFS 的 4-bit ADPCM 解出来的 48 kHz PCM，不能还原 ADPCM 之前的信息。
+- quiz10 全量 482 场不是零差异：84 场非 `seq_equal`，主要是逐 rec 错位、13 条 `no_rec`、
+  52 条 recvoice 冲突（32 rec_conflict / 12 native_key / 8 x_shared）、9 个 mixed rec，
+  以及少量分支 voice/覆盖缺失；group16 `16:12` 的 27180018 等问题仍在。
+  详见 `_analysis/pc_psp_test/报告_quiz10全量验证.md`。
+- BGM 事件策略初版的 mixed（PC 5 / PS 2）与 unresolved（PC 12 / PS 11）点采用保守处理，
+  部分共享 rec 的分支仍需运行时状态推导；详见 `_analysis/BGM事件级策略摘要.md`。
+- 复刻版新增的约 8,000 句台词原版没有录音，这些行不会有补丁语音。
+- 原生语音行 / 原生无语音行的等待保持引擎原逻辑（按「字幕表示速度」5 档表）；
+  `speedwait1..5` 只影响补丁语音行。
+- 默认 `native=0` 自播；`native=1` 旧引擎原生通道保留但需原 Ogg 包，仅兼容用。
+- 序章语音不跟随「登場人物個別音声」个别音量，只跟总音量/语音滑条。
+- 少量 `rec` 冲突 / `X` 共享行按约定留空。
 
 ## 6. 版本沿革
 
@@ -109,13 +133,17 @@
 | **v1.3.9** | **2026-12-19** | **自动翻页等待可配置且只对补丁语音行跟随「自動送り速度」五档（`JPVoice.ini` `speedwait1..5`，当前默认 500/400/350/300/200 ms；原生行保持原样）；修 pz Ogg 自播用 24k 计算 48k 语音时长导致语音放完后再空等约一倍时长；修上一句原生语音切到补丁语音时不停（`stopnative=1`，DS 缓冲跟踪并 Stop）；DLL 更新，其余同 v1.3.8** |
 | **v1.3.10** | **2026-12-19** | **新增无损 FLAC 语音包（`cdvaw\pzflac.vpk`，48k 源 PCM 重打，`flacplay=1` 默认优先，dr_flac 解码走同一 waveOut；FLAC 缺失自动回退 Ogg）；修 3 屏长句折行时同文重复记录被误认导致重复念开头/两个 ♪（0107 1766/1810）；DLL、INI 更新，其余同 v1.3.9** |
 | **v1.3.11** | **2026-12-21** | **0306 章「無視（憲実監禁中）」（あずさ＆光伸 / 金×火）补齐 5 句语音；`JPVoice.recvoice` 5 条唯一映射；DLL/INI/语音包同 v1.3.10** |
+| **v1.4.0** | **2026-12-27** | **quiz10 按 PSP VMC 重做（10,801 目标 / 10,524 native 优先；全量 482 场验证，group13 回退修复）；PC×PS2/PSP BGM 事件级对齐（含序章/雨场景、运行时策略、设置界面玫瑰开关）；补齐 21 条语音包条目；`JPVoice.dll`/map/recvoice/INI/包更新** |
 
 ## 7. 兼容性说明
 
-- `JPVoice.map`、`JPVoice.idx`、`JPVoice.recs`、`JPVoice.recvoice`、`cdvaw\pz.vpk` / `cdvaw\pzflac.vpk`
-  **必须同版本配套**：map / recvoice 里的语音 ID 靠 idx 查条目，换包不换表会表现为随机播错或静音。
-- 不想用无损包：把 `JPVoice.ini` 的 `flacplay` 改成 `0`（或删掉 `cdvaw\pzflac.*`），就回到原 Ogg 路径。
-- 只想用老办法（纯文本匹配）：把 `JPVoice.ini` 里 `recplay` 改成 `0`。
+- `JPVoice.map`、`JPVoice.idx`、`JPVoice.recs`、`JPVoice.recvoice`、`cdvaw\pz.vpk` /
+  `cdvaw\pzflac.vpk`、`_analysis\bgm_runtime_*.tsv` **必须同版本配套**：语音 ID 靠 idx 查条目，
+  换包不换表会表现为随机播错或静音；缺 BGM 表时 BGM 事件策略退回 PC 原 BGM。
+- 从 v1.3.x 升级建议整套覆盖（包括 `_analysis` 目录）；只覆盖 `recvoice` 不够。
+- 不想用无损包：把 `JPVoice.ini` 的 `flacplay` 改成 `0`（或删掉 `cdvaw\pzflac.*`）。
+- 不想用 BGM 事件策略：把 `bgm` 或 `newbgm` 改成 `0`（或点设置界面的玫瑰开关）。
+- 不想用新增语音：把 `newvoice` 改成 `0`。
 
 ---
 

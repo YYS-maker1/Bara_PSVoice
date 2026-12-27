@@ -1,0 +1,346 @@
+chapter	rec	action	desired_track	has_pc_cue_at_entry	has_ps_cue_at_entry	event_tags	policy	confidence	note
+0102	0	SYNC_PS	26	0	0	g06_s001	common	psp_audio_measured	psp_audio_entry
+0102	84	SYNC_PS	9	0	0	g06_s002	common	psp_audio_measured	psp_audio_entry
+0102	161	CONFLICT		0	1	g06_s003,g06_s021	mixed	first_rec	ps_cue_at_entry
+0102	206	SYNC_PS	9	0	0	g06_s004	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0102	238	SYNC_PS	10	0	1	g06_s005	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0102	277	SYNC_PS	18	0	0	g06_s006	common	psp_audio_measured	psp_audio_entry
+0102	311	SYNC_PS	9	0	0	g06_s007	common	psp_audio_measured	psp_audio_entry
+0102	328	SYNC_PS	9	0	0	g06_s008	common	psp_audio_measured	psp_audio_entry
+0102	346	SYNC_PS	9	0	0	g06_s009	common	psp_audio_measured	psp_audio_entry
+0102	539	SYNC_PS	10	0	0	g06_s010	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0102	623	SYNC_PS	25	0	0	g06_s011	common	first_rec	
+0102	635	SYNC_PS	24	0	0	g06_s012	common	psp_audio_measured	psp_audio_entry
+0102	672	SYNC_PS	9	0	0	g06_s013,g06_s014,g06_s015	common	psp_audio_measured	psp_audio_entry
+0102	698	SYNC_PS	11	0	0	g06_s016	common	psp_audio_measured	psp_audio_entry
+0102	718	SYNC_PS	9	0	0	g06_s017	common	psp_audio_measured	psp_audio_entry
+0102	738	SYNC_PS	22	0	0	g06_s018	common	psp_audio_measured	psp_audio_entry
+0102	772	SYNC_PC	9	0	0	g06_s019	pc_only	first_rec	first_rec_not_in_unit_map
+0102	898	SYNC_PC	10	0	0	g06_s022	pc_only	first_rec	
+0102	921	SYNC_PC	18	0	0	g06_s023	pc_only	first_rec	
+0102	964	SYNC_PC	0	0	0	g06_s024	pc_only	first_rec	
+0102	1007	SYNC_PC	9	0	0	g06_s025,g06_s026	pc_only	first_rec	
+0102	1389	SYNC_PC	19	0	0	g06_s027	pc_only	first_rec	
+0102	1566	SYNC_PC	9	0	0	g06_s028	pc_only	first_rec	
+0102	1718	SYNC_PC	0	0	0	g06_s029	pc_only	first_rec	
+0102	1791	SYNC_PC	10	0	0	g06_s030,g06_s031	pc_only	first_rec	
+0102	2017	SKIP_PC_ENTRY		0	0	g06_s032,g06_s037	common	psp_audio_measured	psp_audio_entry,psp_entry_conflict,use_pc_original_cues
+0102	2113	SYNC_PS	9	0	0	g06_s033	common	psp_audio_measured	psp_audio_entry
+0102	2148	SYNC_PS	23	0	0	g06_s034	common	psp_audio_measured	psp_audio_entry
+0102	2195	SYNC_PS	9	0	0	g06_s035	common	psp_audio_measured	psp_audio_entry
+0102	2225	SYNC_PS	27	0	0	g06_s036	common	psp_audio_measured	psp_audio_entry
+0102	2283	SYNC_PC	9	0	0	g06_s020	pc_only	first_rec	first_rec_not_in_unit_map
+0102	2380	SYNC_PS	9	0	0	g01_s045,g02_s031,g03_s042,g04_s044,g05_s041,g06_s038,g06_s039	common	psp_audio_measured	psp_audio_entry
+0102	2725	SYNC_PS	11	0	0	g01_s046	common	psp_audio_measured	psp_audio_entry
+0102	2755	SYNC_PS	11	0	0	g02_s032	common	psp_audio_measured	psp_audio_entry
+0102	2819	SYNC_PS	11	0	0	g03_s043	common	psp_audio_measured	psp_audio_entry
+0102	2865	SYNC_PS	11	0	0	g04_s045	common	psp_audio_measured	psp_audio_entry
+0102	2885	SYNC_PS	11	0	0	g05_s042	common	psp_audio_measured	psp_audio_entry
+0102	2934	SYNC_PS	1	0	0	g06_s040	common	psp_audio_measured	psp_audio_entry
+0102	4034	SYNC_PS	2	0	0	g06_s041	common	psp_audio_measured	psp_audio_entry
+0102	4080	SYNC_PS	25	0	0	g02_s033,g02_s034	common	psp_audio_measured	psp_audio_entry
+0103	0	SYNC_PS	9	0	0	g01_s001	common	psp_audio_measured	psp_audio_entry
+0103	25	SYNC_PC	10	0	0	g01_s029	pc_only	first_rec	first_rec_not_in_unit_map
+0103	66	SYNC_PS	4	0	1	g01_s002	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0103	86	SYNC_PS	9	0	0	g01_s003,g01_s004	common	psp_audio_measured	psp_audio_entry
+0103	187	SYNC_PS	9	0	0	g01_s005	common	psp_audio_measured	psp_audio_entry
+0103	293	SYNC_PS	11	0	0	g01_s006	common	psp_audio_measured	psp_audio_entry
+0103	359	SYNC_PS	10	0	0	g01_s007,g01_s008,g01_s009	common	psp_audio_measured	psp_audio_entry
+0103	420	SYNC_PS	10	0	0	g01_s012	common	psp_audio_measured	psp_audio_entry
+0103	429	SYNC_PS	10	0	0	g01_s010	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0103	435	SYNC_PS	10	0	0	g01_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0103	646	SYNC_PC	10	0	0	g01_s013,g01_s014	pc_only	first_rec	first_rec_not_in_unit_map
+0103	679	SYNC_PC	10	0	0	g01_s015,g01_s016	pc_only	first_rec	
+0103	1105	SYNC_PC	10	0	0	g01_s017	pc_only	first_rec	
+0103	1137	SYNC_PC	10	0	0	g01_s018,g01_s019	pc_only	first_rec	
+0103	1294	SYNC_PC	6	0	0	g01_s020	pc_only	first_rec	
+0103	1381	SYNC_PC	9	0	0	g01_s021	pc_only	first_rec	
+0103	1481	SYNC_PC	3	0	0	g01_s022	pc_only	first_rec	
+0103	1562	SYNC_PC	4	0	0	g01_s023,g01_s024	pc_only	first_rec	
+0103	1691	SYNC_PC	3	0	0	g01_s025,g01_s026	pc_only	first_rec	
+0103	1802	SYNC_PC	9	0	0	g01_s027	pc_only	first_rec	
+0103	1920	SYNC_PS	25	0	0	g01_s031	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0103	1957	SYNC_PS	25	0	0	g01_s032	common	psp_audio_measured	psp_audio_entry
+0103	1979	SYNC_PC	9	0	0	g01_s030	pc_only	first_rec	first_rec_not_in_unit_map
+0103	1981	SYNC_PS	9	0	1	g01_s033	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0103	2043	SYNC_PS	9	0	0	g01_s034	common	psp_audio_measured	psp_audio_entry
+0103	2087	SYNC_PS	21	0	0	g01_s035	common	psp_audio_measured	psp_audio_entry
+0103	2234	SYNC_PS	4	0	1	g01_s036	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0103	2460	SYNC_PS	9	0	0	g01_s037	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0103	2493	SYNC_PS	4	0	0	g01_s038	common	psp_audio_measured	psp_audio_entry
+0103	2528	SYNC_PS	2	0	1	g01_s039	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0103	2671	SYNC_PS	9	0	0	g01_s040,g01_s041,g01_s042	common	psp_audio_measured	psp_audio_entry
+0103	2803	SYNC_PS	9	0	0	g01_s043,g01_s044	common	psp_audio_measured	psp_audio_entry
+0103	3271	SYNC_PS	9	0	0	g01_s047	common	psp_audio_measured	psp_audio_entry
+0103	3329	SYNC_PS	9	0	0	g01_s048	common	psp_audio_measured	psp_audio_entry
+0103	3345	SYNC_PS	4	0	0	g01_s049,g01_s050	common	psp_audio_measured	psp_audio_entry
+0103	3394	SYNC_PC	4	0	0	g01_s028	pc_only	first_rec	
+0104	0	SYNC_PS	9	0	0	g02_s001	common	psp_audio_measured	psp_audio_entry
+0104	34	SYNC_PC	9	0	0	g02_s024	pc_only	first_rec	first_rec_not_in_unit_map
+0104	121	SYNC_PS	9	0	1	g02_s002	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0104	203	SYNC_PS	5	0	1	g02_s003	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0104	271	SYNC_PS	9	0	0	g02_s004	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0104	292	SYNC_PS	9	0	0	g02_s005	common	psp_audio_measured	psp_audio_entry
+0104	477	SYNC_PS	9	0	0	g02_s006	common	psp_audio_measured	psp_audio_entry
+0104	616	SYNC_PS	5	0	0	g02_s007	common	psp_audio_measured	psp_audio_entry
+0104	689	SYNC_PS	9	0	0	g02_s008	common	psp_audio_measured	psp_audio_entry
+0104	696	SYNC_PS	5	0	1	g02_s009	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0104	775	SYNC_PS	25	0	0	g02_s010,g02_s011,g02_s012	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0104	1008	SYNC_PC	18	0	0	g02_s013,g02_s014	pc_only	first_rec	
+0104	1015	SYNC_PC	18	0	0	g02_s015,g02_s016	pc_only	first_rec	
+0104	1383	SYNC_PC	0	0	0	g02_s017	pc_only	first_rec	first_rec_not_in_unit_map
+0104	1496	SYNC_PC	3	0	0	g02_s018	pc_only	first_rec	
+0104	1603	SYNC_PC	2	0	0	g02_s019	pc_only	first_rec	
+0104	1733	SYNC_PC	3	0	0	g02_s020	pc_only	first_rec	
+0104	1801	SYNC_PC	5	0	0	g02_s021,g02_s022	pc_only	first_rec	
+0104	1913	SYNC_PC	11	0	1	g02_s025	pc_only	first_rec	ps_cue_at_entry
+0104	2003	SYNC_PS	9	0	0	g02_s026	common	psp_audio_measured	psp_audio_entry
+0104	2087	SYNC_PS	5	0	0	g02_s027	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0104	2185	SYNC_PS	17	0	0	g02_s028	common	psp_audio_measured	psp_audio_entry
+0104	2370	SYNC_PS	5	0	0	g02_s029	common	psp_audio_measured	psp_audio_entry
+0104	2480	SYNC_PS	9	0	0	g02_s030	common	psp_audio_measured	psp_audio_entry
+0104	2727	SYNC_PS	26	0	0	g02_s035	common	psp_audio_measured	psp_audio_entry
+0104	2873	SYNC_PS	5	0	0	g02_s036	common	psp_audio_measured	psp_audio_entry
+0104	2887	SYNC_PS	5	0	0	g02_s037	common	psp_audio_measured	psp_audio_entry
+0104	2900	SYNC_PS	5	0	0	g02_s038	common	psp_audio_measured	psp_audio_entry
+0104	2927	SYNC_PC	5	0	0	g02_s023	pc_only	first_rec	
+0105	0	SYNC_PS	9	0	0	g03_s001	common	psp_audio_measured	psp_audio_entry
+0105	25	SYNC_PC	10	0	0	g03_s027	pc_only	first_rec	first_rec_not_in_unit_map
+0105	66	SYNC_PS	9	0	0	g03_s002,g03_s003	common	psp_audio_measured	psp_audio_entry
+0105	168	SYNC_PS	6	0	0	g03_s004	common	psp_audio_measured	psp_audio_entry
+0105	236	SYNC_PS	25	0	0	g03_s005	common	psp_audio_measured	psp_audio_entry
+0105	342	SYNC_PS	9	0	0	g03_s006,g03_s007	common	psp_audio_measured	psp_audio_entry
+0105	515	SYNC_PS	9	0	0	g03_s008	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0105	536	SYNC_PS	11	0	1	g03_s009	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0105	585	SYNC_PS	9	0	1	g03_s010,g03_s011,g03_s012	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0105	589	SYNC_PS	9	0	0	g03_s045	common	psp_audio_measured	psp_audio_entry
+0105	773	SYNC_PS	9	0	1	g03_s013,g03_s014,g03_s015	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0105	899	SYNC_PC	18	0	0	g03_s016,g03_s017	pc_only	first_rec	
+0105	913	SYNC_PC	0	0	0	g03_s018,g03_s019	pc_only	first_rec	
+0105	1283	SYNC_PC	0	0	0	g03_s020	pc_only	first_rec	
+0105	1434	SYNC_PC	9	0	0	g03_s021	pc_only	first_rec	
+0105	1462	SYNC_PC	10	0	0	g03_s022,g03_s023	pc_only	first_rec	
+0105	1633	SYNC_PC	0	0	0	g03_s024	pc_only	first_rec	first_rec_not_in_unit_map
+0105	1669	SYNC_PC	6	0	0	g03_s028	pc_only	first_rec	
+0105	1741	SYNC_PS	28	0	0	g03_s029	common	psp_audio_measured	psp_audio_entry
+0105	1915	SYNC_PS	6	0	0	g03_s030	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0105	2056	SYNC_PS	6	0	0	g03_s031	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0105	2079	SYNC_PS	6	0	0	g03_s032	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0105	2154	SYNC_PS	9	0	0	g03_s033,g03_s034	common	psp_audio_measured	psp_audio_entry
+0105	2308	SYNC_PS	9	0	1	g03_s035	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0105	2355	SYNC_PS	6	0	0	g03_s036	common	psp_audio_measured	psp_audio_entry
+0105	2476	SYNC_PS	23	0	0	g03_s037,g03_s038	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0105	2505	SYNC_PS	26	0	0	g03_s039,g03_s040	common	psp_audio_measured	psp_audio_entry
+0105	2926	SYNC_PS	9	0	0	g03_s041	common	psp_audio_measured	psp_audio_entry
+0105	2977	SYNC_PS	2	0	0	g03_s044	common	psp_audio_measured	psp_audio_entry
+0105	3086	SYNC_PS	6	0	0	g03_s046	common	psp_audio_measured	psp_audio_entry
+0105	3145	SYNC_PS	6	0	1	g03_s047	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0105	3199	SYNC_PS	6	0	0	g03_s048	common	psp_audio_measured	psp_audio_entry
+0105	3257	SYNC_PC	6	0	0	g03_s025	pc_only	first_rec	
+0105	3309	SYNC_PC	6	0	0	g03_s026	pc_only	first_rec	
+0106	0	SYNC_PS	9	0	0	g04_s001,g04_s002	common	psp_audio_measured	psp_audio_entry
+0106	51	SYNC_PC	7	0	0	g04_s028,g04_s029	pc_only	first_rec	first_rec_not_in_unit_map
+0106	110	SYNC_PS	9	0	0	g04_s003	common	psp_audio_measured	psp_audio_entry
+0106	236	SYNC_PS	9	1	0	g04_s004,g04_s005	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
+0106	612	SYNC_PS	9	0	0	g04_s006	common	psp_audio_measured	psp_audio_entry
+0106	728	SYNC_PS	7	0	1	g04_s007	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0106	774	SYNC_PS	7	0	0	g04_s008,g04_s009,g04_s010	common	psp_audio_measured	psp_audio_entry
+0106	849	SYNC_PS	7	0	0	g04_s011,g04_s012,g04_s013	common	psp_audio_measured	psp_audio_entry
+0106	1052	SYNC_PC	10	0	0	g04_s014,g04_s015	pc_only	first_rec	
+0106	1056	SYNC_PC	10	0	0	g04_s016,g04_s017	pc_only	first_rec	
+0106	1365	SYNC_PC	0	0	0	g04_s018	pc_only	first_rec	
+0106	1454	SYNC_PC	7	0	0	g04_s019,g04_s020	pc_only	first_rec	
+0106	1456	SYNC_PC	7	0	0	g04_s025,g04_s026	pc_only	first_rec	
+0106	1529	SYNC_PC	11	0	0	g04_s021	pc_only	first_rec	
+0106	1579	SYNC_PC	11	0	0	g04_s022	pc_only	first_rec	
+0106	1621	SYNC_PC	3	0	0	g04_s023	pc_only	first_rec	
+0106	1749	SYNC_PC	10	0	0	g04_s024	pc_only	first_rec	
+0106	2047	SYNC_PS	6	1	0	g04_s030	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
+0106	2171	SYNC_PS	7	1	0	g04_s031,g04_s032	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
+0106	2312	SYNC_PS	21	0	0	g04_s033	common	psp_audio_measured	psp_audio_entry
+0106	2427	SYNC_PS	26	0	0	g04_s034	common	psp_audio_measured	psp_audio_entry
+0106	2462	SYNC_PS	11	0	0	g04_s035	common	psp_audio_measured	psp_audio_entry
+0106	2512	SYNC_PS	21	0	0	g04_s036	common	psp_audio_measured	psp_audio_entry
+0106	2689	SYNC_PS	26	0	0	g04_s037	common	psp_audio_measured	psp_audio_entry
+0106	2810	SYNC_PS	28	0	0	g04_s038,g04_s039	common	psp_audio_measured	psp_audio_entry
+0106	3197	SYNC_PS	9	0	0	g04_s040	common	psp_audio_measured	psp_audio_entry
+0106	3264	SYNC_PS	26	0	0	g04_s041	common	psp_audio_measured	psp_audio_entry
+0106	3314	SYNC_PS	2	0	0	g04_s042,g04_s043	common	psp_audio_measured	psp_audio_entry
+0106	3399	SYNC_PS	26	0	0	g04_s046	common	psp_audio_measured	psp_audio_entry
+0106	3470	SYNC_PS	9	0	0	g04_s047,g04_s048,g04_s049	common	psp_audio_measured	psp_audio_entry
+0106	3576	SYNC_PC	9	0	0	g04_s027	pc_only	first_rec	
+0107	0	SYNC_PS	10	0	0	g05_s001	common	psp_audio_measured	psp_audio_entry
+0107	57	SYNC_PS	9	0	0	g05_s002	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0107	74	SYNC_PS	9	0	0	g05_s003,g05_s004	common	psp_audio_measured	psp_audio_entry
+0107	172	SYNC_PS	9	0	0	g05_s005,g05_s006,g05_s007	common	psp_audio_measured	psp_audio_entry
+0107	354	SYNC_PS	10	0	0	g05_s008,g05_s009	common	psp_audio_measured	psp_audio_entry
+0107	371	SYNC_PS	10	0	0	g05_s010	common	psp_audio_measured	psp_audio_entry
+0107	671	SYNC_PC	0	0	0	g05_s011,g05_s012	pc_only	first_rec	first_rec_not_in_unit_map
+0107	689	SYNC_PC	0	0	0	g05_s013,g05_s014	pc_only	first_rec	
+0107	1078	SYNC_PC	0	0	0	g05_s015	pc_only	first_rec	
+0107	1178	SYNC_PC	9	0	0	g05_s016	pc_only	first_rec	first_rec_not_in_unit_map
+0107	1231	SYNC_PC	10	0	0	g05_s017	pc_only	first_rec	
+0107	1401	SYNC_PC	10	0	0	g05_s018	pc_only	first_rec	
+0107	1419	SYNC_PC	9	0	0	g05_s019,g05_s020	pc_only	first_rec	
+0107	1501	SYNC_PC	0	0	0	g05_s021	pc_only	first_rec	first_rec_not_in_unit_map
+0107	1587	SYNC_PC	0	0	0	g05_s022,g05_s023	pc_only	first_rec	first_rec_not_in_unit_map
+0107	1654	SYNC_PC	11	0	0	g05_s025,g05_s026	pc_only	first_rec	
+0107	1713	SYNC_PS	9	0	0	g05_s027	common	psp_audio_measured	psp_audio_entry
+0107	1820	SYNC_PS	9	0	0	g05_s028	common	psp_audio_measured	psp_audio_entry
+0107	1944	SYNC_PS	6	0	0	g05_s029	common	psp_audio_measured	psp_audio_entry
+0107	2030	SYNC_PS	26	0	0	g05_s030	common	psp_audio_measured	psp_audio_entry
+0107	2119	SYNC_PS	9	0	1	g05_s031,g05_s033,g05_s035	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0107	2132	SYNC_PS	9	0	0	g05_s032	common	psp_audio_measured	psp_audio_entry
+0107	2180	SYNC_PS	9	0	1	g05_s034	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0107	2393	SYNC_PS	27	0	0	g05_s036	common	psp_audio_measured	psp_audio_entry
+0107	2414	SYNC_PS	25	0	0	g05_s037	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0107	2426	SYNC_PS	6	0	0	g05_s038	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0107	2570	SYNC_PS	25	0	0	g05_s039,g05_s040	common	psp_audio_measured	psp_audio_entry
+0107	2898	SYNC_PS	9	0	0	g05_s043	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0107	3069	SYNC_PS	9	0	0	g05_s044,g05_s045	common	psp_audio_measured	psp_audio_entry
+0107	3129	SYNC_PC	9	0	0	g05_s024	pc_only	first_rec	
+0304	0	SYNC_PS	4	0	0	g07_s007	common	psp_audio_measured	psp_audio_entry
+0304	65	SYNC_PS	9	0	1	g07_s008	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0304	92	SYNC_PS	4	0	1	g07_s009	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0304	129	SYNC_PS	4	0	1	g07_s010	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0304	194	SYNC_PS	9	0	0	g07_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0304	262	SYNC_PS	9	0	0	g07_s012	common	psp_audio_measured	psp_audio_entry
+0304	303	SYNC_PS	11	0	0	g07_s013	common	psp_audio_measured	psp_audio_entry
+0304	449	SYNC_PS	24	0	0	g07_s014	common	psp_audio_measured	psp_audio_entry
+0304	590	SYNC_PS	9	0	0	g07_s015,g07_s016	common	psp_audio_measured	psp_runtime_entry,psp_runtime_entry_note,psp_audio_entry
+0304	951	SYNC_PS	5	0	0	g07_s017	common	psp_audio_measured	psp_audio_entry
+0304	975	SYNC_PS	5	0	0	g07_s018,g07_s019	common	psp_audio_measured	psp_audio_entry
+0304	1440	SYNC_PS	21	0	0	g07_s020	common	psp_audio_measured	psp_audio_entry
+0304	1491	SYNC_PC	19	0	0	g07_s001,g07_s002,g07_s003	pc_only	first_rec	
+0304	1959	SYNC_PC	9	0	0	g07_s004,g07_s005,g07_s006	pc_only	first_rec	
+0305	0	SYNC_PS	9	0	0	g08_s006	common	psp_audio_measured	psp_audio_entry
+0305	8	SYNC_PS	4	0	0	g08_s009	common	psp_audio_measured	psp_audio_entry
+0305	40	SYNC_PS	6	0	0	g08_s007	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0305	114	SYNC_PS	9	0	0	g08_s008	common	psp_audio_measured	psp_audio_entry
+0305	277	SYNC_PS	6	0	1	g08_s010	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0305	311	SYNC_PS	4	0	1	g08_s011	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0305	374	SYNC_PS	9	0	0	g08_s012	common	psp_audio_measured	psp_audio_entry
+0305	576	SYNC_PS	23	0	1	g08_s013	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0305	669	SYNC_PS	6	0	0	g08_s014,g08_s015	common	psp_audio_measured	psp_audio_entry
+0305	1263	SYNC_PS	4	0	0	g08_s016,g08_s017	common	psp_audio_measured	psp_audio_entry
+0305	1333	SYNC_PS	19	0	0	g08_s018	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0305	1407	SYNC_PC	19	0	0	g08_s001,g08_s002	pc_only	first_rec	
+0305	1719	SYNC_PC	10	0	0	g08_s003,g08_s004	pc_only	first_rec	
+0305	2068	SYNC_PC	11	0	0	g08_s005	pc_only	first_rec	
+0306	0	SYNC_PS	7	0	0	g09_s005	common	psp_audio_measured	psp_audio_entry
+0306	117	SYNC_PS	9	0	0	g09_s006	common	psp_audio_measured	psp_audio_entry
+0306	205	SYNC_PS	9	0	0	g09_s007,g09_s008,g09_s009	common	psp_audio_measured	psp_audio_entry
+0306	307	SYNC_PS	9	0	0	g09_s010	common	psp_audio_measured	psp_audio_entry
+0306	390	SYNC_PS	9	0	0	g09_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0306	513	SYNC_PS	9	0	0	g09_s012	common	psp_audio_measured	psp_audio_entry
+0306	544	SYNC_PS	9	0	0	g09_s013	common	psp_audio_measured	psp_audio_entry
+0306	623	SYNC_PS	4	0	1	g09_s014	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0306	677	SYNC_PS	9	1	0	g09_s015	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
+0306	761	SYNC_PS	4	0	0	g09_s016	common	psp_audio_measured	psp_audio_entry
+0306	840	SYNC_PS	4	0	0	g09_s017	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0306	896	SYNC_PS	9	0	0	g09_s018,g09_s019	common	psp_audio_measured	psp_audio_entry
+0306	1467	SYNC_PS	4	0	0	g09_s020,g09_s021,g09_s022	common	psp_audio_measured	psp_audio_entry
+0306	1591	SYNC_PS	19	0	0	g09_s023,g09_s024	common	psp_audio_measured	psp_audio_entry
+0306	1685	SYNC_PS	9	0	0	g09_s025	common	psp_audio_measured	psp_audio_entry
+0306	1786	SYNC_PC	9	0	0	g09_s001,g09_s002	pc_only	first_rec	
+0306	2082	SYNC_PC	10	0	0	g09_s003,g09_s004	pc_only	first_rec	
+0307	0	SKIP_PC_ENTRY		0	0	g10_s007,g10_s016	common	psp_audio_measured	psp_audio_entry,psp_entry_conflict,use_pc_original_cues
+0307	63	SYNC_PS	9	0	0	g10_s009	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0307	140	SYNC_PS	9	0	0	g10_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0307	186	SYNC_PS	9	0	0	g10_s010	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0307	228	SYNC_PS	4	0	0	g10_s012	common	psp_audio_measured	psp_audio_entry
+0307	240	SYNC_PC	4	0	0	g10_s021	pc_only	first_rec	first_rec_not_in_unit_map
+0307	274	SYNC_PS	9	0	0	g10_s013	common	psp_audio_measured	psp_audio_entry
+0307	321	SYNC_PS	4	0	1	g10_s014	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0307	362	SKIP_PC_ENTRY		0	0	g10_s008,g10_s015	common	psp_audio_measured	psp_audio_entry,psp_entry_conflict,use_pc_original_cues
+0307	413	SYNC_PS	9	0	0	g10_s017	common	psp_audio_measured	psp_audio_entry
+0307	501	SYNC_PS	4	0	0	g10_s018	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0307	759	SYNC_PS	9	0	0	g10_s019,g10_s020	common	psp_audio_measured	psp_audio_entry
+0307	1390	SYNC_PS	4	0	0	g10_s023	common	psp_audio_measured	psp_audio_entry
+0307	1395	SYNC_PS	9	0	0	g10_s024	common	psp_audio_measured	psp_audio_entry
+0307	1401	SYNC_PS	9	0	0	g10_s025	common	psp_audio_measured	psp_audio_entry
+0307	1410	SYNC_PS	4	0	0	g10_s022	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0307	1475	SYNC_PC	4	0	0	g10_s001,g10_s002,g10_s003	pc_only	first_rec	
+0307	1675	SYNC_PC	11	0	0	g10_s004,g10_s005,g10_s006	pc_only	first_rec	
+0405	0	SYNC_PS	6	0	0	g11_s007	common	psp_audio_measured	psp_audio_entry
+0405	36	SYNC_PS	9	0	0	g11_s008	common	psp_audio_measured	psp_audio_entry
+0405	109	SYNC_PS	9	0	0	g11_s009	common	psp_audio_measured	psp_audio_entry
+0405	250	SYNC_PS	9	0	0	g11_s010	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0405	366	SYNC_PS	6	0	0	g11_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0405	406	SYNC_PS	5	0	0	g11_s012	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0405	424	SYNC_PS	6	0	0	g11_s013	common	psp_audio_measured	psp_audio_entry
+0405	515	SYNC_PS	9	0	1	g11_s014	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0405	610	SYNC_PS	15	0	0	g11_s015,g11_s016	common	psp_audio_measured	psp_audio_entry
+0405	965	SYNC_PS	5	0	0	g11_s017	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0405	1050	SYNC_PC	9	0	0	g11_s001,g11_s002,g11_s003	pc_only	first_rec	
+0405	1516	SYNC_PC	11	0	0	g11_s004,g11_s005,g11_s006	pc_only	first_rec	
+0406	0	SYNC_PS	9	0	0	g12_s009	common	psp_audio_measured	psp_audio_entry
+0406	151	SYNC_PS	9	0	1	g12_s010	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0406	256	SYNC_PS	2	0	0	g12_s011	common	psp_audio_measured	psp_audio_entry
+0406	293	SYNC_PS	9	0	0	g12_s012	common	psp_audio_measured	psp_audio_entry
+0406	337	SYNC_PS	9	0	1	g12_s013	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0406	502	SYNC_PS	9	0	0	g12_s014	common	psp_audio_measured	psp_audio_entry
+0406	583	SYNC_PS	9	0	0	g12_s015,g12_s016	common	psp_audio_measured	psp_audio_entry
+0406	1146	SYNC_PS	9	0	0	g12_s017	common	psp_audio_measured	psp_audio_entry
+0406	1206	SYNC_PC	9	0	0	g12_s001,g12_s002,g12_s003	pc_only	first_rec	
+0406	1286	SYNC_PC	10	0	0	g12_s004,g12_s005	pc_only	first_rec	
+0406	1720	SYNC_PC	11	0	0	g12_s006,g12_s007,g12_s008	pc_only	first_rec	
+0407	0	SYNC_PS	9	0	0	g13_s007	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0407	115	SYNC_PS	9	1	0	g13_s008	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
+0407	169	SYNC_PS	9	0	0	g13_s009	common	psp_audio_measured	psp_audio_entry
+0407	227	SYNC_PS	9	0	0	g13_s010	common	psp_audio_measured	psp_audio_entry
+0407	323	SYNC_PS	9	0	0	g13_s011	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0407	414	SYNC_PS	9	0	0	g13_s012,g13_s013,g13_s014,g13_s015,g13_s016,g13_s017	common	psp_audio_measured	psp_audio_entry
+0407	1064	SYNC_PS	9	0	0	g13_s018	common	psp_audio_measured	psp_audio_entry
+0407	1125	SYNC_PS	5	0	0	g13_s019,g13_s020	common	psp_audio_measured	psp_audio_entry
+0407	1272	SYNC_PC	5	0	0	g13_s001,g13_s002,g13_s003	pc_only	first_rec	
+0407	1554	SYNC_PC	11	0	0	g13_s004,g13_s005,g13_s006	pc_only	first_rec	
+0506	0	SYNC_PS	7	0	0	g14_s013	common	psp_audio_measured	psp_audio_entry
+0506	62	SYNC_PS	6	0	0	g14_s014	common	psp_audio_measured	psp_audio_entry
+0506	106	SYNC_PS	6	0	0	g14_s015	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0506	212	SYNC_PS	7	0	1	g14_s016	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0506	323	SYNC_PS	6	0	0	g14_s017	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0506	346	SYNC_PS	11	0	0	g14_s018	common	psp_audio_measured	psp_audio_entry
+0506	419	SYNC_PS	11	0	0	g14_s019	common	psp_audio_measured	psp_audio_entry
+0506	469	SYNC_PS	11	0	0	g14_s020	common	psp_audio_measured	psp_audio_entry
+0506	569	SYNC_PS	9	0	0	g14_s021	common	psp_audio_measured	psp_audio_entry
+0506	583	SYNC_PS	9	0	1	g14_s022	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0506	634	SYNC_PS	9	0	0	g14_s023,g14_s024	common	psp_audio_measured	psp_audio_entry
+0506	966	SYNC_PS	9	0	0	g14_s025,g14_s026	common	psp_audio_measured	psp_audio_entry
+0506	1045	SYNC_PS	19	0	0	g14_s027	common	psp_audio_measured	psp_audio_entry
+0506	1156	SYNC_PC	19	0	0	g14_s001,g14_s002,g14_s003,g14_s004,g14_s005,g14_s006	pc_only	first_rec	
+0506	1399	SYNC_PC	11	0	0	g14_s007,g14_s008,g14_s009,g14_s010,g14_s011,g14_s012	pc_only	first_rec	
+0507	0	SYNC_PS	6	0	0	g15_s005	common	psp_audio_measured	psp_audio_entry
+0507	50	SYNC_PS	9	0	1	g15_s006	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0507	84	SYNC_PS	9	0	0	g15_s007	common	psp_audio_measured	psp_audio_entry
+0507	90	SYNC_PS	9	0	0	g15_s008	common	psp_audio_measured	psp_audio_entry
+0507	95	SYNC_PS	9	0	0	g15_s009	common	psp_audio_measured	psp_audio_entry
+0507	233	SYNC_PS	6	0	0	g15_s010	common	psp_audio_measured	psp_audio_entry
+0507	250	SYNC_PS	6	0	1	g15_s011	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0507	295	SYNC_PS	6	0	0	g15_s012	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0507	379	SYNC_PS	9	0	0	g15_s013	common	psp_audio_measured	psp_audio_entry
+0507	484	SYNC_PS	9	0	0	g15_s014	common	psp_audio_measured	psp_audio_entry
+0507	514	SYNC_PS	6	0	0	g15_s015	common	psp_audio_measured	psp_audio_entry
+0507	565	SYNC_PS	6	0	0	g15_s016,g15_s017	common	psp_audio_measured	psp_audio_entry
+0507	1054	SYNC_PS	6	0	0	g15_s018	common	psp_audio_measured	psp_audio_entry
+0507	1170	SYNC_PS	6	0	0	g15_s020	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0507	1173	SYNC_PS	6	0	0	g15_s021	common	psp_audio_measured	psp_audio_entry
+0507	1177	SYNC_PS	6	0	0	g15_s019	common	psp_audio_measured	psp_audio_entry
+0507	1298	SYNC_PC	0	0	0	g15_s003,g15_s004	pc_only	first_rec	
+0507	1543	SYNC_PC	11	0	0	g15_s001,g15_s002	pc_only	first_rec	
+0607	0	SYNC_PS	7	0	0	g16_s005	common	psp_audio_measured	psp_audio_entry
+0607	51	SYNC_PS	28	0	0	g16_s006	common	psp_audio_measured	psp_audio_entry
+0607	183	SYNC_PS	28	0	0	g16_s007	common	psp_audio_measured	psp_audio_entry
+0607	238	SYNC_PS	26	0	0	g16_s008	common	psp_audio_measured	psp_audio_entry
+0607	324	SYNC_PS	9	1	0	g16_s009	common	psp_audio_measured	pc_cue_at_entry,psp_audio_entry
+0607	430	SYNC_PS	9	0	0	g16_s010	common	psp_audio_measured	psp_audio_entry
+0607	467	SYNC_PS	9	0	0	g16_s011	common	psp_audio_measured	psp_audio_entry
+0607	510	SYNC_PS	28	0	0	g16_s012	common	psp_audio_measured	psp_audio_entry
+0607	701	SYNC_PS	9	0	1	g16_s013	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0607	775	SYNC_PS	25	0	1	g16_s014	common	psp_audio_measured	ps_cue_at_entry,psp_audio_entry
+0607	1295	SYNC_PS	7	0	0	g16_s018	common	psp_audio_measured	psp_audio_entry
+0607	1437	SYNC_PS	9	0	0	g16_s019	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0607	1537	SYNC_PC	9	0	0	g16_s001,g16_s002	pc_only	first_rec	
+0607	1541	SYNC_PS	9	0	0	g16_s020,g16_s021	common	psp_audio_measured	first_rec_not_in_unit_map,psp_audio_entry
+0607	1809	SYNC_PS	25	0	0	g16_s015,g16_s016,g16_s017	common	psp_audio_measured	psp_audio_entry
+0607	1893	SYNC_PC	11	0	0	g16_s003,g16_s004	pc_only	first_rec	

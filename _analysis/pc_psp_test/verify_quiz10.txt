@@ -1,0 +1,93 @@
+quiz10 voice verification — final matcher DLL + recvoice/map (2026-12-27)
+
+Policy
+  quiz10 PS side = PSP VMC (psp_pairs.tsv); PC-native lines never get AV-PLAY.
+  JPVoice.recvoice: 22,389 rows; native keys (6,908) = '-'.
+  JPVoice.map: 54,846 rows.
+  JPVoice.dll: SHA-256 723A6AF94740D2AD09388F030BDC54A812D718C60CF67A3E5D164C42130B0E30
+  (pre-fix backup: _analysis/JPVoice.dll.before-shortfix)
+
+Five recovered old answers (all verified actual AV-PLAY)
+  0103 pc654  rec515  a1040110  group1 scene10  ok
+  0103 pc667  rec528  a1040116  group1 scene10  ok
+  0103 pc3804 rec2689 a1040356  group1 scene40  ok
+  0103 pc3927 rec2695 a1040359  group1 scene41  ok
+  0103 pc4049 rec2700 a1040362  group1 scene42  ok
+
+New-DLL targeted scenes
+  quiz10_fix13_8  13:8   targets 33, ok 33, seq_equal=1; rec146->147; '「？」' fixed.
+  quiz10_fix1_10   1:10  targets 62, ok 62, seq_equal=1; two '「！！」' fixed.
+  quiz10_fix14_16 14:16  targets 67, ok 67, seq_equal=1; '「！」' fixed.
+  quiz10_fix15b   15:13  targets 52, REC2 hits 50, seq_equal=1 (52/52);
+                          '「……失礼します」' now rec385 my170077 (old wrong rec287 my170057 gone).
+  quiz10_fix16_12 16:12  targets 105, REC2 hits 102, actual sequence 104/105.
+                          residual: pc1640 '「…………！！」', no-rec pc1641, pc1768
+                          '「水！　水汲んでこいっ！！」' (27180018).
+  quiz10_fix10_11 10:11  targets 6, ok 6, seq_equal=1; native 37, AV-PLAY violations 0.
+  quiz10_fix13_7  13:7   targets 6, ok 6, seq_equal=1; native 59, AV-PLAY violations 0.
+
+Full 482-scene run — COMPLETE (all_pc_quiz10, 2026-12-26 11:47 to 2026-12-27 01:39)
+  Checkpoint/FINISHED: 482/482; runs/all_pc_quiz10_FINISHED.txt generated.
+  quiz10 primary:
+    scenes 482, comparable 482, seq_equal 398/482
+    targets 10636/10801, mismatch 152, no_rec 13, extra_patch_rec 122
+    native rows 10524, native AV-PLAY violations 0
+    AV-PLAY voice sequence: missing 62, extra 37, replace 21
+  PSP-present subset: 331 scenes, 267/331 seq_equal, targets 9863/10007,
+    native 9245, violations 0.
+  PC-only subset: 151 scenes, 131/151 seq_equal, targets 773/794,
+    native 1279, violations 0.
+  quiz9 historical baseline (not the new policy): 458 comparable scenes,
+    298/458 seq_equal, targets 10365/10669, mismatch 292, no_rec 12,
+    sequence missing 203, extra 310, replace 20.
+  Group13 original duplicate '「…………」' issue verified fixed in the full run:
+    - 13:8: 33/33 targets, seq_equal, 33 AV-PLAY entries, nz150001 count 0.
+    - 13:7: 6/6 targets, seq_equal.
+    - group13 overall: 18/20 seq_equal, 1211 native, violations 0.
+  Group16: 15/21 seq_equal, 328/338 targets, 1121 native, violations 0;
+    residuals 16:12 (27180018 etc.), 16:2 nr180015, 16:20/16:21 nz180247,
+    16:3 extra nr180163, 16:7 nz180015.
+  Full report: _analysis/pc_psp_test/报告_quiz10全量验证.md
+  Residual table: _analysis/pc_psp_test/voice_residual_all_pc_quiz10.tsv
+
+quiz10 voice-pack install — 2026-12-27 08:45:26
+  Needed AFS entries (map play=1 union recvoice, via idx): 9572.
+  Found the old packs still lacked 7 Ogg entries and 21 FLAC entries of the
+  new quiz10 voices. Added only the missing entries, preserving all old entries
+  byte-for-byte, sorted by pz id:
+    pz.vpk      10083 -> 10090 entries, 705709255 -> 705882243 bytes
+    pz.vtb      SHA-256 d74403a2b09c87425bac030e4b0b5b987c524a8f523be2d19e189d02045a04f6
+    pzflac.vpk  9553 -> 9574 entries, 1225738220 -> 1226423673 bytes
+    pzflac.vtb  SHA-256 39694cfc3acc1eb744ca2c1721b8f7cd268055e1eb33010b5e1e8c1f9cdab9ae
+  New vpk hashes:
+    pz.vpk       SHA-256 1729a57c6262f6b924b0e22cc63eb27b20dffa4334ff988c6470035a9cbdef07
+    pzflac.vpk   SHA-256 ab8df7877acce20da1d27a93e9c584566865a18fb0e36bfdcf0dd3cfe8e84af9
+  Coverage after install: 9572/9572 needed entries in both packages.
+  Offline decode: all 21 new entries decode in both packages (1,231,980 frames
+  each); existing entries byte-identical.
+  Old packs backed up as cdvaw/*.bak-quiz10-20261227-084526.
+  Game closed for the replacement; JPVoice.ini remains verbose=0 / writable.
+  The 482-scene run above was done BEFORE this pack completion: mapping/native
+  conclusions remain valid, but the 21 audio entries were not all present then.
+  Full install report: _analysis/pc_psp_test/报告_quiz10语音包实装.md
+  Staging report: _dist/quiz10_voicepack/install_report.json
+
+Known runtime limits
+  - 13 target rows have no PC rec: _analysis/quiz10/no_rec_targets.tsv.
+  - 52 target rows are recvoice '-' (32 rec_conflict, 12 native_key, 8 x_shared):
+    _analysis/quiz10/recvoice_blocked_targets.tsv.
+  - 9 mixed rec keys (target branch + blank branch); 12 target rows + 11 blank rows.
+  - Record-row mismatch/extra_patch_rec can be inflated by the same voice being
+    assigned to a different branch rec. The true listening metric is the AV-PLAY
+    voice sequence (missing/extra/replace), e.g. 4:13 has 61/77 target rows but
+    sequence only missing1/extra1/replace4; 9:22 has 7/24 target rows but an
+    exactly equal voice sequence.
+  - Group16 16:12 still has the known record-text mismatch around 27180018 and
+    one no-rec target.
+
+Environment after completion
+  - PC game closed; PPSSPP closed.
+  - JPVoice.ini restored to verbose=0 and writable.
+  - No DLL/recvoice/map changes were made during the full run.
+
+Narrative report: _analysis/pc_psp_test/报告_quiz10语音与原生策略.md

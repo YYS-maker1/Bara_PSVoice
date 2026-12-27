@@ -1589,7 +1589,12 @@ static int RecHasVoice(int chap, int rec) { return VoiceOfRec(chap, rec) != NULL
    短句（「え？」「」「あ」）在一章里会重复十几次，光看文本分不出来；
    但脚本只会往前走，所以"本章里条号比上一条大的那一条"基本就是它。
    这样既不会把三分钟前的记录再播一遍，也能把「え？」认成 8 / 16 / 22。 */
-static int g_lastRecChap[8], g_lastRecVal[8], g_lastRecN;
+/* One slot per chapter that has been visited.  The old limit was 8, while the
+   game has 16 story chapters plus op; after the table filled, a new chapter's
+   cursor was treated as -1.  A duplicate short line in that chapter could then
+   pick the earliest record in the chapter (0407's 「…………」 -> rec0/nz150001). */
+#define LAST_REC_MAX 64
+static int g_lastRecChap[LAST_REC_MAX], g_lastRecVal[LAST_REC_MAX], g_lastRecN;
 
 static int LastRecOf(int chap)
 {
@@ -1604,7 +1609,7 @@ static void SetLastRec(int chap, int rec)
     int i;
     for (i = 0; i < g_lastRecN; i++)
         if (g_lastRecChap[i] == chap) { g_lastRecVal[i] = rec; return; }
-    if (g_lastRecN < 8) {
+    if (g_lastRecN < LAST_REC_MAX) {
         g_lastRecChap[g_lastRecN] = chap;
         g_lastRecVal[g_lastRecN] = rec;
         g_lastRecN++;
@@ -1916,7 +1921,7 @@ static void RecProbe(const char *src)
     {
         static DWORD g_recT[8];
         static int   g_recI, g_recBurst;
-        static int   g_snapChap[8], g_snapVal[8], g_snapN;
+        static int   g_snapChap[LAST_REC_MAX], g_snapVal[LAST_REC_MAX], g_snapN;
         static DWORD g_snapValid;
         DWORD now = GetTickCount();
         int i, recent = 0;
@@ -1927,7 +1932,7 @@ static void RecProbe(const char *src)
         if (recent == 0) {
             /* 安静的间隔 → 记一份游标快照，突发时退回这里 */
             g_snapN = g_lastRecN;
-            for (i = 0; i < g_lastRecN && i < 8; i++) {
+            for (i = 0; i < g_lastRecN && i < LAST_REC_MAX; i++) {
                 g_snapChap[i] = g_lastRecChap[i];
                 g_snapVal[i] = g_lastRecVal[i];
             }
@@ -1940,7 +1945,7 @@ static void RecProbe(const char *src)
                 g_burstTick = now;      /* 这一轮突发是什么时候开始的（履历回放要等它稳下来） */
                 if (g_snapValid) {
                     g_lastRecN = g_snapN;
-                    for (j2 = 0; j2 < g_snapN && j2 < 8; j2++) {
+                    for (j2 = 0; j2 < g_snapN && j2 < LAST_REC_MAX; j2++) {
                         g_lastRecChap[j2] = g_snapChap[j2];
                         g_lastRecVal[j2] = g_snapVal[j2];
                     }
@@ -1956,7 +1961,7 @@ static void RecProbe(const char *src)
                 g_recBurst = 0;
                 if (g_snapValid) {
                     g_lastRecN = g_snapN;
-                    for (j2 = 0; j2 < g_snapN && j2 < 8; j2++) {
+                    for (j2 = 0; j2 < g_snapN && j2 < LAST_REC_MAX; j2++) {
                         g_lastRecChap[j2] = g_snapChap[j2];
                         g_lastRecVal[j2] = g_snapVal[j2];
                     }
@@ -1978,13 +1983,24 @@ static void RecProbe(const char *src)
        真字（假名/汉字/字母数字）一个都没有就直接跳过，也不进累积 */
     {
         unsigned char t8[1024];
-        int toff[MAXTXTCHARS + 1], real = 0, nn;
+        int toff[MAXTXTCHARS + 1], real = 0, nn, allow_short = 0;
         nn = NormSeg(src, 0, t8, (int)sizeof(t8), toff, MAXTXTCHARS, &real);
         /* 纯标点行：多数是「」这种空引号，认不出也不该认（以前会把整屏的
            「」都当成同一句反复播）。但「…………」这种**是有录音的**（问卷里
            也填了 ID），归一化之后它也是「」，所以这里改成按［原文长度］放行：
-           UTF-8 下 >= 12 字节（= 4 个字）才允许拿去认。 */
-        if (nn <= 0 || (real == 0 && lstrlenA(src) < 12)) {
+           UTF-8 下 >= 12 字节（= 4 个字）才允许拿去认。
+           2026-12-26：短纯标点（「？」「！！」）如果正好是本章游标的下一
+           条记录，也放行。这样有 PSP 目标的行不会被 gate 直接丢掉；若下一条
+           记录没有目标，recvoice 的 "-" 仍会把它压成静音，不会退回 map。 */
+        if (nn > 0 && real == 0 && lstrlenA(src) < 12) {
+            int last = LastRecOf(prefer);
+            if (prefer > 0 && last >= 0) {
+                unsigned hh = Fnv1a(t8, toff[nn]);
+                if (hh && RecKeyExists(hh, prefer, last + 1, OFF_FULL))
+                    allow_short = 1;
+            }
+        }
+        if (nn <= 0 || (real == 0 && lstrlenA(src) < 12 && !allow_short)) {
             if (lstrlenA(src) <= 26) {
                 char b3[96];
                 wsprintfA(b3, "SKIP-GATE len=%d nn=%d real=%d", lstrlenA(src), nn, real);
@@ -2109,6 +2125,33 @@ static void RecProbe(const char *src)
         if (RecFindSeg(u8, off, n, prefer, g_chapterHint, &chap, &rec)) {
             hit = 1;
             break;
+        }
+    }
+
+    /* 2026-12-26：k>1 的说话人名/前一句 + 本行拼接，可能撞上本章更早的
+       同名记录（例如 0507 的「……失礼します」被拼成旧 rec287，而当前
+       rec385 只有 k=1 才命中）。只在正文里、k>1 命中却退回到本行游标
+       之前时，尝试“本行独立文本”的向前候选；履历/追忆的整屏重刷不做。 */
+    if (!g_recBurstSuppress && hit == 1 && k > 1 && prefer > 0 &&
+        chap == prefer) {
+        int last = LastRecOf(prefer);
+        if (last >= 0 && rec <= last &&
+            ((strstr(src, "\x81\x75") && strstr(src, "\x81\x76")) ||
+             (strstr(src, "\x81\x77") && strstr(src, "\x81\x78")))) {
+            unsigned char t8c[1024];
+            int toffc[MAXTXTCHARS + 1], nnc, c2 = 0, r2 = 0;
+            nnc = NormSeg(src, 0, t8c, (int)sizeof(t8c), toffc,
+                          MAXTXTCHARS, NULL);
+            if (nnc > 0 &&
+                RecFindFull(Fnv1a(t8c, toffc[nnc]), prefer, g_chapterHint,
+                            &c2, &r2) &&
+                c2 == prefer && r2 > last) {
+                chap = c2;
+                rec = r2;
+                hit = 1;
+                k = 1;
+                QLog("RECFIX", rec, "backward k>1 -> current line");
+            }
         }
     }
 
@@ -3672,6 +3715,7 @@ static int  g_bgmConflictPs = 0;     /* 0 = unresolved/mixed passes PC */
 static char g_bgmOverridePath[MAX_PATH];
 static char g_bgmInjectPath[MAX_PATH];
 static char g_bgmEntryPath[MAX_PATH];
+static char g_bgmPcRemapPath[MAX_PATH];
 static char g_bgmChapterPath[MAX_PATH];
 static char g_bgmLinePath[MAX_PATH];
 /* 1 = 装"记录号"探针（消息窗口 0x487A0 + 文本合成 0x17420），只记日志 */
@@ -6659,6 +6703,7 @@ static void *GameObj(void)
 #define BGM_OV_MAX       2048
 #define BGM_INJ_MAX      2048
 #define BGM_ENTRY_MAX    1024
+#define BGM_REMAP_MAX    1024
 #define BGM_CH_MAX       64
 #define BGM_LINE_MAX     131072
 #define BGMQ_MAX         32
@@ -6681,6 +6726,7 @@ static void *GameObj(void)
 typedef struct { int chapter, ip, action; } BGM_OV;
 typedef struct { int chapter, rec, cmd, mode, track, action; } BGM_INJ;
 typedef struct { int chapter, rec, action, track; } BGM_ENTRY;
+typedef struct { int chapter, ip, track; } BGM_REMAP;
 typedef struct { int end, chapter; } BGM_CH;
 typedef struct { int chapter, rec, policy; } BGM_LINE;
 typedef struct { int argc; int argv[4]; int chapter, ip; } BGMQ;
@@ -6691,6 +6737,8 @@ static BGM_INJ   *g_bgmInj;
 static int        g_bgmInjN;
 static BGM_ENTRY *g_bgmEntry;
 static int        g_bgmEntryN;
+static BGM_REMAP *g_bgmRemap;
+static int        g_bgmRemapN;
 static BGM_CH    *g_bgmCh;
 static int        g_bgmChN;
 static BGM_LINE  *g_bgmLines;
@@ -6822,6 +6870,33 @@ static int BgmLoadOverride(void)
     return g_bgmOvN > 0;
 }
 
+static int BgmLoadPcRemap(void)
+{
+    DWORD n = 0;
+    char *buf = BgmReadFile(g_bgmPcRemapPath, &n);
+    char *p, *line;
+    g_bgmRemapN = 0;
+    if (!buf) return 1;                 /* optional table */
+    g_bgmRemap = (BGM_REMAP *)HeapAlloc(GetProcessHeap(), 0,
+                                        sizeof(BGM_REMAP) * BGM_REMAP_MAX);
+    if (!g_bgmRemap) { HeapFree(GetProcessHeap(), 0, buf); return 0; }
+    p = buf;
+    while ((line = BgmNextLine(&p)) != NULL) {
+        char *c[8];
+        int k;
+        if (line[0] == '#' || line[0] == ';' || !line[0]) continue;
+        k = BgmSplit(line, c, 8);
+        if (k < 3 || strcmp(c[0], "chapter") == 0) continue;
+        if (g_bgmRemapN >= BGM_REMAP_MAX) break;
+        g_bgmRemap[g_bgmRemapN].chapter = (int)strtol(c[0], NULL, 10);
+        g_bgmRemap[g_bgmRemapN].ip = (int)strtol(c[1], NULL, 10);
+        g_bgmRemap[g_bgmRemapN].track = (int)strtol(c[2], NULL, 10);
+        g_bgmRemapN++;
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+    return 1;
+}
+
 static int BgmLoadInject(void)
 {
     DWORD n = 0;
@@ -6949,6 +7024,7 @@ static void LoadBgmPolicy(void)
     }
     if (!BgmLoadChapters()) { ok = 0; QLog("BGMCFG", 0, "chapters load failed"); }
     if (!BgmLoadOverride()) { ok = 0; QLog("BGMCFG", 1, "override load failed"); }
+    if (!BgmLoadPcRemap())  { ok = 0; QLog("BGMCFG", 5, "pc remap load failed"); }
     if (!BgmLoadInject())   { ok = 0; QLog("BGMCFG", 2, "inject load failed"); }
     if (!BgmLoadEntry())    { ok = 0; QLog("BGMCFG", 3, "entry load failed"); }
     if (!BgmLoadLine())     { ok = 0; QLog("BGMCFG", 4, "line policy load failed"); }
@@ -6957,8 +7033,9 @@ static void LoadBgmPolicy(void)
         QLog("BGMCFG", 0, "disabled (load error)");
         return;
     }
-    wsprintfA(b, "ov=%d inj=%d entry=%d chapters=%d lines=%d",
-              g_bgmOvN, g_bgmInjN, g_bgmEntryN, g_bgmChN, g_bgmLinesN);
+    wsprintfA(b, "ov=%d remap=%d inj=%d entry=%d chapters=%d lines=%d",
+              g_bgmOvN, g_bgmRemapN, g_bgmInjN, g_bgmEntryN,
+              g_bgmChN, g_bgmLinesN);
     QLog("BGMPOLICY", 1, b);
 }
 
@@ -7028,6 +7105,15 @@ static int BgmFindOverride(int chap, int ip)
         if (g_bgmOv[i].chapter == chap && g_bgmOv[i].ip == ip)
             return g_bgmOv[i].action;
     return -1;
+}
+
+static int BgmFindPcRemap(int chap, int ip)
+{
+    int i;
+    for (i = 0; i < g_bgmRemapN; i++)
+        if (g_bgmRemap[i].chapter == chap && g_bgmRemap[i].ip == ip)
+            return g_bgmRemap[i].track;
+    return 0;
 }
 
 static int BgmCurrentTrack(void *cg)
@@ -7254,12 +7340,26 @@ int __cdecl JV_OnBgmCmd(void *self, int argc, int *argv)
     char b[256];
     int a0 = 0, a1 = 0;
     int queued = 0;
+    int remap = 0;
+    int remapArgv[4];
+    int *pushArgv = argv;
 
     if (g_bgmPolicy && g_newBgm && !g_bgmGuard) {
-        if (BgmFindVmIp(&ch, &ip4))
+        if (BgmFindVmIp(&ch, &ip4)) {
+            int j, n;
             act = BgmFindOverride(ch, ip4);
+            remap = BgmFindPcRemap(ch, ip4);
+            if (remap > 0 && argv && argc > 0 && argv[0] > 0) {
+                n = argc > 4 ? 4 : argc;
+                for (j = 0; j < n; j++) remapArgv[j] = argv[j];
+                remapArgv[0] = remap;
+                pushArgv = remapArgv;
+            } else {
+                remap = 0;
+            }
+        }
         if (g_bgmCsOk) {
-            BgmQueuePush(self, argc, argv, ch, ip4);
+            BgmQueuePush(self, argc, pushArgv, ch, ip4);
             queued = 1;
         }
     }
@@ -7270,8 +7370,8 @@ int __cdecl JV_OnBgmCmd(void *self, int argc, int *argv)
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             a0 = a1 = 0;
         }
-        wsprintfA(b, "ch=%d ip=%d act=%d argc=%d a0=%d a1=%d queued=%d",
-                  ch, ip4, act, argc, a0, a1, queued);
+        wsprintfA(b, "ch=%d ip=%d act=%d argc=%d a0=%d a1=%d queued=%d remap=%d",
+                  ch, ip4, act, argc, a0, a1, queued, remap);
         QLog("BGMCALL", queued, b);
     }
     if (queued) return 1;
@@ -7925,6 +8025,7 @@ static void ReadConfig(void)
     else if (TrimCmp(key, "bgm_override")) SafeCopy(g_bgmOverridePath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "bgm_inject"))   SafeCopy(g_bgmInjectPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "bgm_entry"))    SafeCopy(g_bgmEntryPath, val, MAX_PATH, MAX_PATH);
+    else if (TrimCmp(key, "bgm_pcremap"))  SafeCopy(g_bgmPcRemapPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "bgm_chapters")) SafeCopy(g_bgmChapterPath, val, MAX_PATH, MAX_PATH);
     else if (TrimCmp(key, "bgm_line"))     SafeCopy(g_bgmLinePath, val, MAX_PATH, MAX_PATH);
     /* (章, IP) 查表观察：ipvoice=1 时读 ipmap= 指定的文件（默认 JPVoice.ipmap） */
@@ -8035,6 +8136,8 @@ static void ReadConfig(void)
         lstrcpynA(g_bgmInjectPath, "_analysis\\bgm_runtime_inject.tsv", MAX_PATH);
     if (!g_bgmEntryPath[0])
         lstrcpynA(g_bgmEntryPath, "_analysis\\bgm_runtime_entry.tsv", MAX_PATH);
+    if (!g_bgmPcRemapPath[0])
+        lstrcpynA(g_bgmPcRemapPath, "_analysis\\bgm_runtime_pc_remap.tsv", MAX_PATH);
     if (!g_bgmChapterPath[0])
         lstrcpynA(g_bgmChapterPath, "_analysis\\bgm_runtime_chapters.tsv", MAX_PATH);
     if (!g_bgmLinePath[0])
@@ -8042,6 +8145,7 @@ static void ReadConfig(void)
     ResolveRel(g_bgmOverridePath, MAX_PATH);
     ResolveRel(g_bgmInjectPath, MAX_PATH);
     ResolveRel(g_bgmEntryPath, MAX_PATH);
+    ResolveRel(g_bgmPcRemapPath, MAX_PATH);
     ResolveRel(g_bgmChapterPath, MAX_PATH);
     ResolveRel(g_bgmLinePath, MAX_PATH);
 
