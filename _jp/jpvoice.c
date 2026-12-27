@@ -8161,7 +8161,7 @@ static void ReadConfig(void)
 /* the game window: it stays above the game even when the game is not  */
 /* the active window, while other windows can cover it normally.  A    */
 /* small hidden host window owns the poll timer.  The screen is        */
-/* detected from CGame: mode 0x0C (= settings) and flag +0x219C.       */
+/* detected from CGame: mode 0x0C (= settings) and page +0x219C == 1.   */
 /* The rose is red when enabled, white when off.  Moving the mouse into */
 /* it shows grey; a click immediately shows the new red/white state     */
 /* until the mouse leaves and enters again.                             */
@@ -8208,7 +8208,7 @@ static int UiSettingsOpen(void)
     __try {
         if (*(void **)cg == (void *)(base + 0x168CF0) &&
             *(int *)((BYTE *)cg + 0x270) == 0x0C)
-            open = *(BYTE *)((BYTE *)cg + 0x219C) != 0;
+            open = *(BYTE *)((BYTE *)cg + 0x219C) == 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         open = 0;
     }
