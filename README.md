@@ -8,7 +8,7 @@
 
 ## 下载 / 安装
 
-到本仓库 **Releases** 页面下载最新的补丁 zip（v1.4.3 为 `voice_patch_v1.4.3.zip`，
+到本仓库 **Releases** 页面下载最新的补丁 zip（v1.4.4 为 `voice_patch_v1.4.4.zip`，
 含无损 FLAC 语音包和 Ogg 回退包，约 1.9 GB），解压后把里面的文件**覆盖到游戏根目录**
 （`Bara_re.exe` 所在文件夹），以后用 `StartJP.exe` 启动游戏即可。
 安装**不需要删除任何文件**，也不改动游戏本体。
@@ -28,6 +28,13 @@
 | 播放命中率 | 全章离线验证 **召回 97.2% / 精确 99.6%** |
 | 无损语音包（默认自播） | `cdvaw\pzflac.vpk` **9,574 条，48kHz 单声道 FLAC，1.23GB**（无损，DLL 自播） |
 | Ogg 语音包（回退/兼容） | `cdvaw\pz.vpk` 10,090 条，48kHz 单声道 Ogg，706MB（原生通道/回退） |
+
+## v1.4.4：quiz10 原生语音误标修正
+
+- 删除 quiz10 中旧 `voice_detail` 的 `actual_native` 叠加层；PC 原生语音事件在下一句 `REC2` 之前，报告归因会落到上一条 quiz9 rec，导致 14 章 204 行误标。
+- native 只认 quiz9 HTML / `scene_lines.tsv` 的静态 `pc_vid` / `avdry_vid`；147 条恢复为 PSP 目标，57 条留空但仍为非原生；native 唯一键 6,908 → 6,751。
+- 0307 スリ（10:11）：native 37 → 30，目标 6 → 13；定向复测 13/13 目标、0 条 AV-PLAY 违规、`seq_equal`。
+- 重建 quiz10 预填/HTML/答案、`JPVoice.recvoice`（22,389 行）与 `JPVoice.map`（55,003 行 / 30,480 key）；DLL、语音包与 BGM 表同 v1.4.3；默认新语音=红（`newvoice=1`）、新 BGM=白（`newbgm=0`）。
 
 ## v1.4.3：最终对决共享台词 BGM 修复
 

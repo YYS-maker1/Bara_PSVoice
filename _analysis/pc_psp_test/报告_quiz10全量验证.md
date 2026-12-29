@@ -1,4 +1,14 @@
 # quiz10 全量 482 场语音对比验证
+
+> ⚠ **v1.4.4 说明（2026-12-29）**：本报告是 v1.4.4 之前的 482 场全量 run，
+> `native` 口径包含已修正的 `actual_native` 误标（全库 204 行、14 章；0307 スリ 7 行）。
+> v1.4.4 删除该覆盖，活动写真目标 10,801→10,948，native 10,524→10,612。
+> v1.4.4 **未重跑** 482 场；当前定向验证见
+> `_analysis/pc_psp_test/runs/quiz10_0307_nativefix/` 与 `报告_quiz10语音与原生策略.md`。
+> 本页下表及所有分组数字仅作历史数据保留。
+> 注：当前 `reports/voice_summary_all_pc_quiz10_quiz10.tsv` 是用本页旧 run 与 v1.4.4 新期望表
+> 重算的结果（expected 10,948 / native 10,320 / seq_equal 363/482），与本页下方旧口径的 398 等
+> 数字不一致；两者都不是 v1.4.4 的运行时验证。
 运行：`all_pc_quiz10`；状态：**COMPLETE**
 对比脚本：`compare_voice_quiz10.py`（quiz10 主对比）与 `compare_voice.py`（quiz9 历史基线）。
 期望表：`quiz10_expected_voice.tsv`（482 场 / 63,867 行 / 10,801 目标 / 10,524 native）。

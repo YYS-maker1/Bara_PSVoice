@@ -7,8 +7,11 @@ lines and:
 
   * builds the PS side from `_analysis/psp_pairs.tsv` (PSP VMC display lines and
     PSP voice IDs);
-  * keeps PC lines that already had a voice in the PC release / real PC run as
-    native (no patch voice);
+  * keeps PC lines that already had a voice in the static observed PC scene
+    ledger (`pc_vid` / `avdry_vid`) as native (no patch voice).  The run's
+    `actual_native` column is audit-only: the engine emits a PC native voice
+    before the next line's REC2, so that report attributes it to the previous
+    quiz9 row and must not be used to mark native lines;
   * maps the confirmed quiz9 PC->PS2 answers onto the corresponding PSP lines by
     text/order and writes the PSP voice ID;
   * fills any remaining non-native voiced candidates from a fresh PC->PSP
@@ -142,19 +145,14 @@ def read_answers(label):
 
 
 def native_keys(qb):
-    """(chapter,rec) keys with a PC-native voice from the real runs."""
+    """(chapter,rec) keys with a static PC-native voice.
+
+    The authoritative source is the full scene-line ledger (`pc_vid` /
+    `avdry_vid`).  `voice_detail_*`'s `actual_native` is not used here: its PC
+    event belongs to the next displayed line, so it would mark the previous
+    rec as native and suppress a valid patch voice.
+    """
     keys = set()
-    # actual native voices recorded in the 482-scene run
-    if os.path.exists(VOICE_DETAIL):
-        for r in csv.DictReader(open(VOICE_DETAIL, encoding='utf-8-sig'),
-                                delimiter='\t'):
-            if not (r.get('actual_native') or '').strip():
-                continue
-            try:
-                keys.add((int(r['chapter']), int(r['rec'])))
-            except (KeyError, TypeError, ValueError):
-                pass
-    # static observed PC voice ids in the full scene-line ledger
     if os.path.exists(SCENE_LINES):
         for r in csv.DictReader(open(SCENE_LINES, encoding='utf-8'),
                                 delimiter='\t'):
@@ -166,23 +164,6 @@ def native_keys(qb):
             except (KeyError, TypeError, ValueError):
                 pass
     return keys
-
-
-def actual_native_by_pc():
-    out = {}
-    if not os.path.exists(VOICE_DETAIL):
-        return out
-    for r in csv.DictReader(open(VOICE_DETAIL, encoding='utf-8-sig'),
-                            delimiter='\t'):
-        if not (r.get('actual_native') or '').strip():
-            continue
-        try:
-            ch = int(r['chapter'])
-            no = int(r['pc_no'])
-        except (KeyError, TypeError, ValueError):
-            continue
-        out.setdefault((ch, no), (r['actual_native'] or '').strip())
-    return out
 
 
 def scene_for_no(scenes, no):
@@ -221,7 +202,7 @@ def load_ps_present():
     return out
 
 
-def build_chapter(lb, qb, q9, nat_pc, write=True, ps_present=None):
+def build_chapter(lb, qb, q9, write=True, ps_present=None):
     d, html, m, data_end = load_html(lb)
     if ps_present is None:
         ps_present = load_ps_present()
@@ -231,17 +212,15 @@ def build_chapter(lb, qb, q9, nat_pc, write=True, ps_present=None):
     if not psp:
         print('skip no PSP lines', lb)
         return None
-    # mark native from actual PC run + old native flags
+    # The quiz9 HTML native flag is built from the static observed scene-line
+    # ledger (pc_vid / avdry_vid), which assigns a PC native voice to the next
+    # displayed block.  Do NOT overlay voice_detail actual_native here: the
+    # engine emits that PC event before the next line's REC2, so the comparison
+    # stores it on the preceding quiz9 row.  Overlaying it marks the previous
+    # non-native line as native (e.g. 0307 スリ's pickpocket lines).
     ch_int = 1000 if lb == 'op' else int(lb)
     for p in pc:
-        no = int(p['no'])
-        actual = nat_pc.get((ch_int, no + 1), '')
-        if actual:
-            p['native'] = True
-            p['nvid'] = actual
-            p['state'] = 'native'
-            p['mapped'] = False
-        elif p.get('native'):
+        if p.get('native'):
             p['state'] = 'native'
             p['mapped'] = False
     ps2_to_psp = align_ps2_psp(ps2, psp)
@@ -410,7 +389,7 @@ def build_chapter(lb, qb, q9, nat_pc, write=True, ps_present=None):
             else:
                 src = 'nonline'
             ps = by_n.get(int(v[0]), {}) if v else {}
-            actual = nat_pc.get((ch_int, no + 1), '')
+            actual = (p.get('nvid') or '') if p.get('native') else ''
             row = [lb, scene, pair, str(no + 1),
                    rec_by_no.get(no + 1, ''), p.get('kind', ''),
                    p.get('spk', ''), p.get('text', ''), '1' if p.get('native') else '0',
@@ -435,7 +414,6 @@ def main():
     sys.path.insert(0, A)
     import quiz9_build as q9
     import quiz_build as qb
-    nat_pc = actual_native_by_pc()
     ps_present = load_ps_present()
     labels = ['op'] + ['%04d' % x for x in (102, 103, 104, 105, 106, 107,
                                             304, 305, 306, 307, 405, 406, 407,
@@ -444,7 +422,7 @@ def main():
         labels = [x for x in labels if x in set(a.only)]
     rows = []
     for lb in labels:
-        r = build_chapter(lb, qb, q9, nat_pc, write=not a.dry,
+        r = build_chapter(lb, qb, q9, write=not a.dry,
                           ps_present=ps_present)
         if not r:
             continue

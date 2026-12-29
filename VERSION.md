@@ -1,11 +1,11 @@
 # 薔薇ノ木ニ薔薇ノ花咲ク 復刻版 — PS2/PSP 语音移植补丁
 
-**版本号：`v1.4.3`** ｜ 发布：**2026-12-27** ｜ 分支：`master`
+**版本号：`v1.4.4`** ｜ 发布：**2026-12-29** ｜ 分支：`master`
 
 一句话：把 PS2/PSP 原版的角色语音，按「PC 这句台词 ↔ 原版那句录音」的对应关系重新挂回去，
 并用一个注入式 DLL 在 PC 复刻版运行时按字幕自动播放；本版包含 PC×PS2/PSP BGM 事件级对齐，
 v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开关仅在首页显示修复，
-以及 v1.4.3 的最终对决共享台词 BGM 误播修复。
+v1.4.3 的最终对决共享台词 BGM 误播修复，以及 v1.4.4 的 quiz10 原生语音口径修正。
 
 ---
 
@@ -14,10 +14,10 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 | 组件 | 文件 | 大小 | SHA256 |
 |---|---|---|---|
 | 注入模块 | `JPVoice.dll` | 805,376 B | `6D80CB70…E3B480F` |
-| 文本→语音表 | `JPVoice.map` | 4.3 MB（**54,846 行 / 30,477 个 key**） | `8AE229BE…A4553D6` |
+| 文本→语音表 | `JPVoice.map` | 4.3 MB（**55,003 行 / 30,480 个 key**） | `6134DD86…ED47007` |
 | 语音 ID→包内条目 | `JPVoice.idx` | 226.1 KB（15,193 条） | `5690FFF4…7936D3D` |
 | 脚本记录表 | `JPVoice.recs` | 4.3 MB（**61,909 行**，含序章） | `C2AE8417…ECBA5AB` |
-| 记录号→语音 | `JPVoice.recvoice` | 291.5 KB（**22,389 条**） | `CFCB5A4F…D2E3149` |
+| 记录号→语音 | `JPVoice.recvoice` | 291.5 KB（**22,389 条**） | `381B38C6…192768C` |
 | 运行时配置 | `JPVoice.ini` | 4,834 B | `50BF3314…0A5DF9D` |
 | 角色音色表 | `JPVoice.chara` | 212.6 KB（11,715 条） | `A6131CF9…23C58D5` |
 | 启动器 | `StartJP.exe` | 122,880 B | `46C9631A…A00BC07` |
@@ -29,11 +29,24 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 
 完整哈希见 `JPVoice.sha256`。**`_analysis\bgm_runtime_*.tsv` 是运行时文件，必须随 DLL 一起
 放到游戏根目录的 `_analysis\` 下**；缺少时 BGM 事件策略不会生效，会退回 PC 原 BGM。
-完整安装文件见 `voice_patch_v1.4.3.zip`（内含 `_analysis` 目录）。
+完整安装文件见 `voice_patch_v1.4.4.zip`（内含 `_analysis` 目录）。
 
-## 2. 这一版包含什么（v1.4.0 内容 + v1.4.1/v1.4.2/v1.4.3 修复）
+## 2. 这一版包含什么（v1.4.0 内容 + v1.4.1/v1.4.2/v1.4.3/v1.4.4 修复）
 
-### 2.1 v1.4.3 修复：最终对决共享台词 BGM 误播
+### 2.1 v1.4.4 修正：quiz10 原生语音被误标
+
+- 现象：0307 スリ场景（10:11）在 quiz10 中被标出 37 条 PC 原生语音，但该场景除あずさ、憲兵外
+  应该没有原版语音；实际只有 30 条原生，另 7 条掏摸男台词应补 PSP 语音。
+- 原因：quiz10 曾把旧 `voice_detail` 的 `actual_native` 叠加到静态 native 标记上。PC 的原生语音
+  事件出现在下一条 `REC2` 之前，报告归因会落到上一条 quiz9 rec，于是上一条被误标 native。
+- 修复：删除 `actual_native` 叠加层（`quiz10_build.py`）；quiz10 的 native 状态只采用 quiz9 HTML /
+  `scene_lines.tsv` 的静态 `pc_vid` / `avdry_vid`。全库共 14 章 204 行误标被清除，147 条恢复为
+  PSP 目标，57 条留空但仍为非原生；native 唯一键 6,908 → **6,751**。
+- 重新生成 quiz10 预填/HTML/答案、`JPVoice.recvoice`（22,389 行）与 `JPVoice.map`
+  （55,003 行 / 30,480 key）。0307 スリ：native 37→30，目标 6→**13**。
+- 本版不更新 DLL、语音包、BGM 运行时表、`JPVoice.idx`、`JPVoice.recs`、`JPVoice.chara` 与启动器。
+
+### 2.2 v1.4.3 修复：最终对决共享台词 BGM 误播
 
 - 现象：红 BGM 模式下，あずさ编 / 真弓编最终对决到「要は月明かりの中、幹彦の教授室の中に立った。」时响起 track 1「薔薇ノ木ニ薔薇ノ花咲ク」，但这两条分支此处应静音。
 - 原因一：`0102/2934` 的 BGM 入口只属于 `g06_s040`（心中END），但同一 rec 也是其余五条最终对决分支的共享台词；旧 `SYNC_PS` 会在分支中途强切到 track 1。
@@ -42,7 +55,7 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 - 实测：`g01_s046`（あずさ编）、`g03_s043`（真弓编）在 rec2934 `BGMQ policy=2 applied=1`、`BGMENTRY fresh-only skipped`，不再播 track 1；`g06_s040` 干净入口仍 `BGMENTRY want=1 apply`，正常播 track 1。
 - 本版更新 `JPVoice.dll` 与 6 个 `bgm_runtime_*.tsv`；语音包、语音映射、quiz10 均同 v1.4.2。
 
-### 2.2 v1.4.2 修复：環境設定玫瑰开关只在第 1 页显示
+### 2.3 v1.4.2 修复：環境設定玫瑰开关只在第 1 页显示
 
 - `CGame+0x219C` 实际是環境設定の現在页号（1/2/3）。旧代码把它当布尔标志（`!=0`），
   导致翻到第 2/3 页时两朵蔷薇还显示。
@@ -50,7 +63,7 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 - 实测：第 1 页两个 overlay `vis=1`，第 2/3 页 `vis=0`，回第 1 页 `vis=1`。
 - 本版仅重新编译 `JPVoice.dll`；BGM 入口表与语音包同 v1.4.1。
 
-### 2.3 v1.4.1 修复：BGM 共享 rec 入口同步
+### 2.4 v1.4.1 修复：BGM 共享 rec 入口同步
 
 - 修复 `ENTRY_SYNC` 在 common / PC-only 共享台词（`linepolicy=mixed`）上错误强制同步 BGM：
   `0103/1979`（`1:32「無視」`）不再把 track 25 切到 track 9；`0607/1809` 等同类入口一并处理。
@@ -59,24 +72,24 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 - 发布默认保持：新语音=红（`newvoice=1`，开），新 BGM=白（`newbgm=0`，关）；
   想开 BGM 在「環境設定」把音乐蔷薇点红，或改 `newbgm=1`。
 
-### 2.4 quiz10：按 PSP VMC 重建活动写真语音映射
+### 2.5 quiz10：按 PSP VMC 重建活动写真语音映射（v1.4.4 原生口径修正）
 
 - PS 侧改为**PSP VMC**（实际台词和 voice id），不再沿用 quiz9 的 PS2 voice id；PC 侧仍使用
   quiz9 问卷的完整 PC 行（64,685 行）。
-- **PC 原生语音优先**：全量验证中 10,524 条 native 行没有产生任何 AV-PLAY；6,908 个 native
-  `(章, rec)` 键在 `JPVoice.recvoice` 中写 `-`。
-- quiz10 活动写真预填 **10,801** 条目标（含 op 共 10,856）；5 条旧答案经同 voice id 回退补回；
-  0102 的手写表改为只保留 spoken 行，旁白不再误配。
-- 修复 group13 重复 `「…………」` 回退到 `nz150001`：`13:8` 目标 33/33、`seq_equal`，
-  AV-PLAY 33 条、`nz150001` 计数 0；`13:7` 目标 6/6、`seq_equal`。
-- 482 场全量验证：398/482 场 `seq_equal`；目标命中 10,636/10,801；native AV-PLAY 违规 0；
-  语音序列 missing 62 / extra 37 / replace 21。PSP 对应 331 场中 267/331 `seq_equal`，
-  PC-only 151 场中 131/151。
-- 根据最终映射补齐语音包：Ogg 10,083 → **10,090** 条，FLAC 9,553 → **9,574** 条；
-  需要 9,572 个 AFS 条目，两包均 100% 覆盖。全部 21 条新条目均已离线解码验证。
+- **PC 原生语音优先**：native 只认静态 `pc_vid` / `avdry_vid`；全库 native 行 10,612 条，
+  6,751 个 native `(章, rec)` 键在 `JPVoice.recvoice` 中写 `-`。
+- 活动写真预填 **10,948** 条目标（含 op 共 11,003）；5 条旧答案经同 voice id 回退补回；
+  0102 的手写表只保留 spoken 行；旧 quiz9 的 10,724 条目标全部保留，另有 279 条新目标。
+- v1.4.4 定向复测 0307 スリ（10:11）：目标 **13/13**、native 30 条、0 条 AV-PLAY 违规、
+  `seq_equal=1`；此前被误标 native 的 7 条掏摸男台词已由 recvoice 恢复播放。
+- 482 场全量 run 是 v1.4.4 之前的数据（旧 native 口径），本版未重跑；旧的
+  `10,801 目标 / 10,524 native / 398 seq_equal` 等数字仅作历史记录。
+- 语音包在 v1.4.0 已补齐并沿用：Ogg 10,083 → **10,090** 条，FLAC 9,553 → **9,574** 条。
+  `nr180015`（AFS 13543）不在 FLAC 包但 Ogg 包有；它同时因 `native_key` 冲突被 recvoice
+  写为 `-`，不属于可播目标。
 - quiz10 的 HTML、预填、答案、验证报告和原始测试数据已归档（见 `成果归档`）。
 
-### 2.5 PC×PS2/PSP BGM 事件级对齐
+### 2.6 PC×PS2/PSP BGM 事件级对齐
 
 - 新增 PC/PS2/PSP BGM 事件对齐：按事件台词对齐 PS BGM cue，按事件入口做 ENTRY_SYNC，
   在运行时覆盖/抑制 PC BGM 并用 PS BGM 注入；包含序章、雨场景、事件入口曲目等修复。
@@ -89,22 +102,22 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
   想听本版 BGM 对齐，在「環境設定」把音乐旁的玫瑰点成红色，或把 `newbgm` 改成 `1`。
   `bgm` 主开关保持 `1`，`bgmconflict` 默认 0（mixed 点保守按 PC）。
 
-### 2.6 其它
+### 2.7 其它
 
 - 补上 v1.3.11 之后 0306 的 4 条 quiz9 语音答案；该提交随 v1.4.0 首次进入正式包。
 - v1.4.0 更新了 `JPVoice.dll`（quiz10 matcher 修复 + BGM/设置界面）、`JPVoice.map`、
   `JPVoice.recvoice`、`JPVoice.ini`、`cdvaw\pz.vpk` / `pzflac.vpk`；v1.4.1 沿用同一 DLL；
-  v1.4.2 为「玫瑰只在環境設定第 1 页显示」更新了 `JPVoice.dll`；v1.4.3 为最终对决共享台词 BGM 修复更新了 `JPVoice.dll` 与 BGM 运行时表。
+  v1.4.2 为「玫瑰只在環境設定第 1 页显示」更新了 `JPVoice.dll`；v1.4.3 为最终对决共享台词 BGM 修复更新了 `JPVoice.dll` 与 BGM 运行时表；v1.4.4 只更新 quiz10 映射（`JPVoice.recvoice` / `JPVoice.map`）与相关问卷/期望表。
 - `JPVoice.idx`、`JPVoice.recs`、`JPVoice.chara`、启动器仍为 v1.3.11 配套版本。
 
 ## 3. 覆盖面
 
 - 16 个正章 + **序章**：`op`、`0102 0103 0104 0105 0106 0107 0304 0305 0306 0307 0405 0406 0407 0506 0507 0607`
-- `JPVoice.map`：54,846 行 / 30,477 个 key
+- `JPVoice.map`：55,003 行 / 30,480 个 key
 - `JPVoice.recs`：61,909 行
 - `JPVoice.recvoice`：22,389 条
 - `JPVoice.idx`：15,193 条；`JPVoice.chara`：11,715 条
-- 活动写真：482 场 / 64,685 个 PC 行；quiz10 目标 10,801（含 op 10,856），native 10,524
+- 活动写真：482 场 / 64,685 个 PC 行；quiz10 目标 10,948（含 op 11,003），native 10,612
 - Ogg 语音包：10,090 条；FLAC 语音包：9,574 条
 - BGM 运行时策略表：6 个文件 / 43,464 行；BGM 调研与事件表也在归档中
 
@@ -122,10 +135,11 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 
 ## 5. 已知限制
 
-- quiz10 全量 482 场不是零差异：84 场非 `seq_equal`，主要是逐 rec 错位、13 条 `no_rec`、
-  52 条 recvoice 冲突（32 rec_conflict / 12 native_key / 8 x_shared）、9 个 mixed rec，
-  以及少量分支 voice/覆盖缺失；group16 `16:12` 的 27180018 等问题仍在。
-  详见 `_analysis/pc_psp_test/报告_quiz10全量验证.md`。
+- quiz10 的 482 场全量 run 早于 v1.4.4 native 修正，本版未重跑；0307 スリ已定向复测通过。
+  旧 run 的历史差异主要是逐 rec 错位、13 条 `no_rec`、52 条 recvoice 冲突
+  （32 rec_conflict / 12 native_key / 8 x_shared）、9 个 mixed rec，以及少量分支 voice/覆盖缺失；
+  group16 `16:12` 的 27180018 等问题仍在。详见 `_analysis/pc_psp_test/报告_quiz10全量验证.md`
+  （已标注为历史口径）。
 - BGM 事件策略初版的 mixed（PC 5 / PS 2）与 unresolved（PC 12 / PS 11）点采用保守处理；
   共享 rec 的入口同步在 v1.4.1 已对 8 条 mixed 入口降级为 `CONFLICT`，v1.4.3 又把 13 条分支共享入口改为 fresh-only，并放行 `0102/2934` 的 PC 停止命令；
   其余共享 rec 分支仍需运行时状态推导；详见 `_analysis/BGM事件级策略摘要.md`。
@@ -165,10 +179,11 @@ v1.4.1 的 BGM 共享 rec 入口同步修复、v1.4.2 的環境設定玫瑰开�
 | **v1.3.9** | **2026-12-19** | **自动翻页等待可配置且只对补丁语音行跟随「自動送り速度」五档（`JPVoice.ini` `speedwait1..5`，当前默认 500/400/350/300/200 ms；原生行保持原样）；修 pz Ogg 自播用 24k 计算 48k 语音时长导致语音放完后再空等约一倍时长；修上一句原生语音切到补丁语音时不停（`stopnative=1`，DS 缓冲跟踪并 Stop）；DLL 更新，其余同 v1.3.8** |
 | **v1.3.10** | **2026-12-19** | **新增无损 FLAC 语音包（`cdvaw\pzflac.vpk`，48k 源 PCM 重打，`flacplay=1` 默认优先，dr_flac 解码走同一 waveOut；FLAC 缺失自动回退 Ogg）；修 3 屏长句折行时同文重复记录被误认导致重复念开头/两个 ♪（0107 1766/1810）；DLL、INI 更新，其余同 v1.3.9** |
 | **v1.3.11** | **2026-12-21** | **0306 章「無視（憲実監禁中）」（あずさ＆光伸 / 金×火）补齐 5 句语音；`JPVoice.recvoice` 5 条唯一映射；DLL/INI/语音包同 v1.3.10** |
-| **v1.4.0** | **2026-12-27** | **quiz10 按 PSP VMC 重做（10,801 目标 / 10,524 native 优先；全量 482 场验证，group13 回退修复）；PC×PS2/PSP BGM 事件级对齐（含序章/雨场景、运行时策略、设置界面玫瑰开关）；补齐 21 条语音包条目；`JPVoice.dll`/map/recvoice/INI/包更新** |
+| **v1.4.0** | **2026-12-27** | **quiz10 按 PSP VMC 重做（发布时 10,801 目标 / 10,524 native；v1.4.4 修正为 10,948 / 10,612；全量 482 场验证，group13 回退修复）；PC×PS2/PSP BGM 事件级对齐（含序章/雨场景、运行时策略、设置界面玫瑰开关）；补齐 21 条语音包条目；`JPVoice.dll`/map/recvoice/INI/包更新** |
 | **v1.4.1** | **2026-12-27** | **修复 BGM ENTRY_SYNC 在 common/pc_only 共享 rec 上的误切（0103/1979 不再切到 track 9；8 条 mixed 入口降级 `CONFLICT`）；运行时表更新，DLL 同 v1.4.0；默认新 BGM 白/关、新语音 红/开** |
 | **v1.4.2** | **2026-12-27** | **修复環境設定两枚蔷薇在翻到第 2/3 页时仍显示：`CGame+0x219C` 实际是页号，改为只判断 `==1`；DLL 更新，其余同 v1.4.1；默认新 BGM 白/关、新语音 红/开** |
 | **v1.4.3** | **2026-12-27** | **修复最终对决共享台词 BGM 误播：`0102/2934` 入口只对 `g06_s040` 生效（`SYNC_PS_FRESH`），13 条共享入口统一 fresh-only；放行该句 PC 停止命令，あずさ/真弓分支不再误播 track 1；DLL 与 BGM 运行时表更新，其余同 v1.4.2；默认新 BGM 白/关、新语音 红/开** |
+| **v1.4.4** | **2026-12-29** | **修正 quiz10 原生语音误标：删除旧 `voice_detail` 的 `actual_native` 叠加层，native 只认静态 `pc_vid`/`avdry_vid`；14 章 204 行误标清除，147 条目标恢复；0307 スリ native 37→30、目标 6→13；重建 recvoice/map/HTML/期望表；DLL 与语音包同 v1.4.3；默认新 BGM 白/关、新语音 红/开** |
 
 ## 7. 兼容性说明
 
